@@ -1,0 +1,889 @@
+//! Capture: copy chosen live files into the data repo and commit them with a `Machine:`
+//! trailer, after a secret scan and a size check. Pushing is a separate step. Plan first, then
+//! apply.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+
+use crate::compare::{Action, FileState, State};
+use crate::context::Context;
+use crate::manifest::{MANIFEST_FILE, Manifest, edit_modes};
+use crate::paths::{HomePath, Mode};
+use crate::scan::sha256_hex;
+use crate::secrets::{Finding, scan_text};
+use crate::state::{Op, StateLock};
+use crate::{Error, Result, fs_util, git};
+
+/// Warn above this; the plan shows the size.
+pub const WARN_BYTES: u64 = 256 * 1024;
+/// Leave out above this unless `[limits] max_file_kib` raises it.
+pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Git's binary check: a NUL byte in the first 8,000 bytes.
+const BINARY_CHECK_BYTES: usize = 8000;
+
+/// One path the user chose and what to do with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub repo_path: String,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone)]
+pub struct CapturePlan {
+    /// The repo's HEAD when planned; apply refuses if it moved.
+    head: String,
+    pub items: Vec<CaptureItem>,
+    /// Chosen paths that won't be captured, and why.
+    pub left_out: Vec<LeftOut>,
+    /// Clean paths whose base gets recorded on apply: adopt on first sync, or self-heal when live
+    /// and snapshot agree but the base is stale.
+    pub adopt: Vec<Adopt>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureItem {
+    pub path: HomePath,
+    pub repo_path: String,
+    pub action: Action,
+    /// What gets written; `None` records a deletion. Apply refuses if live no longer matches.
+    pub live: Option<FileState>,
+    /// A change to the `[modes]` entry: `Some(Some(mode))` sets it, `Some(None)` removes it.
+    pub mode_edit: Option<Option<Mode>>,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warning {
+    Large {
+        bytes: u64,
+    },
+    /// No diff can be shown.
+    Binary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub repo_path: String,
+    pub reason: LeftOutReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftOutReason {
+    /// Findings not allowed in `[[secrets.allow]]`.
+    Secrets(Vec<Finding>),
+    TooLarge {
+        bytes: u64,
+        limit: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adopt {
+    pub repo_path: String,
+    pub state: Option<FileState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureOutcome {
+    /// `None` when nothing was left to commit.
+    pub commit: Option<String>,
+    pub captured: Vec<String>,
+}
+
+impl Context {
+    /// Checks each pick against status and builds what apply will do. Reads only.
+    pub fn plan_capture(&self, picks: &[Pick]) -> Result<CapturePlan> {
+        let status = self.status()?;
+        let head = self.head()?;
+        let limit = self
+            .manifest
+            .limits
+            .max_file_kib
+            .map_or(DEFAULT_MAX_BYTES, |kib| kib * 1024);
+
+        let mut items = Vec::new();
+        let mut left_out = Vec::new();
+        for pick in picks {
+            let file = status
+                .files
+                .iter()
+                .find(|file| file.repo_path == pick.repo_path)
+                .ok_or_else(|| Error::NotInStatus(pick.repo_path.clone()))?;
+            if !file.state.actions().contains(&pick.action) {
+                return Err(Error::NotOffered {
+                    repo_path: pick.repo_path.clone(),
+                    action: pick.action,
+                    state: file.state,
+                });
+            }
+            if !CAPTURE_ACTIONS.contains(&pick.action) {
+                return Err(Error::NotACaptureAction {
+                    repo_path: pick.repo_path.clone(),
+                    action: pick.action,
+                });
+            }
+
+            let path = file.path.under(&self.env.home);
+            let mut warnings = Vec::new();
+            // Read now rather than trust status, so the scan and the plan see the same bytes.
+            let live = match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() && metadata.len() > limit => {
+                    left_out.push(LeftOut {
+                        repo_path: pick.repo_path.clone(),
+                        reason: LeftOutReason::TooLarge {
+                            bytes: metadata.len(),
+                            limit,
+                        },
+                    });
+                    continue;
+                }
+                _ => read_live(&path)?,
+            };
+            if let Content::File(bytes, _) = &live {
+                let head_bytes = &bytes[..bytes.len().min(BINARY_CHECK_BYTES)];
+                if head_bytes.contains(&0) {
+                    warnings.push(Warning::Binary);
+                }
+                if bytes.len() as u64 > WARN_BYTES {
+                    warnings.push(Warning::Large {
+                        bytes: bytes.len() as u64,
+                    });
+                }
+                let findings: Vec<Finding> = scan_text(&String::from_utf8_lossy(bytes))
+                    .into_iter()
+                    .filter(|f| !f.is_allowed(&pick.repo_path, &self.manifest.secrets.allow))
+                    .collect();
+                if !findings.is_empty() {
+                    left_out.push(LeftOut {
+                        repo_path: pick.repo_path.clone(),
+                        reason: LeftOutReason::Secrets(findings),
+                    });
+                    continue;
+                }
+            }
+
+            let live = live.state();
+            items.push(CaptureItem {
+                path: file.path.clone(),
+                repo_path: pick.repo_path.clone(),
+                action: pick.action,
+                mode_edit: self.mode_edit(&pick.repo_path, live.as_ref()),
+                live,
+                warnings,
+            });
+        }
+        items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
+
+        let adopt = status
+            .files
+            .iter()
+            .filter(|file| file.state == State::Clean { record_base: true })
+            .map(|file| Adopt {
+                repo_path: file.repo_path.clone(),
+                state: file.live.clone(),
+            })
+            .collect();
+        let message = commit_message(&items, &self.config.machine);
+        Ok(CapturePlan {
+            head,
+            items,
+            left_out,
+            adopt,
+            message,
+        })
+    }
+
+    /// Writes the plan's files into the repo and commits them, then records the sync state.
+    /// Refuses before writing anything if a live file, the repo's HEAD, or a target path in the
+    /// repo changed since the plan. If git fails, the repo is put back as it was.
+    pub fn apply_capture(&mut self, plan: CapturePlan) -> Result<CaptureOutcome> {
+        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        let now = self.head()?;
+        if now != plan.head {
+            return Err(Error::RepoMovedSincePlan {
+                planned: plan.head,
+                now,
+            });
+        }
+
+        let mut contents = Vec::new();
+        let mut moved = Vec::new();
+        for item in &plan.items {
+            let content = read_live(&item.path.under(&self.env.home))?;
+            if content.state() != item.live {
+                moved.push(item.repo_path.clone());
+            }
+            contents.push(content);
+        }
+        if !moved.is_empty() {
+            return Err(Error::ChangedSincePlan(moved));
+        }
+
+        let mut commit = None;
+        if !plan.items.is_empty() {
+            let mut paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
+            if plan.items.iter().any(|item| item.mode_edit.is_some()) {
+                paths.push(MANIFEST_FILE);
+            }
+            let dirty = self.dirty(&paths)?;
+            if !dirty.is_empty() {
+                return Err(Error::RepoDirty(dirty));
+            }
+            if let Err(err) = self.write_and_commit(&plan, &contents, &paths) {
+                self.roll_back(&paths);
+                return Err(err);
+            }
+            commit = Some(self.head()?);
+        }
+
+        let at = self.env.clock.now();
+        let recorded_at = commit.as_deref().unwrap_or(&plan.head);
+        for item in &plan.items {
+            let op = Op::Capture;
+            self.state
+                .record(&item.repo_path, item.live.clone(), recorded_at, op, at);
+        }
+        for adopt in &plan.adopt {
+            let op = Op::Adopt;
+            self.state
+                .record(&adopt.repo_path, adopt.state.clone(), recorded_at, op, at);
+        }
+        self.state.save(&self.env, &lock)?;
+        self.manifest = Manifest::load(&self.repo)?;
+
+        Ok(CaptureOutcome {
+            commit,
+            captured: plan.items.into_iter().map(|item| item.repo_path).collect(),
+        })
+    }
+
+    fn head(&self) -> Result<String> {
+        Ok(git::run(&self.env, &self.repo, &["rev-parse", "HEAD"])?
+            .trim()
+            .to_string())
+    }
+
+    /// The `[modes]` change capturing `live` needs: an entry only where the mode differs from
+    /// what git implies.
+    fn mode_edit(&self, repo_path: &str, live: Option<&FileState>) -> Option<Option<Mode>> {
+        let wanted = match live {
+            Some(FileState::File { mode, .. }) if *mode != mode.git_implied() => Some(*mode),
+            _ => None,
+        };
+        let current = self.manifest.modes.get(repo_path).copied();
+        (wanted != current).then_some(wanted)
+    }
+
+    /// Paths among `paths` with uncommitted changes in the repo, untracked files included.
+    fn dirty(&self, paths: &[&str]) -> Result<Vec<String>> {
+        let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
+        args.extend(paths);
+        let output = git::run(&self.env, &self.repo, &args)?;
+        Ok(output
+            .split('\0')
+            .filter_map(|entry| entry.get(3..))
+            .filter(|path| !path.is_empty())
+            .map(String::from)
+            .collect())
+    }
+
+    fn write_and_commit(
+        &self,
+        plan: &CapturePlan,
+        contents: &[Content],
+        paths: &[&str],
+    ) -> Result<()> {
+        for (item, content) in plan.items.iter().zip(contents) {
+            write_snapshot(&self.repo.join(&item.repo_path), content)?;
+        }
+        let edits: Vec<(&str, Option<Mode>)> = plan
+            .items
+            .iter()
+            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
+            .collect();
+        if !edits.is_empty() {
+            edit_modes(&self.repo, &edits)?;
+        }
+
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(paths);
+        git::run(&self.env, &self.repo, &add)?;
+        // Only these paths, so anything else the user staged stays out of the commit.
+        let mut commit = vec!["commit", "-q", "-m", &plan.message, "--"];
+        commit.extend(paths);
+        git::run(&self.env, &self.repo, &commit)?;
+        Ok(())
+    }
+
+    /// Puts each path back to HEAD (or removes it when HEAD doesn't have it) and unstages it.
+    /// Best effort: it runs after a failure, and the paths were clean before the write.
+    fn roll_back(&self, paths: &[&str]) {
+        let mut reset = vec!["reset", "-q", "--"];
+        reset.extend(paths);
+        let _ = git::run(&self.env, &self.repo, &reset);
+        for path in paths {
+            let in_head = format!("HEAD:{path}");
+            if git::run(&self.env, &self.repo, &["cat-file", "-e", &in_head]).is_ok() {
+                let _ = git::run(
+                    &self.env,
+                    &self.repo,
+                    &["checkout", "-q", "HEAD", "--", path],
+                );
+            } else {
+                let _ = fs::remove_file(self.repo.join(path));
+            }
+        }
+    }
+}
+
+const CAPTURE_ACTIONS: [Action; 5] = [
+    Action::Capture,
+    Action::CaptureDeletion,
+    Action::Track,
+    Action::KeepLive,
+    Action::Recapture,
+];
+
+/// What's at a live path, read once so the hash and the copy can't disagree.
+enum Content {
+    File(Vec<u8>, Mode),
+    Link(String),
+    Absent,
+}
+
+impl Content {
+    fn state(&self) -> Option<FileState> {
+        match self {
+            Content::File(bytes, mode) => Some(FileState::File {
+                sha256: sha256_hex(bytes),
+                mode: *mode,
+            }),
+            Content::Link(target) => Some(FileState::Symlink {
+                sha256: sha256_hex(target.as_bytes()),
+            }),
+            Content::Absent => None,
+        }
+    }
+}
+
+fn read_live(path: &Path) -> Result<Content> {
+    let read_error = |source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Content::Absent),
+        Err(err) => return Err(read_error(err)),
+    };
+    if metadata.file_type().is_symlink() {
+        let target = fs::read_link(path).map_err(read_error)?;
+        return Ok(Content::Link(target.to_string_lossy().into_owned()));
+    }
+    let bytes = fs::read(path).map_err(read_error)?;
+    Ok(Content::File(
+        bytes,
+        Mode::from_bits(metadata.permissions().mode()),
+    ))
+}
+
+/// Writes one snapshot path. The repo copy gets the mode git keeps; the real mode lives in
+/// `[modes]`.
+fn write_snapshot(target: &Path, content: &Content) -> Result<()> {
+    let write_error = |source| Error::Write {
+        path: target.to_path_buf(),
+        source,
+    };
+    match content {
+        Content::File(bytes, mode) => {
+            fs_util::write_atomic_bytes(target, bytes)?;
+            let mode = fs::Permissions::from_mode(mode.git_implied().bits());
+            fs::set_permissions(target, mode).map_err(write_error)
+        }
+        Content::Link(link) => {
+            remove_if_present(target).map_err(write_error)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(write_error)?;
+            }
+            symlink(link, target).map_err(write_error)
+        }
+        Content::Absent => remove_if_present(target).map_err(write_error),
+    }
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn commit_message(items: &[CaptureItem], machine: &str) -> String {
+    let count = match items.len() {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    };
+    let lines: String = items
+        .iter()
+        .map(|item| match item.live {
+            Some(_) => format!("- {}\n", item.repo_path),
+            None => format!("- {} (deleted)\n", item.repo_path),
+        })
+        .collect();
+    format!("Capture {count} from {machine}\n\n{lines}\nMachine: {machine}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LeftOutReason as Reason;
+    use super::*;
+    use crate::context::tests::{Fixture, chmod, file, write};
+    use crate::git::tests::git;
+    use crate::state::Op;
+    use crate::{Base, Error};
+
+    const MANIFEST: &str = r#"version = 1
+
+[profiles.base]
+
+# App config, tracked whole.
+[[entry]]
+profile = "base"
+target = "~/.config/app"
+"#;
+
+    fn setup() -> Fixture {
+        Fixture::new(MANIFEST, &["base"])
+    }
+
+    fn pick(name: &str, action: Action) -> Pick {
+        Pick {
+            repo_path: format!("base/.config/app/{name}"),
+            action,
+        }
+    }
+
+    fn ctx(f: &Fixture) -> Context {
+        Context::load(f.env.clone()).unwrap()
+    }
+
+    fn capture(f: &Fixture, picks: &[Pick]) -> CaptureOutcome {
+        let mut ctx = ctx(f);
+        let plan = ctx.plan_capture(picks).unwrap();
+        ctx.apply_capture(plan).unwrap()
+    }
+
+    fn head(f: &Fixture) -> String {
+        git(&f.repo, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    fn repo_file(f: &Fixture, name: &str) -> Option<String> {
+        fs::read_to_string(f.repo.join("base/.config/app").join(name)).ok()
+    }
+
+    fn commit_snapshot(f: &Fixture, name: &str, contents: &str) {
+        f.snapshot(&format!("base/.config/app/{name}"), contents);
+        git(&f.repo, &["add", "-A"]);
+        git(&f.repo, &["commit", "-q", "-m", "snapshot"]);
+    }
+
+    fn state_of(f: &Fixture, name: &str) -> State {
+        f.status()[&format!(".config/app/{name}")]
+    }
+
+    // Built from parts so the source never holds a whole token.
+    fn github_token(seed: &str) -> String {
+        format!("ghp_{}", &seed.repeat(36)[..36])
+    }
+
+    #[test]
+    fn track_then_capture_end_to_end() {
+        let f = setup();
+        f.live(".config/app/a.toml", "one");
+        assert_eq!(state_of(&f, "a.toml"), State::Untracked);
+
+        let first = capture(&f, &[pick("a.toml", Action::Track)]);
+
+        let commit = first.commit.clone().unwrap();
+        assert_eq!(commit, head(&f));
+        assert_eq!(first.captured, ["base/.config/app/a.toml"]);
+        assert_eq!(repo_file(&f, "a.toml").as_deref(), Some("one"));
+        let trailer = git(
+            &f.repo,
+            &["log", "-1", "--format=%(trailers:key=Machine,valueonly)"],
+        );
+        assert_eq!(trailer.trim(), "test-mac");
+        let record = &ctx(&f).state.entries["base/.config/app/a.toml"];
+        assert_eq!(
+            (record.commit.as_str(), record.op),
+            (commit.as_str(), Op::Capture)
+        );
+        assert_eq!(state_of(&f, "a.toml"), State::Clean { record_base: false });
+
+        f.live(".config/app/a.toml", "two");
+        assert_eq!(
+            state_of(&f, "a.toml"),
+            State::ChangedHere { mode_only: false }
+        );
+        let second = capture(&f, &[pick("a.toml", Action::Capture)]);
+
+        assert_ne!(second.commit, first.commit);
+        assert_eq!(repo_file(&f, "a.toml").as_deref(), Some("two"));
+        assert_eq!(state_of(&f, "a.toml"), State::Clean { record_base: false });
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn the_commit_message_lists_the_files_and_ends_with_the_trailer() {
+        let f = setup();
+        f.live(".config/app/a", "a").live(".config/app/b", "b");
+
+        let plan = ctx(&f)
+            .plan_capture(&[pick("a", Action::Track), pick("b", Action::Track)])
+            .unwrap();
+
+        assert_eq!(
+            plan.message,
+            "Capture 2 files from test-mac\n\n- base/.config/app/a\n- base/.config/app/b\n\nMachine: test-mac\n"
+        );
+    }
+
+    #[test]
+    fn a_captured_deletion_removes_the_snapshot() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        capture(&f, &[pick("a", Action::Track)]);
+        fs::remove_file(f.env.home.join(".config/app/a")).unwrap();
+        assert_eq!(state_of(&f, "a"), State::DeletedHere);
+
+        capture(&f, &[pick("a", Action::CaptureDeletion)]);
+
+        assert_eq!(repo_file(&f, "a"), None);
+        assert_eq!(git(&f.repo, &["ls-files", "base"]), "");
+        assert_eq!(ctx(&f).state.base("base/.config/app/a"), Base::Missing);
+        assert!(f.status().is_empty());
+    }
+
+    #[test]
+    fn keep_live_resolves_a_conflict_with_the_live_file() {
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        f.base("base/.config/app/a", Some("base"))
+            .live(".config/app/a", "mine");
+
+        capture(&f, &[pick("a", Action::KeepLive)]);
+
+        assert_eq!(repo_file(&f, "a").as_deref(), Some("mine"));
+        assert_eq!(state_of(&f, "a"), State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn a_symlink_is_captured_as_a_link() {
+        let f = setup();
+        fs::create_dir_all(f.env.home.join(".config/app")).unwrap();
+        symlink(
+            "../shared/theme.json",
+            f.env.home.join(".config/app/theme.json"),
+        )
+        .unwrap();
+
+        capture(&f, &[pick("theme.json", Action::Track)]);
+
+        let link = fs::read_link(f.repo.join("base/.config/app/theme.json")).unwrap();
+        assert_eq!(link.to_str(), Some("../shared/theme.json"));
+        assert_eq!(
+            state_of(&f, "theme.json"),
+            State::Clean { record_base: false }
+        );
+    }
+
+    #[test]
+    fn actions_the_state_doesnt_offer_are_refused() {
+        let f = setup();
+        commit_snapshot(&f, "first", "theirs");
+        f.live(".config/app/first", "mine");
+        commit_snapshot(&f, "there", "new");
+        f.base("base/.config/app/there", Some("old"))
+            .live(".config/app/there", "old");
+        let ctx = ctx(&f);
+
+        // No base: capture would overwrite the snapshot blindly, so it's refused.
+        let err = ctx
+            .plan_capture(&[pick("first", Action::Capture)])
+            .unwrap_err();
+        assert!(matches!(err, Error::NotOffered { .. }), "{err:?}");
+        // Offered, but not something capture does.
+        let err = ctx
+            .plan_capture(&[pick("there", Action::Restore)])
+            .unwrap_err();
+        assert!(matches!(err, Error::NotACaptureAction { .. }), "{err:?}");
+        let err = ctx
+            .plan_capture(&[pick("nope", Action::Track)])
+            .unwrap_err();
+        assert!(matches!(err, Error::NotInStatus(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_secret_is_left_out_until_allowed_and_blocks_again_when_the_line_changes() {
+        let f = setup();
+        let line = format!("token = {}\n", github_token("a1"));
+        f.live(".config/app/rc", &line)
+            .live(".config/app/ok", "fine");
+
+        let mut first = ctx(&f);
+        let plan = first
+            .plan_capture(&[pick("rc", Action::Track), pick("ok", Action::Track)])
+            .unwrap();
+        let [left_out] = &plan.left_out[..] else {
+            panic!("{:?}", plan.left_out)
+        };
+        let Reason::Secrets(findings) = &left_out.reason else {
+            panic!("{left_out:?}")
+        };
+        assert_eq!(findings[0].rule, "github-token");
+        assert_eq!(plan.items.len(), 1);
+        let fingerprint = findings[0].fingerprint.clone();
+        first.apply_capture(plan).unwrap();
+        assert_eq!(
+            repo_file(&f, "rc"),
+            None,
+            "the secret never reaches the repo"
+        );
+        assert_eq!(repo_file(&f, "ok").as_deref(), Some("fine"));
+
+        let manifest = fs::read_to_string(f.repo.join("dotlens.toml")).unwrap();
+        let allow = format!(
+            "{manifest}\n[[secrets.allow]]\nfile = \"base/.config/app/rc\"\nrule = \"github-token\"\nfingerprint = \"{fingerprint}\"\n"
+        );
+        fs::write(f.repo.join("dotlens.toml"), allow).unwrap();
+        git(&f.repo, &["commit", "-q", "-am", "allow"]);
+        let plan = ctx(&f).plan_capture(&[pick("rc", Action::Track)]).unwrap();
+        assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+        assert_eq!(plan.items.len(), 1);
+
+        f.live(
+            ".config/app/rc",
+            &format!("token = {}\n", github_token("b2")),
+        );
+        let plan = ctx(&f).plan_capture(&[pick("rc", Action::Track)]).unwrap();
+        assert_eq!(plan.left_out.len(), 1);
+    }
+
+    #[test]
+    fn apply_refuses_when_a_live_file_changed_after_the_plan() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
+        let before = head(&f);
+        f.live(".config/app/a", "edited during review");
+
+        let err = ctx.apply_capture(plan).unwrap_err();
+
+        assert!(
+            matches!(&err, Error::ChangedSincePlan(paths) if paths == &["base/.config/app/a"]),
+            "{err:?}"
+        );
+        assert_eq!(head(&f), before);
+        assert_eq!(repo_file(&f, "a"), None);
+        assert!(ctx.state.entries.is_empty());
+    }
+
+    #[test]
+    fn apply_refuses_when_the_repo_moved_after_the_plan() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
+        git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "pulled"]);
+
+        let err = ctx.apply_capture(plan).unwrap_err();
+
+        assert!(matches!(err, Error::RepoMovedSincePlan { .. }), "{err:?}");
+        assert_eq!(repo_file(&f, "a"), None);
+    }
+
+    #[test]
+    fn apply_refuses_to_overwrite_uncommitted_repo_changes() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
+        f.snapshot("base/.config/app/a", "hand edit in the repo");
+
+        let err = ctx.apply_capture(plan).unwrap_err();
+
+        assert!(
+            matches!(&err, Error::RepoDirty(paths) if paths == &["base/.config/app/a"]),
+            "{err:?}"
+        );
+        assert_eq!(repo_file(&f, "a").as_deref(), Some("hand edit in the repo"));
+    }
+
+    #[test]
+    fn a_failed_commit_puts_the_repo_back() {
+        let f = setup();
+        commit_snapshot(&f, "a", "old");
+        f.base("base/.config/app/a", Some("old"))
+            .live(".config/app/a", "new")
+            .live(".config/app/b", "added");
+        let hooks = f.dir.path().join("hooks");
+        write(
+            &hooks.join("pre-commit"),
+            "#!/bin/sh\necho rejected by hook >&2\nexit 1\n",
+        );
+        chmod(&hooks.join("pre-commit"), 0o755);
+        git(
+            &f.repo,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let before = head(&f);
+        let mut ctx = ctx(&f);
+        let plan = ctx
+            .plan_capture(&[pick("a", Action::Capture), pick("b", Action::Track)])
+            .unwrap();
+
+        let err = ctx.apply_capture(plan).unwrap_err();
+
+        assert!(
+            matches!(&err, Error::Git { stderr, .. } if stderr.contains("rejected by hook")),
+            "{err:?}"
+        );
+        assert_eq!(head(&f), before);
+        assert_eq!(repo_file(&f, "a").as_deref(), Some("old"));
+        assert_eq!(repo_file(&f, "b"), None);
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+        assert_eq!(
+            ctx.state.entries["base/.config/app/a"].state,
+            Some(file("old", 0o644))
+        );
+    }
+
+    #[test]
+    fn modes_are_recorded_in_the_manifest_keeping_its_comments() {
+        let f = setup();
+        f.live(".config/app/key", "k");
+        chmod(&f.env.home.join(".config/app/key"), 0o600);
+
+        let outcome = capture(&f, &[pick("key", Action::Track)]);
+
+        let manifest = fs::read_to_string(f.repo.join("dotlens.toml")).unwrap();
+        assert!(
+            manifest.contains("# App config, tracked whole."),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("\"base/.config/app/key\" = \"0600\""),
+            "{manifest}"
+        );
+        let changed = git(
+            &f.repo,
+            &["show", "--name-only", "--format=", &outcome.commit.unwrap()],
+        );
+        assert!(changed.contains("dotlens.toml"), "{changed}");
+        assert_eq!(state_of(&f, "key"), State::Clean { record_base: false });
+
+        chmod(&f.env.home.join(".config/app/key"), 0o644);
+        assert_eq!(state_of(&f, "key"), State::ChangedHere { mode_only: true });
+        capture(&f, &[pick("key", Action::Capture)]);
+
+        let manifest = fs::read_to_string(f.repo.join("dotlens.toml")).unwrap();
+        assert!(!manifest.contains("base/.config/app/key"), "{manifest}");
+        assert_eq!(state_of(&f, "key"), State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn large_files_warn_and_files_over_the_limit_are_left_out() {
+        let f = setup();
+        f.live(".config/app/large", &"x".repeat(300 * 1024))
+            .live(".config/app/huge", &"x".repeat(3 * 1024 * 1024))
+            .live(".config/app/blob", "PNG\0binary");
+
+        let plan = ctx(&f)
+            .plan_capture(&[
+                pick("large", Action::Track),
+                pick("huge", Action::Track),
+                pick("blob", Action::Track),
+            ])
+            .unwrap();
+
+        let warnings: Vec<_> = plan
+            .items
+            .iter()
+            .map(|i| (i.repo_path.as_str(), i.warnings.clone()))
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                ("base/.config/app/blob", vec![Warning::Binary]),
+                (
+                    "base/.config/app/large",
+                    vec![Warning::Large { bytes: 300 * 1024 }]
+                ),
+            ]
+        );
+        assert_eq!(
+            plan.left_out,
+            [LeftOut {
+                repo_path: "base/.config/app/huge".into(),
+                reason: Reason::TooLarge {
+                    bytes: 3 * 1024 * 1024,
+                    limit: DEFAULT_MAX_BYTES
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn the_manifest_can_raise_the_limit() {
+        let f = Fixture::new(
+            &format!("{MANIFEST}\n[limits]\nmax_file_kib = 4096\n"),
+            &["base"],
+        );
+        f.live(".config/app/huge", &"x".repeat(3 * 1024 * 1024));
+
+        let plan = ctx(&f)
+            .plan_capture(&[pick("huge", Action::Track)])
+            .unwrap();
+
+        assert!(plan.left_out.is_empty());
+        assert_eq!(plan.items.len(), 1);
+    }
+
+    #[test]
+    fn apply_records_bases_that_clean_files_ask_for() {
+        let f = setup();
+        commit_snapshot(&f, "same", "S");
+        f.live(".config/app/same", "S");
+        assert_eq!(state_of(&f, "same"), State::Clean { record_base: true });
+
+        let outcome = capture(&f, &[]);
+
+        assert_eq!(outcome.commit, None);
+        let record = &ctx(&f).state.entries["base/.config/app/same"];
+        assert_eq!(record.op, Op::Adopt);
+        assert_eq!(state_of(&f, "same"), State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn status_names_the_machine_that_changed_a_file_there() {
+        let f = setup();
+        commit_snapshot(&f, "a", "old");
+        f.base("base/.config/app/a", Some("old"))
+            .live(".config/app/a", "old");
+        f.snapshot("base/.config/app/a", "new");
+        git(
+            &f.repo,
+            &["commit", "-q", "-am", "Capture a\n\nMachine: other-mac"],
+        );
+
+        let status = ctx(&f).status().unwrap();
+
+        let a = &status.files[0];
+        assert_eq!(a.state, State::ChangedThere { mode_only: false });
+        assert_eq!(a.changed_by.as_deref(), Some("other-mac"));
+    }
+}

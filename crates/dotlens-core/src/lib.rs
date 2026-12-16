@@ -1,5 +1,6 @@
 //! The dotlens engine. No UI code: the CLI, TUI and desktop app all call into this crate.
 
+pub mod capture;
 pub mod compare;
 pub mod context;
 pub mod env;
@@ -11,8 +12,12 @@ pub mod manifest;
 pub mod paths;
 pub mod rules;
 pub mod scan;
+pub mod secrets;
 pub mod state;
 
+pub use capture::{
+    Adopt, CaptureItem, CaptureOutcome, CapturePlan, LeftOut, LeftOutReason, Pick, Warning,
+};
 pub use compare::{Action, Base, FileState, State, classify};
 pub use context::{Context, FileStatus, Status};
 pub use env::{Clock, Env, FixedClock, SystemClock};

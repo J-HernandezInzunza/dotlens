@@ -1,6 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use crate::compare::{Action, State};
 use crate::paths::{HomePath, ProfileName};
 
 /// Every failure the engine reports. Frontends decide how to show them.
@@ -57,6 +58,31 @@ pub enum Error {
 
     #[error("the data repo `{0}` has no commits yet")]
     RepoHasNoCommits(PathBuf),
+
+    #[error("can't edit `{path}`: {message}")]
+    EditManifest { path: PathBuf, message: String },
+
+    #[error("`{0}` isn't in this machine's status")]
+    NotInStatus(String),
+
+    #[error("`{repo_path}` is {state:?}, which doesn't offer {action:?}")]
+    NotOffered {
+        repo_path: String,
+        action: Action,
+        state: State,
+    },
+
+    #[error("{action:?} isn't something capture does (`{repo_path}`)")]
+    NotACaptureAction { repo_path: String, action: Action },
+
+    #[error("changed since the plan was made; review again: {}", .0.join(", "))]
+    ChangedSincePlan(Vec<String>),
+
+    #[error("the data repo moved from {planned} to {now} since the plan was made; review again")]
+    RepoMovedSincePlan { planned: String, now: String },
+
+    #[error("the data repo has uncommitted changes in {}; commit or discard them first", .0.join(", "))]
+    RepoDirty(Vec<String>),
 
     #[error("`{0}` isn't a commit hash")]
     BadRootCommit(String),
