@@ -59,48 +59,71 @@ fn find_in_line(line: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
             return Some((rule, secret.range()));
         }
     }
-    ASSIGNMENT
-        .captures_iter(line)
-        .filter(|captures| is_secret_key(&captures["key"]))
-        .find_map(|captures| {
-            let value = captures.name("value")?;
-            is_literal_secret(value.as_str()).then(|| ("secret-assignment", value.range()))
-        })
+    ASSIGNMENT.captures_iter(line).find_map(|captures| {
+        let words = words(&captures["key"]);
+        let explicit = is_password_key(&words);
+        if !explicit && !is_secret_key(&words) || names_a_command_or_path(&words) {
+            return None;
+        }
+        let value = ["dq", "sq", "bare"]
+            .iter()
+            .find_map(|group| captures.name(group))?;
+        is_literal_secret(value.as_str(), explicit).then(|| ("secret-assignment", value.range()))
+    })
 }
 
-/// `key = value`, `key: value`, `"key": "value"`, `export KEY=value`, with optional quotes.
+/// `key = value`, `key: value`, `"key": "value"`, `export KEY=value`. A quoted value is taken
+/// whole, spaces included.
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?P<key>[A-Za-z0-9_-]+)["']?\s*[:=]\s*["']?(?P<value>(?:Bearer\s+|Basic\s+)?[^"'\s,;}]+)"#,
-    )
+    Regex::new(concat!(
+        r#"(?P<key>[A-Za-z0-9_-]+)["']?\s*[:=]\s*"#,
+        r#"(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'"#,
+        r#"|(?P<bare>\$\{[^}\s]*\}|(?:Bearer\s+|Basic\s+)?[^"'\s,;}]+))"#,
+    ))
     .expect("built-in rule compiles")
 });
 
+/// Keys that hold a password outright, so even a short value counts.
+fn is_password_key(words: &[String]) -> bool {
+    words
+        .iter()
+        .any(|w| matches!(w.as_str(), "password" | "passwd" | "pwd" | "pass"))
+}
+
 /// A key whose words name a secret: `apiKey`, `ANTHROPIC_API_KEY`, `_authToken`,
-/// `client_secret`. `max_tokens` and `tokenizer` aren't.
-fn is_secret_key(key: &str) -> bool {
-    let words = words(key);
-    let single = |word: &str| {
+/// `client_secret`, `client-key-data`. `max_tokens` and `tokenizer` aren't.
+fn is_secret_key(words: &[String]) -> bool {
+    let single = |word: &String| {
         matches!(
-            word,
+            word.as_str(),
             "token"
                 | "secret"
-                | "password"
-                | "passwd"
                 | "auth"
                 | "authorization"
                 | "credential"
                 | "credentials"
                 | "apikey"
+                | "cookie"
         )
     };
     let pair = |pair: &[String]| {
         matches!(
             (pair[0].as_str(), pair[1].as_str()),
-            ("api" | "private" | "access" | "secret", "key")
+            ("api" | "private" | "access" | "secret" | "client", "key")
         )
     };
-    words.iter().any(|w| single(w)) || words.windows(2).any(pair)
+    words.iter().any(single) || words.windows(2).any(pair)
+}
+
+/// `password_command`, `credential_helper`, `token_file`: the value says where a secret comes
+/// from, not what it is.
+fn names_a_command_or_path(words: &[String]) -> bool {
+    words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "command" | "cmd" | "helper" | "file" | "path" | "prompt" | "length" | "policy"
+        )
+    })
 }
 
 /// Lowercase words, split on anything not a letter or digit and at camelCase humps.
@@ -123,19 +146,34 @@ fn words(key: &str) -> Vec<String> {
     words
 }
 
-/// Long enough to be a secret, and not a reference (`${…}`, `$NAME`, `!cmd`), a placeholder
-/// (`<…>`), a template (`{{…}}`) or a number.
-fn is_literal_secret(value: &str) -> bool {
+/// A literal that could be a secret: not a reference, placeholder or template by its exact
+/// shape, not a boolean, and long enough (any length under a password key).
+fn is_literal_secret(value: &str, password_key: bool) -> bool {
     let value = value
         .strip_prefix("Bearer ")
         .or_else(|| value.strip_prefix("Basic "))
         .unwrap_or(value)
         .trim();
-    let reference = ["$", "!", "<", "{{", "%"]
-        .iter()
-        .any(|prefix| value.starts_with(prefix));
-    value.len() >= 8 && !reference && !value.bytes().all(|b| b.is_ascii_digit())
+    let boolean = matches!(
+        value.to_ascii_lowercase().as_str(),
+        "true" | "false" | "yes" | "no" | "on" | "off" | "null" | "none"
+    );
+    let long_enough = if password_key {
+        !value.is_empty()
+    } else {
+        value.len() >= 8 && !value.bytes().all(|b| b.is_ascii_digit())
+    };
+    long_enough && !boolean && !REFERENCE.is_match(value)
 }
+
+/// `${VAR}`, `$VAR`, `%(name)s`, `%VAR%`, `{{ … }}`, `<placeholder>`, or `!command args`.
+static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%\([A-Za-z_]\w*\)s|%[A-Za-z_]\w*%",
+        r"|\{\{.*\}\}|<[^<>]+>|![a-z][\w.-]*\s+\S.*)$",
+    ))
+    .expect("built-in rule compiles")
+});
 
 /// Known token shapes, checked before the key-based rule. Names follow gitleaks where one exists.
 static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
@@ -145,13 +183,28 @@ static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
             "openai-api-key",
             r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}",
         ),
+        ("stripe-key", r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}"),
         (
             "github-token",
             r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b",
         ),
         ("github-fine-grained-pat", r"\bgithub_pat_[A-Za-z0-9_]{22,}"),
+        ("gitlab-pat", r"\bglpat-[A-Za-z0-9_-]{20,}"),
         ("npm-access-token", r"\bnpm_[A-Za-z0-9]{36}\b"),
-        ("slack-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+        ("shopify-token", r"\bshp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}\b"),
+        (
+            "slack-token",
+            r"\b(?:xox[abprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Za-z0-9-]{10,})",
+        ),
+        (
+            "slack-webhook",
+            r"https://hooks\.slack\.com/services/[A-Za-z0-9/_]{20,}",
+        ),
+        ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}"),
+        ("google-oauth-token", r"\bya29\.[0-9A-Za-z_-]{20,}"),
+        ("huggingface-token", r"\bhf_[A-Za-z]{34}\b"),
+        ("docker-pat", r"\bdckr_pat_[A-Za-z0-9_-]{20,}"),
+        ("atlassian-token", r"\bATATT3[A-Za-z0-9_=-]{20,}"),
         ("aws-access-key-id", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
         (
             "private-key",
@@ -163,7 +216,7 @@ static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ),
         (
             "url-credentials",
-            r"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:([^/\s:@]{8,})@",
+            r"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:([^/\s:@]{3,})@",
         ),
     ]
     .into_iter()
@@ -251,6 +304,79 @@ mod tests {
             r#""token": """#,
             "credential.helper = osxkeychain",
             "url = https://github.com/owner/repo.git",
+        ] {
+            assert!(rules(line).is_empty(), "{line}: {:?}", rules(line));
+        }
+    }
+
+    #[test]
+    fn more_token_shapes_are_found() {
+        let hex = "0123456789abcdef0123456789abcdef";
+        let cases = [
+            (format!("shpat_{hex}"), "shopify-token"),
+            (format!("shpss_{hex}"), "shopify-token"),
+            (token("sk_live_", 24), "stripe-key"),
+            (token("rk_test_", 24), "stripe-key"),
+            (token("glpat-", 20), "gitlab-pat"),
+            (token("AIza", 35), "google-api-key"),
+            (token("ya29.", 30), "google-oauth-token"),
+            (
+                format!("hf_{}", &"abcdefghij".repeat(4)[..34]),
+                "huggingface-token",
+            ),
+            (token("xapp-1-", 20), "slack-token"),
+            (
+                format!("https://hooks.slack.com/services/{}", token("T0/B0/", 24)),
+                "slack-webhook",
+            ),
+            (token("dckr_pat_", 24), "docker-pat"),
+            (token("ATATT3", 30), "atlassian-token"),
+            (
+                format!("url = https://me:{}@example.com", "abc"),
+                "url-credentials",
+            ),
+        ];
+        for (text, rule) in cases {
+            assert_eq!(rules(&format!("value {text} end")), [rule], "{text}");
+        }
+    }
+
+    #[test]
+    fn quoted_values_with_spaces_and_short_passwords_are_found() {
+        for line in [
+            r#"password = "correct horse battery""#,
+            "password: 'hunter2'",
+            "db_pwd = s3cret",
+            "pass = abc123",
+            "cookie = session=0123456789",
+            "    client-key-data: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVkt",
+        ] {
+            assert_eq!(rules(line), ["secret-assignment"], "{line}");
+        }
+    }
+
+    #[test]
+    fn values_that_only_look_like_references_are_found() {
+        for line in [
+            r#"password = "!Qaz2wsx-edc""#,
+            r#"password = "$ecret-passphrase""#,
+            r#"password = "%rand0m-value""#,
+            r#"password = "<not a placeholder""#,
+        ] {
+            assert_eq!(rules(line), ["secret-assignment"], "{line}");
+        }
+    }
+
+    #[test]
+    fn structural_references_and_named_commands_stay_quiet() {
+        for line in [
+            r#"password = "${DB_PASSWORD:-}""#,
+            r#"password = "%(db_password)s""#,
+            r#""apiKey": "!security find-generic-password -w -s openai""#,
+            r#"password_command = "pass show mail""#,
+            "credential_helper = osxkeychain",
+            "pass: true",
+            r#"password = "{{ .password }}""#,
         ] {
             assert!(rules(line).is_empty(), "{line}: {:?}", rules(line));
         }

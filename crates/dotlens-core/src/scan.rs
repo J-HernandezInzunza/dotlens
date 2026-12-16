@@ -398,6 +398,7 @@ mod tests {
             ".config/tool/server.pem",
             ".config/tool/aws-credentials.ini",
             ".config/tool/my-secret.txt",
+            ".config/tool/.pgpass",
             ".config/tool/run.log",
             ".config/tool/logs/a.txt",
             ".config/tool/deep/cache/x",
