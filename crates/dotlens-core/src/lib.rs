@@ -11,6 +11,7 @@ pub mod manifest;
 pub mod paths;
 pub mod rules;
 pub mod scan;
+pub mod secrets;
 pub mod state;
 
 pub use compare::{Action, Base, FileState, State, classify};

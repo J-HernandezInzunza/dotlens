@@ -1,0 +1,320 @@
+//! The secret scan run on every capture: known token shapes, credentials in URLs, and
+//! literal values under secret-like keys. Line-based, so it reads JSON, YAML, TOML, INI, shell
+//! and `.npmrc` alike, and each finding has a line to fingerprint.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use sha2::{Digest, Sha256};
+
+use crate::manifest::AllowedSecret;
+
+/// One line that looks like it holds a secret. Never holds the value itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub rule: &'static str,
+    /// 1-based.
+    pub line: usize,
+    /// `sha256:<hex>` of the trimmed line, so an allowed finding blocks again when the line
+    /// changes.
+    pub fingerprint: String,
+    /// The line with the secret replaced by `****`, for showing the user.
+    pub masked: String,
+}
+
+impl Finding {
+    pub fn is_allowed(&self, repo_path: &str, allow: &[AllowedSecret]) -> bool {
+        allow.iter().any(|allowed| {
+            allowed.file == repo_path
+                && allowed.rule == self.rule
+                && allowed.fingerprint == self.fingerprint
+        })
+    }
+}
+
+/// Every finding in `text`, at most one per line.
+pub fn scan_text(text: &str) -> Vec<Finding> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let (rule, secret) = find_in_line(line)?;
+            let digest = Sha256::digest(line.trim().as_bytes());
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            Some(Finding {
+                rule,
+                line: index + 1,
+                fingerprint: format!("sha256:{hex}"),
+                masked: format!("{}****{}", &line[..secret.start], &line[secret.end..]),
+            })
+        })
+        .collect()
+}
+
+/// The first rule that matches, and the byte range of the secret to mask.
+fn find_in_line(line: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
+    for (rule, regex) in TOKEN_RULES.iter() {
+        if let Some(captures) = regex.captures(line) {
+            // Rules with a group mark just the secret part (the password in a URL).
+            let secret = captures.get(1).or_else(|| captures.get(0))?;
+            return Some((rule, secret.range()));
+        }
+    }
+    ASSIGNMENT
+        .captures_iter(line)
+        .filter(|captures| is_secret_key(&captures["key"]))
+        .find_map(|captures| {
+            let value = captures.name("value")?;
+            is_literal_secret(value.as_str()).then(|| ("secret-assignment", value.range()))
+        })
+}
+
+/// `key = value`, `key: value`, `"key": "value"`, `export KEY=value`, with optional quotes.
+static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?P<key>[A-Za-z0-9_-]+)["']?\s*[:=]\s*["']?(?P<value>(?:Bearer\s+|Basic\s+)?[^"'\s,;}]+)"#,
+    )
+    .expect("built-in rule compiles")
+});
+
+/// A key whose words name a secret: `apiKey`, `ANTHROPIC_API_KEY`, `_authToken`,
+/// `client_secret`. `max_tokens` and `tokenizer` aren't.
+fn is_secret_key(key: &str) -> bool {
+    let words = words(key);
+    let single = |word: &str| {
+        matches!(
+            word,
+            "token"
+                | "secret"
+                | "password"
+                | "passwd"
+                | "auth"
+                | "authorization"
+                | "credential"
+                | "credentials"
+                | "apikey"
+        )
+    };
+    let pair = |pair: &[String]| {
+        matches!(
+            (pair[0].as_str(), pair[1].as_str()),
+            ("api" | "private" | "access" | "secret", "key")
+        )
+    };
+    words.iter().any(|w| single(w)) || words.windows(2).any(pair)
+}
+
+/// Lowercase words, split on anything not a letter or digit and at camelCase humps.
+fn words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for part in key.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let mut word = String::new();
+        let mut previous_lower = false;
+        for c in part.chars() {
+            if c.is_ascii_uppercase() && previous_lower && !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            previous_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+            word.push(c.to_ascii_lowercase());
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+    }
+    words
+}
+
+/// Long enough to be a secret, and not a reference (`${…}`, `$NAME`, `!cmd`), a placeholder
+/// (`<…>`), a template (`{{…}}`) or a number.
+fn is_literal_secret(value: &str) -> bool {
+    let value = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("Basic "))
+        .unwrap_or(value)
+        .trim();
+    let reference = ["$", "!", "<", "{{", "%"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix));
+    value.len() >= 8 && !reference && !value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Known token shapes, checked before the key-based rule. Names follow gitleaks where one exists.
+static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    [
+        ("anthropic-api-key", r"\bsk-ant-[A-Za-z0-9_-]{20,}"),
+        (
+            "openai-api-key",
+            r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}",
+        ),
+        (
+            "github-token",
+            r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b",
+        ),
+        ("github-fine-grained-pat", r"\bgithub_pat_[A-Za-z0-9_]{22,}"),
+        ("npm-access-token", r"\bnpm_[A-Za-z0-9]{36}\b"),
+        ("slack-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+        ("aws-access-key-id", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+        (
+            "private-key",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----",
+        ),
+        (
+            "jwt",
+            r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        ),
+        (
+            "url-credentials",
+            r"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:([^/\s:@]{8,})@",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, pattern)| (name, Regex::new(pattern).expect("built-in rule compiles")))
+    .collect()
+});
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(text: &str) -> Vec<&'static str> {
+        scan_text(text).into_iter().map(|f| f.rule).collect()
+    }
+
+    // Built from parts so this file never holds a whole token.
+    fn token(prefix: &str, len: usize) -> String {
+        format!("{prefix}{}", &"a1B2".repeat(len / 4 + 1)[..len])
+    }
+
+    #[test]
+    fn known_token_shapes_are_found() {
+        let cases = [
+            (token("sk-ant-api03-", 40), "anthropic-api-key"),
+            (token("sk-proj-", 48), "openai-api-key"),
+            (token("ghp_", 36), "github-token"),
+            (token("gho_", 36), "github-token"),
+            (token("github_pat_", 40), "github-fine-grained-pat"),
+            (token("npm_", 36), "npm-access-token"),
+            (token("xoxb-", 30), "slack-token"),
+            ("AKIA".to_string() + "ABCDEFGHIJKLMNOP", "aws-access-key-id"),
+            (
+                format!("-----BEGIN {}PRIVATE KEY-----", "OPENSSH "),
+                "private-key",
+            ),
+            (
+                format!(
+                    "{}.{}.{}",
+                    token("eyJ", 20),
+                    token("eyJ", 20),
+                    token("", 20)
+                ),
+                "jwt",
+            ),
+            (
+                format!("url = https://me:{}@example.com/repo", token("", 12)),
+                "url-credentials",
+            ),
+        ];
+        for (text, rule) in cases {
+            assert_eq!(rules(&format!("value {text} end")), [rule], "{text}");
+        }
+    }
+
+    #[test]
+    fn literal_values_under_secret_keys_are_found_in_every_format() {
+        let value = token("", 24);
+        for line in [
+            format!(r#"  "apiKey": "{value}","#),
+            format!(r#"  "ANTHROPIC_API_KEY": "{value}""#),
+            format!("oauth_token: {value}"),
+            format!("password = \"{value}\""),
+            format!("export GITHUB_TOKEN={value}"),
+            format!("//registry.npmjs.org/:_authToken={value}"),
+            format!("client_secret={value}"),
+            format!(r#"  "Authorization": "Bearer {value}""#),
+            format!("privateKey: '{value}'"),
+        ] {
+            assert_eq!(rules(&line), ["secret-assignment"], "{line}");
+        }
+    }
+
+    #[test]
+    fn references_and_harmless_values_are_not_findings() {
+        for line in [
+            r#""apiKey": "${OPENAI_API_KEY}""#,
+            r#""apiKey": "$OPENAI_API_KEY""#,
+            r#""apiKey": "!op read op://vault/openai/key""#,
+            "//registry.npmjs.org/:_authToken=${NPM_TOKEN}",
+            r#""max_tokens": 4096"#,
+            r#""tokenizer": "cl100k_base_tokenizer""#,
+            "password_command = \"pass show mail\"",
+            r#""apiKey": "<your-api-key-here>""#,
+            "auth = true",
+            r#""token": """#,
+            "credential.helper = osxkeychain",
+            "url = https://github.com/owner/repo.git",
+        ] {
+            assert!(rules(line).is_empty(), "{line}: {:?}", rules(line));
+        }
+    }
+
+    #[test]
+    fn one_finding_per_line_with_the_token_rule_first() {
+        let line = format!(r#""ANTHROPIC_API_KEY": "{}""#, token("sk-ant-api03-", 40));
+
+        assert_eq!(rules(&line), ["anthropic-api-key"]);
+    }
+
+    #[test]
+    fn findings_carry_line_numbers_and_a_masked_line() {
+        let secret = token("ghp_", 36);
+        let text = format!("[user]\n  name = me\n  token = {secret}\n");
+
+        let findings = scan_text(&text);
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 3);
+        assert!(
+            !findings[0].masked.contains(&secret),
+            "{}",
+            findings[0].masked
+        );
+        assert!(
+            findings[0].masked.contains("token = ****"),
+            "{}",
+            findings[0].masked
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_line_not_its_position() {
+        let secret = token("ghp_", 36);
+        let a = &scan_text(&format!("token = {secret}\n"))[0];
+        let moved = &scan_text(&format!("# new comment\ntoken = {secret}\n"))[0];
+        let changed = &scan_text(&format!("token = {}\n", token("ghp_x", 36)))[0];
+
+        assert!(a.fingerprint.starts_with("sha256:"));
+        assert_eq!(a.fingerprint, moved.fingerprint);
+        assert_ne!(a.fingerprint, changed.fingerprint);
+    }
+
+    #[test]
+    fn an_allow_entry_matches_file_rule_and_fingerprint() {
+        let finding = &scan_text(&format!("token = {}\n", token("ghp_", 36)))[0];
+        let allow = |file: &str, rule: &str, fingerprint: &str| AllowedSecret {
+            file: file.into(),
+            rule: rule.into(),
+            fingerprint: fingerprint.into(),
+        };
+
+        let exact = allow("base/.gitconfig", "github-token", &finding.fingerprint);
+        assert!(finding.is_allowed("base/.gitconfig", std::slice::from_ref(&exact)));
+        assert!(!finding.is_allowed("work/.gitconfig", &[exact]));
+        assert!(!finding.is_allowed(
+            "base/.gitconfig",
+            &[allow("base/.gitconfig", "jwt", &finding.fingerprint)]
+        ));
+        assert!(!finding.is_allowed(
+            "base/.gitconfig",
+            &[allow("base/.gitconfig", "github-token", "sha256:00")]
+        ));
+    }
+}
