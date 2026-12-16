@@ -1,7 +1,8 @@
 //! Git through the user's `git` CLI, so their config, credentials and hooks apply.
 
+use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::{Env, Error, Result};
 
@@ -31,12 +32,102 @@ pub fn root_commit(env: &Env, repo: &Path) -> Result<String> {
     }
 }
 
+/// What the data repo is in the middle of. Capture and restore only work in `Ready`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoState {
+    Ready,
+    Merging,
+    Rebasing,
+    CherryPicking,
+    Reverting,
+    /// HEAD isn't on a branch, so a commit would be left behind.
+    Detached,
+}
+
+/// The repo's HEAD commit.
+pub(crate) fn head(env: &Env, repo: &Path) -> Result<String> {
+    Ok(run(env, repo, &["rev-parse", "HEAD"])?.trim().to_string())
+}
+
+/// Which of `paths` have uncommitted changes, untracked files included.
+pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
+    let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
+    args.extend(paths);
+    // Entries are `XY path`, NUL-separated; a rename adds its old path as a separate field.
+    Ok(run(env, repo, &args)?
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| !path.is_empty() && paths.contains(path))
+        .map(String::from)
+        .collect())
+}
+
+/// The `Machine:` trailer of the last commit that touched `path`, if it has one.
+pub(crate) fn last_machine(env: &Env, repo: &Path, path: &str) -> Result<Option<String>> {
+    let format = "--format=%(trailers:key=Machine,valueonly)";
+    let machine = run(env, repo, &["log", "-1", format, "--", path])?;
+    let machine = machine.trim();
+    Ok((!machine.is_empty()).then(|| machine.to_string()))
+}
+
+pub fn repo_state(env: &Env, repo: &Path) -> Result<RepoState> {
+    let markers = [
+        ("MERGE_HEAD", RepoState::Merging),
+        ("rebase-merge", RepoState::Rebasing),
+        ("rebase-apply", RepoState::Rebasing),
+        ("CHERRY_PICK_HEAD", RepoState::CherryPicking),
+        ("REVERT_HEAD", RepoState::Reverting),
+    ];
+    for (marker, state) in markers {
+        // --git-path resolves worktrees and a moved git dir.
+        let path = run(env, repo, &["rev-parse", "--git-path", marker])?;
+        if repo.join(path.trim()).exists() {
+            return Ok(state);
+        }
+    }
+    match run(env, repo, &["symbolic-ref", "-q", "HEAD"]) {
+        Ok(_) => Ok(RepoState::Ready),
+        Err(Error::Git { .. }) => Ok(RepoState::Detached),
+        Err(err) => Err(err),
+    }
+}
+
+/// A git command for `dir` that can't prompt, can't read stdin, and isn't steered by git
+/// variables this process inherited (a dotlens run from inside a git hook, for one).
+pub(crate) fn command(env: &Env, dir: &Path) -> Command {
+    let mut command = Command::new(&env.git);
+    command
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    for inherited in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        command.env_remove(inherited);
+    }
+    command
+}
+
 /// Runs `git -C <repo> <args>` and returns stdout, or a typed error naming the command.
 pub(crate) fn run(env: &Env, repo: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new(&env.git)
-        .arg("-C")
-        .arg(repo)
+    run_with(env, repo, args, &[])
+}
+
+/// [`run`] with extra environment variables (`GIT_INDEX_FILE` for a temporary index).
+pub(crate) fn run_with(
+    env: &Env,
+    repo: &Path,
+    args: &[&str],
+    vars: &[(&str, &OsStr)],
+) -> Result<String> {
+    let output = command(env, repo)
         .args(args)
+        .envs(vars.iter().copied())
+        .stdin(Stdio::null())
         .output()
         .map_err(|source| Error::GitNotFound {
             path: env.git.clone(),
@@ -55,9 +146,7 @@ pub(crate) fn run(env: &Env, repo: &Path, args: &[&str]) -> Result<String> {
 /// Runs `git -C <dir> <args>` in the user's terminal (for merge tools), returning whether it
 /// succeeded.
 pub(crate) fn run_interactive(env: &Env, dir: &Path, args: &[&str]) -> Result<bool> {
-    let status = Command::new(&env.git)
-        .arg("-C")
-        .arg(dir)
+    let status = command(env, dir)
         .args(args)
         .status()
         .map_err(|source| Error::GitNotFound {
@@ -113,6 +202,146 @@ pub(crate) mod tests {
     fn env_in(dir: &Path) -> Env {
         let home = dir.join("home");
         Env::from_vars(|name| (name == "HOME").then(|| OsString::from(&home))).unwrap()
+    }
+
+    #[test]
+    fn commands_cant_prompt_and_ignore_inherited_git_variables() {
+        let dir = TempDir::new().unwrap();
+        let env = env_in(dir.path());
+
+        let command = command(&env, dir.path());
+
+        let vars: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(k, v)| {
+                let value = v.map(|v| v.to_string_lossy().into_owned());
+                (k.to_string_lossy().into_owned(), value)
+            })
+            .collect();
+        for (name, value) in [
+            ("GIT_TERMINAL_PROMPT", Some("0")),
+            ("GIT_OPTIONAL_LOCKS", Some("0")),
+            ("GIT_DIR", None),
+            ("GIT_WORK_TREE", None),
+            ("GIT_INDEX_FILE", None),
+            ("GIT_COMMON_DIR", None),
+        ] {
+            let expected = (name.to_string(), value.map(String::from));
+            assert!(vars.contains(&expected), "{name}: {vars:?}");
+        }
+    }
+
+    #[test]
+    fn dirty_paths_lists_changed_and_untracked_paths_among_those_asked() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        for name in ["kept", "edited"] {
+            std::fs::write(repo.join(name), "v1").unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "files"]);
+        std::fs::write(repo.join("edited"), "v2").unwrap();
+        std::fs::create_dir_all(repo.join("new")).unwrap();
+        std::fs::write(repo.join("new/file"), "x").unwrap();
+        std::fs::write(repo.join("unasked"), "x").unwrap();
+        let env = env_in(dir.path());
+
+        let dirty = dirty_paths(&env, &repo, &["kept", "edited", "new/file"]).unwrap();
+
+        assert_eq!(dirty, ["edited", "new/file"]);
+        assert_eq!(
+            head(&env, &repo).unwrap(),
+            git(&repo, &["rev-parse", "HEAD"]).trim()
+        );
+    }
+
+    #[test]
+    fn last_machine_reads_the_trailer_of_the_last_commit_touching_a_path() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        std::fs::write(repo.join("a"), "1").unwrap();
+        git(&repo, &["add", "a"]);
+        git(
+            &repo,
+            &["commit", "-q", "-m", "Capture a\n\nMachine: work-mac"],
+        );
+        git(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "Other\n\nMachine: home-mac",
+            ],
+        );
+        let env = env_in(dir.path());
+
+        assert_eq!(
+            last_machine(&env, &repo, "a").unwrap().as_deref(),
+            Some("work-mac")
+        );
+        assert_eq!(last_machine(&env, &repo, "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn repo_state_names_merges_rebases_and_detached_heads() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let env = env_in(dir.path());
+        let commit = |contents: &str, message: &str| {
+            std::fs::write(repo.join("f"), contents).unwrap();
+            git(&repo, &["add", "f"]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        commit("base", "base");
+        assert_eq!(repo_state(&env, &repo).unwrap(), RepoState::Ready);
+
+        git(&repo, &["checkout", "-q", "-b", "other"]);
+        commit("other", "other");
+        git(&repo, &["checkout", "-q", "main"]);
+        commit("main", "main");
+        let conflicted = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "merge",
+                "-q",
+                "other",
+            ])
+            .output()
+            .unwrap();
+        assert!(!conflicted.status.success());
+        assert_eq!(repo_state(&env, &repo).unwrap(), RepoState::Merging);
+        git(&repo, &["merge", "--abort"]);
+
+        let rebase = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "rebase",
+                "-q",
+                "other",
+            ])
+            .output()
+            .unwrap();
+        assert!(!rebase.status.success());
+        assert_eq!(repo_state(&env, &repo).unwrap(), RepoState::Rebasing);
+        git(&repo, &["rebase", "--abort"]);
+
+        git(&repo, &["checkout", "-q", "--detach", "HEAD"]);
+        assert_eq!(repo_state(&env, &repo).unwrap(), RepoState::Detached);
     }
 
     #[test]

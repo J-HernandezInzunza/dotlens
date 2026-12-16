@@ -135,7 +135,7 @@ impl Context {
                 );
                 let changed_by = match state {
                     State::ChangedThere { .. } | State::DeletedThere => {
-                        self.last_machine(&repo_path)?
+                        git::last_machine(&self.env, &self.repo, &repo_path)?
                     }
                     _ => None,
                 };
@@ -154,18 +154,6 @@ impl Context {
             .files
             .sort_by(|a, b| a.path.relative().cmp(b.path.relative()));
         Ok(status)
-    }
-
-    /// The `Machine:` trailer of the last commit that touched `repo_path`, if it has one.
-    fn last_machine(&self, repo_path: &str) -> Result<Option<String>> {
-        let format = "--format=%(trailers:key=Machine,valueonly)";
-        let machine = git::run(
-            &self.env,
-            &self.repo,
-            &["log", "-1", format, "--", repo_path],
-        )?;
-        let machine = machine.trim();
-        Ok((!machine.is_empty()).then(|| machine.to_string()))
     }
 
     /// A snapshot file's mode is the `[modes]` exception, or what git keeps: 0755 with the exec

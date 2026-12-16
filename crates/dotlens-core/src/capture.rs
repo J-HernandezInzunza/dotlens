@@ -256,9 +256,7 @@ impl Context {
     }
 
     pub(crate) fn head(&self) -> Result<String> {
-        Ok(git::run(&self.env, &self.repo, &["rev-parse", "HEAD"])?
-            .trim()
-            .to_string())
+        git::head(&self.env, &self.repo)
     }
 
     /// The `[modes]` change capturing `live` needs: an entry only where the mode differs from
@@ -274,15 +272,7 @@ impl Context {
 
     /// Paths among `paths` with uncommitted changes in the repo, untracked files included.
     pub(crate) fn dirty(&self, paths: &[&str]) -> Result<Vec<String>> {
-        let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
-        args.extend(paths);
-        let output = git::run(&self.env, &self.repo, &args)?;
-        Ok(output
-            .split('\0')
-            .filter_map(|entry| entry.get(3..))
-            .filter(|path| !path.is_empty())
-            .map(String::from)
-            .collect())
+        git::dirty_paths(&self.env, &self.repo, paths)
     }
 
     fn write_and_commit(
