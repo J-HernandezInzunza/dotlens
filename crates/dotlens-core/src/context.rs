@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::compare::{FileState, State, classify};
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
-use crate::paths::{HomePath, Mode, ProfileName};
+use crate::paths::{HomePath, ProfileName};
 use crate::scan::{Issue, ItemKind, scan};
 use crate::state::{RepoId, SyncState};
 use crate::{Env, Result, git};
@@ -34,6 +34,9 @@ pub struct FileStatus {
     /// file in the repo folder.
     pub snapshot: Option<FileState>,
     pub state: State,
+    /// For changes and deletions there: the `Machine:` trailer of the last commit that touched
+    /// the snapshot.
+    pub changed_by: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -103,6 +106,12 @@ impl Context {
                     snapshot.as_ref(),
                     self.state.base(&repo_path),
                 );
+                let changed_by = match state {
+                    State::ChangedThere { .. } | State::DeletedThere => {
+                        self.last_machine(&repo_path)?
+                    }
+                    _ => None,
+                };
                 status.files.push(FileStatus {
                     profile: entry.profile.clone(),
                     path,
@@ -110,6 +119,7 @@ impl Context {
                     live,
                     snapshot,
                     state,
+                    changed_by,
                 });
             }
         }
@@ -119,22 +129,29 @@ impl Context {
         Ok(status)
     }
 
+    /// The `Machine:` trailer of the last commit that touched `repo_path`, if it has one.
+    fn last_machine(&self, repo_path: &str) -> Result<Option<String>> {
+        let format = "--format=%(trailers:key=Machine,valueonly)";
+        let machine = git::run(
+            &self.env,
+            &self.repo,
+            &["log", "-1", format, "--", repo_path],
+        )?;
+        let machine = machine.trim();
+        Ok((!machine.is_empty()).then(|| machine.to_string()))
+    }
+
     /// A snapshot file's mode is the `[modes]` exception, or what git keeps: 0755 with the exec
     /// bit, 0644 without. The repo copy's own mode doesn't count.
     fn snapshot_state(&self, repo_path: &str, kind: &ItemKind) -> FileState {
         match FileState::from(kind) {
             FileState::File { sha256, mode } => {
-                let implied = if mode.bits() & 0o111 != 0 {
-                    0o755
-                } else {
-                    0o644
-                };
                 let mode = self
                     .manifest
                     .modes
                     .get(repo_path)
                     .copied()
-                    .unwrap_or(Mode::from_bits(implied));
+                    .unwrap_or(mode.git_implied());
                 FileState::File { sha256, mode }
             }
             link => link,
@@ -153,7 +170,7 @@ fn repo_path(entry: &Entry, path: &HomePath) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -167,6 +184,7 @@ mod tests {
     use super::*;
     use crate::git::tests::{git, init_repo};
     use crate::machine::RepoPath;
+    use crate::paths::Mode;
     use crate::state::{Op, StateLock};
     use crate::{Error, FixedClock};
 
@@ -182,14 +200,14 @@ profile = "work"
 target = "~/.gitconfig"
 "#;
 
-    struct Fixture {
-        dir: TempDir,
-        env: Env,
-        repo: PathBuf,
+    pub(crate) struct Fixture {
+        pub(crate) dir: TempDir,
+        pub(crate) env: Env,
+        pub(crate) repo: PathBuf,
     }
 
     impl Fixture {
-        fn new(manifest: &str, profiles: &[&str]) -> Fixture {
+        pub(crate) fn new(manifest: &str, profiles: &[&str]) -> Fixture {
             let dir = TempDir::new().unwrap();
             let home = dir.path().join("home");
             fs::create_dir_all(&home).unwrap();
@@ -202,6 +220,8 @@ target = "~/.gitconfig"
             let repo = dir.path().join("repo");
             init_repo(&repo);
             fs::write(repo.join("dotlens.toml"), manifest).unwrap();
+            git(&repo, &["add", "dotlens.toml"]);
+            git(&repo, &["commit", "-q", "-m", "manifest"]);
             MachineConfig {
                 repo: RepoPath::try_from(repo.to_str().unwrap().to_string()).unwrap(),
                 machine: "test-mac".into(),
@@ -215,18 +235,18 @@ target = "~/.gitconfig"
             Fixture { dir, env, repo }
         }
 
-        fn live(&self, relative: &str, contents: &str) -> &Fixture {
+        pub(crate) fn live(&self, relative: &str, contents: &str) -> &Fixture {
             write(&self.env.home.join(relative), contents);
             self
         }
 
-        fn snapshot(&self, repo_path: &str, contents: &str) -> &Fixture {
+        pub(crate) fn snapshot(&self, repo_path: &str, contents: &str) -> &Fixture {
             write(&self.repo.join(repo_path), contents);
             self
         }
 
         /// Records a base for `repo_path` as if this machine last synced `contents`.
-        fn base(&self, repo_path: &str, contents: Option<&str>) -> &Fixture {
+        pub(crate) fn base(&self, repo_path: &str, contents: Option<&str>) -> &Fixture {
             let ctx = Context::load(self.env.clone()).unwrap();
             let mut state = ctx.state;
             state.record(
@@ -241,7 +261,7 @@ target = "~/.gitconfig"
             self
         }
 
-        fn status(&self) -> BTreeMap<String, State> {
+        pub(crate) fn status(&self) -> BTreeMap<String, State> {
             let status = Context::load(self.env.clone()).unwrap().status().unwrap();
             assert!(status.issues.is_empty(), "{:?}", status.issues);
             status
@@ -252,12 +272,12 @@ target = "~/.gitconfig"
         }
     }
 
-    fn write(path: &Path, contents: &str) {
+    pub(crate) fn write(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
 
-    fn file(contents: &str, mode: u32) -> FileState {
+    pub(crate) fn file(contents: &str, mode: u32) -> FileState {
         let sha256 = Sha256::digest(contents.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -268,7 +288,7 @@ target = "~/.gitconfig"
         }
     }
 
-    fn chmod(path: &Path, mode: u32) {
+    pub(crate) fn chmod(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 

@@ -76,10 +76,21 @@ pub(crate) mod tests {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    /// A new repo with one empty commit; returns its hash.
+    /// A new repo with one empty commit; returns its hash. Its local config lets the engine's own
+    /// git calls commit without the user's identity, signing or hooks.
     pub(crate) fn init_repo(repo: &Path) -> String {
         std::fs::create_dir_all(repo).unwrap();
         git(repo, &["init", "-q", "-b", "main"]);
+        let no_hooks = repo.join(".git/no-hooks");
+        std::fs::create_dir_all(&no_hooks).unwrap();
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", no_hooks.to_str().unwrap()),
+        ] {
+            git(repo, &["config", key, value]);
+        }
         git(repo, &["commit", "-q", "--allow-empty", "-m", "root"]);
         git(repo, &["rev-parse", "HEAD"]).trim().to_string()
     }

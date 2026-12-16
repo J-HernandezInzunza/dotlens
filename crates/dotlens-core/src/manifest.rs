@@ -27,6 +27,23 @@ pub struct Manifest {
     pub modes: BTreeMap<String, Mode>,
     #[serde(default, skip_serializing_if = "Secrets::is_empty")]
     pub secrets: Secrets,
+    #[serde(default, skip_serializing_if = "Limits::is_default")]
+    pub limits: Limits,
+}
+
+/// Overrides for capture's checks (the size limits).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Files above this many KiB are left out of a capture. Default 2048.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_file_kib: Option<u64>,
+}
+
+impl Limits {
+    fn is_default(&self) -> bool {
+        *self == Limits::default()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -99,6 +116,7 @@ impl Manifest {
             entries: Vec::new(),
             modes: BTreeMap::new(),
             secrets: Secrets::default(),
+            limits: Limits::default(),
         }
     }
 
@@ -174,6 +192,36 @@ impl Manifest {
         }
         problems
     }
+}
+
+/// Sets or removes `[modes]` entries in `<repo>/dotlens.toml` in place, keeping the rest of the
+/// file, comments included. Drops `[modes]` when it ends up empty.
+pub(crate) fn edit_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<()> {
+    let path = Manifest::path(repo);
+    let edit_error = |message: String| Error::EditManifest {
+        path: path.clone(),
+        message,
+    };
+    let mut doc: toml_edit::DocumentMut = fs_util::read(&path)?
+        .parse()
+        .map_err(|err: toml_edit::TomlError| edit_error(err.to_string()))?;
+    let modes = doc
+        .entry("modes")
+        .or_insert_with(toml_edit::table)
+        .as_table_mut()
+        .ok_or_else(|| edit_error("`modes` isn't a table".into()))?;
+    for (repo_path, mode) in edits {
+        match mode {
+            Some(mode) => modes[*repo_path] = toml_edit::value(String::from(*mode)),
+            None => {
+                modes.remove(repo_path);
+            }
+        }
+    }
+    if modes.is_empty() {
+        doc.remove("modes");
+    }
+    fs_util::write_atomic(&path, &doc.to_string())
 }
 
 /// `(outer, inner)` when one entry's target holds the other's.

@@ -116,6 +116,11 @@ impl Mode {
         self.0
     }
 
+    /// What git keeps of this mode: 0755 with any exec bit, else 0644.
+    pub fn git_implied(self) -> Mode {
+        Mode(if self.0 & 0o111 != 0 { 0o755 } else { 0o644 })
+    }
+
     /// Keeps the permission bits of a file's `st_mode`.
     pub(crate) fn from_bits(bits: u32) -> Mode {
         Mode(bits & 0o777)
