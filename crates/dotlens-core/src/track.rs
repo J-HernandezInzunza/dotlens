@@ -827,7 +827,7 @@ include = ["settings.json", "old.json"]
 
         let pi = entry_text(&f, "~/.pi/agent");
         assert!(
-            pi.contains("version = 3 } # lists from the pi recipe; see it with `dotlens rules pi`"),
+            pi.contains("version = 1 } # lists from the pi recipe; see it with `dotlens rules pi`"),
             "{pi}"
         );
         assert!(Manifest::load(&f.repo).is_ok());

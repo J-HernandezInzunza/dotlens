@@ -1,6 +1,6 @@
 # VS Code's user folder. Its storage folders hold local history and SecretStorage.
 name = "vscode"
-version = 2
+version = 1
 target = "Library/Application Support/Code/User"
 # Where the same folder lives on Linux. Not used until Linux support.
 target_linux = ".config/Code/User"

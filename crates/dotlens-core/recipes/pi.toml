@@ -1,6 +1,6 @@
 # pi's agent folder. Its managed install, packages and sessions also live here.
 name = "pi"
-version = 3
+version = 1
 target = ".pi/agent"
 # The config files at the top. Folders are offered below; tracking one opts in to it.
 include = [

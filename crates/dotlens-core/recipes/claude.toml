@@ -1,6 +1,6 @@
 # Claude Code's user folder. Its other entries are session data, caches and per-machine state.
 name = "claude"
-version = 2
+version = 1
 target = ".claude"
 # The config files at the top. Folders are offered below; tracking one opts in to it.
 include = [
