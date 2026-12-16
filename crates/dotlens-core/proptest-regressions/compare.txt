@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cfd26286ee2d915674bcf5cb44ed3fce41345c1119ce6517c7f882989a9e39fc # shrinks to live = None, snapshot = None, base = None
+cc 43f4a15c6538e1b94d90c130b738336776b9d5b97fb0bd04c7169f3422d1840f # shrinks to live = None, snapshot = None, base = None
+cc 744d22cabac665565ae3ca15e361e179c7e63f8c30b7202b695e5225d3c5aacb # shrinks to live = None, snapshot = None
+cc b2a9e60a8be9cecdbcbaa7105994e1bc218e73d67a8e20a53be401c1999ced21 # shrinks to live = None, base = None
+cc 8a9bc761861d427cca22be3af55fffeddf62c54ff44cecaeb4527a4293ea376f # shrinks to live = None, snapshot = Some(File { sha256: "0", mode: Mode(420) }), base = Some(File { sha256: "0", mode: Mode(384) })

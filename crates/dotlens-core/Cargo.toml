@@ -16,3 +16,6 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.2.3"
 walkdir = "2"
+
+[dev-dependencies]
+proptest = "1.12.0"
