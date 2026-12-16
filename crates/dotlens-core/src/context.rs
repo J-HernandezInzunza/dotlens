@@ -1,0 +1,491 @@
+//! Everything one dotlens run works from: this machine's config, the data repo's manifest, and
+//! the sync state, loaded and checked together. `status` is the main screen's data.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::compare::{FileState, State, classify};
+use crate::machine::MachineConfig;
+use crate::manifest::{Entry, Manifest};
+use crate::paths::{HomePath, Mode, ProfileName};
+use crate::scan::{Issue, ItemKind, scan};
+use crate::state::{RepoId, SyncState};
+use crate::{Env, Result, git};
+
+#[derive(Debug)]
+pub struct Context {
+    pub env: Env,
+    pub config: MachineConfig,
+    pub manifest: Manifest,
+    /// The data repo folder, resolved from the machine config.
+    pub repo: PathBuf,
+    pub state: SyncState,
+}
+
+/// One tracked path, compared three ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStatus {
+    pub profile: ProfileName,
+    pub path: HomePath,
+    /// `<profile>/<path without ~/>`: the snapshot's place in the data repo and the state key.
+    pub repo_path: String,
+    pub live: Option<FileState>,
+    /// With the mode the snapshot implies (`[modes]`, or git's 0644/0755), not the mode of the
+    /// file in the repo folder.
+    pub snapshot: Option<FileState>,
+    pub state: State,
+}
+
+#[derive(Debug, Default)]
+pub struct Status {
+    /// Every path under this machine's entries, sorted by path.
+    pub files: Vec<FileStatus>,
+    /// Paths either side couldn't read; they're missing from `files`.
+    pub issues: Vec<Issue>,
+}
+
+impl Context {
+    /// Loads the machine config, the manifest from the repo it names, checks the chosen
+    /// profiles against it (no two may hold the same target), and loads the sync state for the
+    /// repo's root commit.
+    pub fn load(env: Env) -> Result<Context> {
+        let config = MachineConfig::load(&env)?;
+        let repo = config.repo.resolve(&env.home);
+        let manifest = Manifest::load(&repo)?;
+        config.check_profiles(&manifest, &env)?;
+        let root_commit = git::root_commit(&env, &repo)?;
+        let state = SyncState::load(
+            &env,
+            RepoId {
+                root_commit,
+                path: repo.clone(),
+            },
+            &config.machine,
+        )?;
+        Ok(Context {
+            env,
+            config,
+            manifest,
+            repo,
+            state,
+        })
+    }
+
+    /// Compares every path under this machine's entries. Reads only; recording a base that
+    /// `Clean { record_base }` asks for is left to the next capture or restore.
+    pub fn status(&self) -> Result<Status> {
+        let mut status = Status::default();
+        let entries = self
+            .manifest
+            .entries
+            .iter()
+            .filter(|entry| self.config.profiles.contains(&entry.profile));
+        for entry in entries {
+            let live = scan(entry, &self.env.home)?;
+            // The profile folder stands in for home, so snapshot paths line up with live ones.
+            let snapshot = scan(entry, &self.repo.join(entry.profile.as_str()))?;
+            status.issues.extend(live.issues);
+            status.issues.extend(snapshot.issues);
+
+            let mut sides: BTreeMap<HomePath, Sides> = BTreeMap::new();
+            for item in live.items {
+                sides.entry(item.path).or_default().live = Some(FileState::from(&item.kind));
+            }
+            for item in snapshot.items {
+                let state = self.snapshot_state(&repo_path(entry, &item.path), &item.kind);
+                sides.entry(item.path).or_default().snapshot = Some(state);
+            }
+
+            for (path, Sides { live, snapshot }) in sides {
+                let repo_path = repo_path(entry, &path);
+                let state = classify(
+                    live.as_ref(),
+                    snapshot.as_ref(),
+                    self.state.base(&repo_path),
+                );
+                status.files.push(FileStatus {
+                    profile: entry.profile.clone(),
+                    path,
+                    repo_path,
+                    live,
+                    snapshot,
+                    state,
+                });
+            }
+        }
+        status
+            .files
+            .sort_by(|a, b| a.path.relative().cmp(b.path.relative()));
+        Ok(status)
+    }
+
+    /// A snapshot file's mode is the `[modes]` exception, or what git keeps: 0755 with the exec
+    /// bit, 0644 without. The repo copy's own mode doesn't count.
+    fn snapshot_state(&self, repo_path: &str, kind: &ItemKind) -> FileState {
+        match FileState::from(kind) {
+            FileState::File { sha256, mode } => {
+                let implied = if mode.bits() & 0o111 != 0 {
+                    0o755
+                } else {
+                    0o644
+                };
+                let mode = self
+                    .manifest
+                    .modes
+                    .get(repo_path)
+                    .copied()
+                    .unwrap_or(Mode::from_bits(implied));
+                FileState::File { sha256, mode }
+            }
+            link => link,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sides {
+    live: Option<FileState>,
+    snapshot: Option<FileState>,
+}
+
+fn repo_path(entry: &Entry, path: &HomePath) -> String {
+    format!("{}/{}", entry.profile, path.relative())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use sha2::{Digest, Sha256};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::git::tests::{git, init_repo};
+    use crate::machine::RepoPath;
+    use crate::state::{Op, StateLock};
+    use crate::{Error, FixedClock};
+
+    const MANIFEST: &str = r#"
+version = 1
+[profiles.base]
+[profiles.work]
+[[entry]]
+profile = "base"
+target = "~/.config/app"
+[[entry]]
+profile = "work"
+target = "~/.gitconfig"
+"#;
+
+    struct Fixture {
+        dir: TempDir,
+        env: Env,
+        repo: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(manifest: &str, profiles: &[&str]) -> Fixture {
+            let dir = TempDir::new().unwrap();
+            let home = dir.path().join("home");
+            fs::create_dir_all(&home).unwrap();
+            let env =
+                Env::from_vars(|name| (name == "HOME").then(|| OsString::from(&home))).unwrap();
+            let env = Env {
+                clock: Arc::new(FixedClock(SystemTime::UNIX_EPOCH + Duration::from_secs(1))),
+                ..env
+            };
+            let repo = dir.path().join("repo");
+            init_repo(&repo);
+            fs::write(repo.join("dotlens.toml"), manifest).unwrap();
+            MachineConfig {
+                repo: RepoPath::try_from(repo.to_str().unwrap().to_string()).unwrap(),
+                machine: "test-mac".into(),
+                profiles: profiles
+                    .iter()
+                    .map(|p| ProfileName::try_from(p.to_string()).unwrap())
+                    .collect(),
+            }
+            .save(&env)
+            .unwrap();
+            Fixture { dir, env, repo }
+        }
+
+        fn live(&self, relative: &str, contents: &str) -> &Fixture {
+            write(&self.env.home.join(relative), contents);
+            self
+        }
+
+        fn snapshot(&self, repo_path: &str, contents: &str) -> &Fixture {
+            write(&self.repo.join(repo_path), contents);
+            self
+        }
+
+        /// Records a base for `repo_path` as if this machine last synced `contents`.
+        fn base(&self, repo_path: &str, contents: Option<&str>) -> &Fixture {
+            let ctx = Context::load(self.env.clone()).unwrap();
+            let mut state = ctx.state;
+            state.record(
+                repo_path,
+                contents.map(|c| file(c, 0o644)),
+                "c0ffee",
+                Op::Capture,
+                self.env.clock.now(),
+            );
+            let lock = StateLock::acquire(&self.env, &state.repo.root_commit).unwrap();
+            state.save(&self.env, &lock).unwrap();
+            self
+        }
+
+        fn status(&self) -> BTreeMap<String, State> {
+            let status = Context::load(self.env.clone()).unwrap().status().unwrap();
+            assert!(status.issues.is_empty(), "{:?}", status.issues);
+            status
+                .files
+                .into_iter()
+                .map(|f| (f.path.relative().to_string(), f.state))
+                .collect()
+        }
+    }
+
+    fn write(path: &Path, contents: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn file(contents: &str, mode: u32) -> FileState {
+        let sha256 = Sha256::digest(contents.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        FileState::File {
+            sha256,
+            mode: Mode::from_bits(mode),
+        }
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn status_reports_every_state_end_to_end() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let app = |name: &str| format!(".config/app/{name}");
+        let snap = |name: &str| format!("base/.config/app/{name}");
+        for (name, live, snapshot, base) in [
+            ("clean", Some("A"), Some("A"), Some(Some("A"))),
+            ("adopt", Some("A"), Some("A"), None),
+            ("heal", Some("B"), Some("B"), Some(Some("A"))),
+            ("missing-here", None, Some("A"), None),
+            ("untracked", Some("A"), None, None),
+            ("first-conflict", Some("A"), Some("B"), None),
+            ("changed-here", Some("B"), Some("A"), Some(Some("A"))),
+            ("deleted-here", None, Some("A"), Some(Some("A"))),
+            ("changed-there", Some("A"), Some("B"), Some(Some("A"))),
+            ("deleted-there", Some("A"), None, Some(Some("A"))),
+            ("conflict", Some("B"), Some("C"), Some(Some("A"))),
+            ("recreated-here", Some("A"), None, Some(None)),
+        ] {
+            if let Some(contents) = live {
+                f.live(&app(name), contents);
+            }
+            if let Some(contents) = snapshot {
+                f.snapshot(&snap(name), contents);
+            }
+            if let Some(base) = base {
+                f.base(&snap(name), base);
+            }
+        }
+
+        let status = f.status();
+
+        let conflict = |first_sync| State::Conflict {
+            first_sync,
+            mode_only: false,
+            mergeable: true,
+        };
+        let expected = BTreeMap::from([
+            (app("clean"), State::Clean { record_base: false }),
+            (app("adopt"), State::Clean { record_base: true }),
+            (app("heal"), State::Clean { record_base: true }),
+            (app("missing-here"), State::MissingHere),
+            (app("untracked"), State::Untracked),
+            (app("first-conflict"), conflict(true)),
+            (app("changed-here"), State::ChangedHere { mode_only: false }),
+            (app("deleted-here"), State::DeletedHere),
+            (
+                app("changed-there"),
+                State::ChangedThere { mode_only: false },
+            ),
+            (app("deleted-there"), State::DeletedThere),
+            (app("conflict"), conflict(false)),
+            (
+                app("recreated-here"),
+                State::ChangedHere { mode_only: false },
+            ),
+        ]);
+        assert_eq!(status, expected);
+    }
+
+    #[test]
+    fn status_carries_profile_repo_path_and_both_sides() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a.toml", "A")
+            .snapshot("base/.config/app/a.toml", "B");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        let a = &status.files[0];
+        assert_eq!(a.profile.as_str(), "base");
+        assert_eq!(a.repo_path, "base/.config/app/a.toml");
+        assert_eq!(a.live, Some(file("A", 0o644)));
+        assert_eq!(a.snapshot, Some(file("B", 0o644)));
+    }
+
+    #[test]
+    fn only_this_machines_profiles_are_compared() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".gitconfig", "work").live(".config/app/a", "A");
+
+        assert_eq!(f.status().keys().collect::<Vec<_>>(), [".config/app/a"]);
+    }
+
+    #[test]
+    fn snapshot_modes_come_from_the_manifest_or_what_git_implies() {
+        let manifest = format!("{MANIFEST}\n[modes]\n\"base/.config/app/key\" = \"0600\"\n");
+        let f = Fixture::new(&manifest, &["base"]);
+        for name in ["key", "plain", "script", "private"] {
+            f.live(&format!(".config/app/{name}"), name)
+                .snapshot(&format!("base/.config/app/{name}"), name);
+        }
+        let home = &f.env.home;
+        chmod(&home.join(".config/app/key"), 0o600);
+        chmod(&home.join(".config/app/script"), 0o755);
+        chmod(&f.repo.join("base/.config/app/script"), 0o755);
+        // The repo copy's own mode doesn't count, only what git implies: 0644.
+        chmod(&f.repo.join("base/.config/app/plain"), 0o600);
+        chmod(&home.join(".config/app/private"), 0o600);
+
+        let status = f.status();
+
+        assert_eq!(
+            status[".config/app/key"],
+            State::Clean { record_base: true }
+        );
+        assert_eq!(
+            status[".config/app/plain"],
+            State::Clean { record_base: true }
+        );
+        assert_eq!(
+            status[".config/app/script"],
+            State::Clean { record_base: true }
+        );
+        assert_eq!(
+            status[".config/app/private"],
+            State::Conflict {
+                first_sync: true,
+                mode_only: true,
+                mergeable: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_repo_history_means_no_base() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "B")
+            .snapshot("base/.config/app/a", "A")
+            .base("base/.config/app/a", Some("A"));
+        assert_eq!(
+            f.status()[".config/app/a"],
+            State::ChangedHere { mode_only: false }
+        );
+
+        // Same folder, new history: the old base belongs to another root commit. A different
+        // message, or the same second would recreate the same root hash.
+        fs::remove_dir_all(f.repo.join(".git")).unwrap();
+        git(&f.repo, &["init", "-q", "-b", "main"]);
+        git(
+            &f.repo,
+            &["commit", "-q", "--allow-empty", "-m", "another root"],
+        );
+
+        assert_eq!(
+            f.status()[".config/app/a"],
+            State::Conflict {
+                first_sync: true,
+                mode_only: false,
+                mergeable: true
+            }
+        );
+    }
+
+    #[test]
+    fn load_runs_the_profile_overlap_check() {
+        let manifest = r#"
+version = 1
+[profiles.work]
+[profiles.personal]
+[[entry]]
+profile = "work"
+target = "~/.gitconfig"
+[[entry]]
+profile = "personal"
+target = "~/.gitconfig"
+"#;
+        let f = Fixture::new(manifest, &["work", "personal"]);
+
+        let err = Context::load(f.env.clone()).unwrap_err();
+
+        assert!(matches!(err, Error::InvalidMachineConfig { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn load_reports_a_repo_without_commits() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        fs::remove_dir_all(f.repo.join(".git")).unwrap();
+        git(&f.repo, &["init", "-q"]);
+
+        let err = Context::load(f.env.clone()).unwrap_err();
+
+        assert!(matches!(err, Error::RepoHasNoCommits(_)), "{err:?}");
+    }
+
+    #[test]
+    fn unreadable_live_files_are_issues() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/ok", "A")
+            .live(".config/app/locked", "A");
+        chmod(&f.env.home.join(".config/app/locked"), 0o000);
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert_eq!(status.files.len(), 1);
+        assert_eq!(status.issues.len(), 1, "{:?}", status.issues);
+        let _ = f.dir.path();
+    }
+
+    #[test]
+    fn the_state_is_keyed_by_the_repos_root_commit() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let root = git(&f.repo, &["rev-list", "--max-parents=0", "HEAD"])
+            .trim()
+            .to_string();
+
+        let ctx = Context::load(f.env.clone()).unwrap();
+
+        assert_eq!(
+            ctx.state.repo,
+            RepoId {
+                root_commit: root,
+                path: f.repo.clone()
+            }
+        );
+        assert_eq!(ctx.state.machine.name, "test-mac");
+    }
+}

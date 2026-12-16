@@ -49,6 +49,15 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    #[error("can't run git at `{path}`; dotlens needs git installed")]
+    GitNotFound { path: PathBuf, source: io::Error },
+
+    #[error("`git {args}` failed: {stderr}")]
+    Git { args: String, stderr: String },
+
+    #[error("the data repo `{0}` has no commits yet")]
+    RepoHasNoCommits(PathBuf),
+
     #[error("`{0}` isn't a commit hash")]
     BadRootCommit(String),
 
