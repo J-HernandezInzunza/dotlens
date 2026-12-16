@@ -12,7 +12,7 @@ use crate::manifest::{
     Entry, MANIFEST_FILE, Manifest, RecipePin, edited, entry_table, push_entry, set_list,
 };
 use crate::paths::{HomePath, ProfileName};
-use crate::recipes::{MIXED_FILES, Recipe, recipe_for};
+use crate::recipes::{Recipe, mixed_files, recipe_for};
 use crate::rules::Rules;
 use crate::scan::{ItemKind, scan};
 use crate::{Error, Result};
@@ -44,7 +44,7 @@ pub enum TrackWarning {
 pub struct RecipeOffer {
     pub profile: ProfileName,
     pub target: HomePath,
-    pub recipe: &'static str,
+    pub recipe: String,
     pub from: u32,
     pub to: u32,
     pub add_include: Vec<String>,
@@ -79,14 +79,14 @@ impl Context {
             profile: profile.clone(),
             target: target.clone(),
             target_linux: recipe
-                .and_then(|r| r.target_linux)
+                .and_then(|r| r.target_linux.as_ref())
                 .and_then(|linux| HomePath::try_from(format!("~/{linux}")).ok()),
             recipe: recipe.map(|r| RecipePin {
-                name: r.name.to_string(),
+                name: r.name.clone(),
                 version: r.version,
             }),
-            include: recipe.map(|r| strings(r.include)).unwrap_or_default(),
-            ignore: recipe.map(|r| strings(r.ignore)).unwrap_or_default(),
+            include: recipe.map(|r| r.include.clone()).unwrap_or_default(),
+            ignore: recipe.map(|r| r.ignore.clone()).unwrap_or_default(),
         };
 
         let rules = Rules::for_entry(&entry, &self.env.home, is_dir)?;
@@ -143,7 +143,7 @@ impl Context {
 
     /// Entries whose pinned recipe has a newer built-in version.
     pub fn recipe_offers(&self) -> Vec<RecipeOffer> {
-        self.recipe_offers_from(crate::recipes::RECIPES)
+        self.recipe_offers_from(crate::recipes::recipes())
     }
 
     pub(crate) fn recipe_offers_from(&self, recipes: &[Recipe]) -> Vec<RecipeOffer> {
@@ -161,12 +161,12 @@ impl Context {
             if recipe.version <= pin.version {
                 continue;
             }
-            let include = strings(recipe.include);
-            let ignore = strings(recipe.ignore);
+            let include = recipe.include.clone();
+            let ignore = recipe.ignore.clone();
             offers.push(RecipeOffer {
                 profile: entry.profile.clone(),
                 target: entry.target.clone(),
-                recipe: recipe.name,
+                recipe: recipe.name.clone(),
                 from: pin.version,
                 to: recipe.version,
                 add_include: missing_from(&include, &entry.include),
@@ -187,7 +187,7 @@ impl Context {
             set_list(table, "include", &offer.include);
             set_list(table, "ignore", &offer.ignore);
             let mut recipe = toml_edit::InlineTable::new();
-            recipe.insert("name", offer.recipe.into());
+            recipe.insert("name", offer.recipe.as_str().into());
             recipe.insert("version", i64::from(offer.to).into());
             table["recipe"] = toml_edit::value(recipe);
             Ok(())
@@ -204,7 +204,7 @@ impl Context {
     fn track_warnings(&self, entry: &Entry, rules: &Rules) -> Result<Vec<TrackWarning>> {
         let home = &self.env.home;
         let mut warnings = Vec::new();
-        for mixed in MIXED_FILES {
+        for mixed in mixed_files() {
             let folder = mixed.path.ends_with('/');
             let Ok(path) = HomePath::try_from(format!("~/{}", mixed.path.trim_end_matches('/')))
             else {
@@ -220,8 +220,8 @@ impl Context {
             if tracked {
                 warnings.push(TrackWarning::MixedFile {
                     path,
-                    holds: mixed.holds,
-                    safe_setup: mixed.safe_setup,
+                    holds: &mixed.holds,
+                    safe_setup: &mixed.safe_setup,
                 });
             }
         }
@@ -251,10 +251,6 @@ impl Context {
         self.finish(txn)?;
         Ok(commit)
     }
-}
-
-fn strings(list: &[&str]) -> Vec<String> {
-    list.iter().map(ToString::to_string).collect()
 }
 
 /// Items of `list` not in `other`, in `list`'s order.
@@ -317,6 +313,10 @@ target = "~/.config/app"
         Context::load(f.env.clone()).unwrap()
     }
 
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+
     fn manifest_text(f: &Fixture) -> String {
         fs::read_to_string(f.repo.join("dotlens.toml")).unwrap()
     }
@@ -340,8 +340,8 @@ target = "~/.config/app"
                 version: pi.version
             })
         );
-        assert_eq!(outcome.entry.include, strings(pi.include));
-        assert_eq!(outcome.entry.ignore, strings(pi.ignore));
+        assert_eq!(outcome.entry.include, pi.include);
+        assert_eq!(outcome.entry.ignore, pi.ignore);
         let manifest = Manifest::load(&f.repo).unwrap();
         assert_eq!(manifest.entries.last(), Some(&outcome.entry));
         assert!(manifest_text(&f).contains("# Two machines' worth of profiles."));
@@ -531,12 +531,12 @@ include = ["settings.json", "old.json"]
         );
         git(&f.repo, &["commit", "-q", "-am", "pin tool v1"]);
         let newer = [Recipe {
-            name: "tool",
+            name: "tool".into(),
             version: 2,
-            target: ".tool",
+            target: ".tool".into(),
             target_linux: None,
-            include: &["settings.json", "themes/"],
-            ignore: &["themes/cache/"],
+            include: strings(&["settings.json", "themes/"]),
+            ignore: strings(&["themes/cache/"]),
         }];
 
         let offers = ctx(&f).recipe_offers_from(&newer);

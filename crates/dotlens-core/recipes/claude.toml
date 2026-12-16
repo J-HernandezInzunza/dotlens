@@ -1,0 +1,22 @@
+# Claude Code's user folder. Its other entries are session data, caches and per-machine state.
+name = "claude"
+version = 1
+target = ".claude"
+include = [
+    "CLAUDE.md",
+    "settings.json",
+    "keybindings.json",
+    "agents/",
+    "commands/",
+    "skills/",
+    "rules/",
+    "hooks/",
+    "output-styles/",
+    "themes/",
+    "workflows/",
+    "agent-memory/",
+    "statusline*.sh",
+]
+# Skills Claude syncs down from claude.ai (with staging copies): Claude manages them, they aren't
+# the user's own config.
+ignore = ["skills/synced/"]

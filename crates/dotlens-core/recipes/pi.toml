@@ -1,0 +1,21 @@
+# pi's agent folder. Its managed install, packages and sessions also live here.
+name = "pi"
+version = 1
+target = ".pi/agent"
+include = [
+    "settings.json",
+    "keybindings.json",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "CLAUDE.md",
+    "SYSTEM.md",
+    "APPEND_SYSTEM.md",
+    # Both can hold API keys; tracking them warns, and the secret scan guards each capture.
+    "models.json",
+    "mcp.json",
+    "extensions/",
+    "skills/",
+    "prompts/",
+    "themes/",
+]
+ignore = ["extensions/**/node_modules/"]

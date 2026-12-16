@@ -17,8 +17,8 @@
 use std::error::Error;
 
 use dotlens_core::{
-    Action, Context, Env, HomePath, LeftOutReason, MIXED_FILES, Pick, ProfileName, RECIPES,
-    SUGGESTED_FILES, State, Status, TrackWarning,
+    Action, Context, Env, HomePath, LeftOutReason, Pick, ProfileName, SUGGESTED_FILES, State,
+    Status, TrackWarning, mixed_files, recipes,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -153,12 +153,12 @@ fn ignore(ctx: &mut Context, path: &str) -> Result<(), Box<dyn Error>> {
 }
 
 fn print_recipes() {
-    for recipe in RECIPES {
+    for recipe in recipes() {
         println!(
             "{} (version {}) for ~/{}",
             recipe.name, recipe.version, recipe.target
         );
-        if let Some(linux) = recipe.target_linux {
+        if let Some(linux) = &recipe.target_linux {
             println!("  on Linux: ~/{linux}");
         }
         println!("  track:  {}", recipe.include.join(", "));
@@ -169,7 +169,7 @@ fn print_recipes() {
     println!("shell, git, gh, npm (single files; init offers the ones that exist)");
     println!("  ~/{}", SUGGESTED_FILES.join(", ~/"));
     println!("mixed config-and-secret files (warn when tracked)");
-    for mixed in MIXED_FILES {
+    for mixed in mixed_files() {
         println!("  ~/{}: {}; {}", mixed.path, mixed.holds, mixed.safe_setup);
     }
 }

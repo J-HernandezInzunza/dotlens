@@ -1,0 +1,72 @@
+# Files that hold config and secrets together. A pattern can't split a file, so tracking one warns
+# and says how to keep the secret out. `path` is home-relative; a trailing `/` is a whole folder.
+
+[[file]]
+path = ".claude.json"
+holds = "MCP server env and headers, and the OAuth account; it also churns constantly"
+safe_setup = "don't track it"
+
+[[file]]
+path = ".claude/settings.json"
+holds = "API keys in its `env` block"
+safe_setup = "use `apiKeyHelper` instead of a literal key"
+
+[[file]]
+path = ".pi/agent/models.json"
+holds = "`apiKey` and `headers` values"
+safe_setup = "use `$NAME` or `!command` values"
+
+[[file]]
+path = ".pi/agent/mcp.json"
+holds = "`apiKey` and `headers` values"
+safe_setup = "use `$NAME` or `!command` values"
+
+[[file]]
+path = "Library/Application Support/Code/User/mcp.json"
+holds = "`apiKey` values"
+safe_setup = "use `${input:…}` or `${env:…}`"
+
+[[file]]
+path = "Library/Application Support/Code/User/chatLanguageModels.json"
+holds = "`apiKey` values"
+safe_setup = "use `${input:…}` or `${env:…}`"
+
+[[file]]
+path = ".npmrc"
+holds = "`_authToken`"
+safe_setup = "write `_authToken=${NPM_TOKEN}`"
+
+[[file]]
+path = ".gitconfig"
+holds = "tokens in `insteadOf` URLs, or `credential.helper store`"
+safe_setup = "use the Keychain credential helper"
+
+[[file]]
+path = ".zshrc"
+holds = "`export *_TOKEN=` lines"
+safe_setup = "move secrets to an untracked `~/.zshrc.local` and source it"
+
+[[file]]
+path = ".zshenv"
+holds = "`export *_TOKEN=` lines"
+safe_setup = "move secrets to an untracked `~/.zshenv.local` and source it"
+
+[[file]]
+path = ".docker/config.json"
+holds = "registry `auths`"
+safe_setup = "use a credential helper (`credsStore`)"
+
+[[file]]
+path = ".kube/config"
+holds = "cluster tokens and client keys"
+safe_setup = "use an exec credential plugin"
+
+[[file]]
+path = ".aws/"
+holds = "access keys in `credentials`"
+safe_setup = "use SSO or `credential_process`"
+
+[[file]]
+path = ".pypirc"
+holds = "upload passwords and tokens"
+safe_setup = "use keyring"

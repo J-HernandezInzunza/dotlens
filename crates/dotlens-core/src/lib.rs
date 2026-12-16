@@ -33,7 +33,7 @@ pub use git::RepoState;
 pub use machine::{MachineConfig, MachineName, RepoPath};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
-pub use recipes::{MIXED_FILES, MixedFile, RECIPES, Recipe, SUGGESTED_FILES};
+pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
