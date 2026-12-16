@@ -433,6 +433,43 @@ fn capture_asks_about_each_new_file_then_confirms_once() {
 }
 
 #[test]
+fn capture_asks_about_a_folder_of_new_files_once() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/top.toml", "t = 1\n")
+        .live(".config/app/dist/a.js", "a\n")
+        .live(".config/app/dist/b.js", "b\n")
+        .live(".config/app/notes/only.md", "n\n")
+        .live(".config/app/plugins/x/1.toml", "one\n")
+        .live(".config/app/plugins/x/2.toml", "two\n");
+
+    // dist/: ignore the folder; notes/only.md: skip; plugins/: ask each (1: track, 2: skip);
+    // top.toml: track; then confirm.
+    let run = fx.answer(&["capture"], "i\ns\na\nt\ns\nt\ny\n");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    assert!(fx.manifest().contains("\"/dist/\""), "{}", fx.manifest());
+    assert!(fx.repo.join("base/.config/app/top.toml").exists());
+    assert!(fx.repo.join("base/.config/app/plugins/x/1.toml").exists());
+    assert!(!fx.repo.join("base/.config/app/plugins/x/2.toml").exists());
+    assert!(!fx.repo.join("base/.config/app/notes").exists());
+    assert!(!fx.ok(&["status"]).contains("dist"));
+}
+
+#[test]
+fn capture_can_track_a_whole_new_folder_at_once() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/themes/dark.json", "{}\n")
+        .live(".config/app/themes/light.json", "{}\n");
+
+    let run = fx.answer(&["capture"], "t\ny\n");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    assert!(fx.repo.join("base/.config/app/themes/dark.json").exists());
+    assert!(fx.repo.join("base/.config/app/themes/light.json").exists());
+}
+
+#[test]
 fn capture_declined_changes_nothing() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".zshrc", "export A=1\n")
