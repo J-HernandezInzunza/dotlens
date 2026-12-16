@@ -1,0 +1,12 @@
+[package]
+name = "dotlens-core"
+description = "The dotlens engine: scan, compare, capture and restore tracked config files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2.0.21"

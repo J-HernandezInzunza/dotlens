@@ -1,0 +1,12 @@
+[package]
+name = "dotlens"
+description = "See your dotfiles before you sync them"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dotlens-core = { path = "../dotlens-core" }
