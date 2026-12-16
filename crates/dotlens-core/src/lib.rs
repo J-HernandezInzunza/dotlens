@@ -9,6 +9,7 @@ pub mod manifest;
 pub mod paths;
 pub mod rules;
 pub mod scan;
+pub mod state;
 
 pub use compare::{Action, Base, FileState, State, classify};
 pub use env::{Clock, Env, FixedClock, SystemClock};
@@ -17,3 +18,4 @@ pub use machine::{MachineConfig, RepoPath};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
+pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};

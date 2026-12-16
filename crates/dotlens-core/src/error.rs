@@ -43,6 +43,19 @@ pub enum Error {
         problems: Vec<Problem>,
     },
 
+    #[error("`{path}` isn't a valid sync state: {source}")]
+    ParseState {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+
+    #[error("`{0}` isn't a commit hash")]
+    BadRootCommit(String),
+
+    #[error("another dotlens ({}) is working on this repo; try again when it finishes (lock: `{path}`)",
+        pid.map_or("PID unknown".to_string(), |pid| format!("PID {pid}")))]
+    Locked { path: PathBuf, pid: Option<u32> },
+
     #[error("`{pattern}` isn't a valid pattern: {source}")]
     BadPattern {
         pattern: String,
