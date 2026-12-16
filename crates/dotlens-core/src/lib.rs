@@ -1,7 +1,9 @@
 //! The dotlens engine. No UI code: the CLI, TUI and desktop app all call into this crate.
 
+pub mod backup;
 pub mod capture;
 pub mod compare;
+mod content;
 pub mod context;
 pub mod env;
 pub mod error;
@@ -10,11 +12,13 @@ pub mod git;
 pub mod machine;
 pub mod manifest;
 pub mod paths;
+pub mod restore;
 pub mod rules;
 pub mod scan;
 pub mod secrets;
 pub mod state;
 
+pub use backup::{BackupEntry, BackupInfo};
 pub use capture::{
     Adopt, CaptureItem, CaptureOutcome, CapturePlan, LeftOut, LeftOutReason, Pick, Warning,
 };
@@ -25,5 +29,6 @@ pub use error::{Error, Problem, Result};
 pub use machine::{MachineConfig, RepoPath};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
+pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};

@@ -1,11 +1,14 @@
 //! The three-way compare: live on this machine, the snapshot in the data repo,
 //! and the base recorded at the last sync. Pure: no I/O.
 
+use serde::{Deserialize, Serialize};
+
 use crate::paths::Mode;
 use crate::scan::ItemKind;
 
 /// One side of the compare: what a path holds, without its location.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum FileState {
     File {
         sha256: String,

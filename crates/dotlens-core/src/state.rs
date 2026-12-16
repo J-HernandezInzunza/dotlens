@@ -6,7 +6,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process;
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -191,7 +192,7 @@ impl StateLock {
             .open(&path)
             .map_err(write_error)?;
 
-        match file.try_lock() {
+        match try_lock_briefly(&file) {
             Ok(()) => {
                 file.set_len(0).map_err(write_error)?;
                 write!(file, "{}", process::id()).map_err(write_error)?;
@@ -208,6 +209,20 @@ impl StateLock {
             Err(TryLockError::Error(source)) => Err(write_error(source)),
         }
     }
+}
+
+/// Tries the lock a few times over about a quarter second before giving up. A process spawned by
+/// another thread briefly holds an inherited handle on the lock file, so a lock just released
+/// can look taken for a moment. Counted tries, not a clock (`Env` owns time).
+fn try_lock_briefly(file: &File) -> std::result::Result<(), TryLockError> {
+    const TRIES: u32 = 25;
+    for _ in 1..TRIES {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+            other => return other,
+        }
+    }
+    file.try_lock()
 }
 
 fn repo_id(root_commit: &str) -> Result<&str> {
@@ -593,6 +608,36 @@ mod tests {
         drop(StateLock::acquire(&f.env, ROOT).unwrap());
 
         assert!(StateLock::acquire(&f.env, ROOT).is_ok());
+    }
+
+    // A child process spawned by another thread briefly holds an inherited handle on the lock
+    // file, so a lock just released can look taken. A TUI or desktop app runs git on threads.
+    #[test]
+    fn a_released_lock_can_be_taken_while_other_threads_spawn_processes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let f = fixture();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+
+        let failures = (0..200)
+            .filter(|_| StateLock::acquire(&f.env, ROOT).is_err())
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+
+        assert_eq!(failures, 0);
     }
 
     #[test]

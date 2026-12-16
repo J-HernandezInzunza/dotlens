@@ -5,7 +5,11 @@
 //! ```text
 //! DOTLENS_SANDBOX=1 cargo run -q -p dotlens-core --example sandbox            # status
 //! DOTLENS_SANDBOX=1 cargo run -q -p dotlens-core --example sandbox -- capture # capture all
+//! DOTLENS_SANDBOX=1 cargo run -q -p dotlens-core --example sandbox -- restore # restore all
+//! DOTLENS_SANDBOX=1 cargo run -q -p dotlens-core --example sandbox -- undo    # undo the last
 //! ```
+//!
+//! Conflicts are left alone: they need a person to choose a side.
 
 use std::error::Error;
 
@@ -20,8 +24,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut ctx = Context::load(Env::from_process()?)?;
     print_status(&ctx.status()?);
 
-    if std::env::args().nth(1).as_deref() != Some("capture") {
-        return Ok(());
+    match std::env::args().nth(1).as_deref() {
+        Some("capture") => {}
+        Some("restore") => return restore(&mut ctx),
+        Some("undo") => return undo(&mut ctx),
+        _ => return Ok(()),
     }
     // Everything with a one-way capture action; conflicts need a person to choose.
     let picks: Vec<Pick> = ctx
@@ -61,6 +68,42 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let outcome = ctx.apply_capture(plan)?;
     println!("committed: {:?}\n", outcome.commit);
+    print_status(&ctx.status()?);
+    Ok(())
+}
+
+fn restore(ctx: &mut Context) -> Result<(), Box<dyn Error>> {
+    let picks: Vec<Pick> = ctx
+        .status()?
+        .files
+        .into_iter()
+        .filter_map(|file| {
+            let action = [Action::Restore, Action::DeleteHere]
+                .into_iter()
+                .find(|action| file.state.actions().contains(action))?;
+            Some(Pick {
+                repo_path: file.repo_path,
+                action,
+            })
+        })
+        .collect();
+    let plan = ctx.plan_restore(&picks, &[])?;
+    println!("\nplan:");
+    for item in &plan.items {
+        println!("  {:?} {}", item.action, item.repo_path);
+    }
+    let outcome = ctx.apply_restore(plan)?;
+    println!("backup: {:?}\n", outcome.backup);
+    print_status(&ctx.status()?);
+    Ok(())
+}
+
+fn undo(ctx: &mut Context) -> Result<(), Box<dyn Error>> {
+    let Some(last) = ctx.backups()?.into_iter().next() else {
+        return Err("no backups".into());
+    };
+    let undone = ctx.undo_restore(&last.id)?;
+    println!("\nundid {}: {undone:?}\n", last.id);
     print_status(&ctx.status()?);
     Ok(())
 }
