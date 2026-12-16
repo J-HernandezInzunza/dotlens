@@ -265,7 +265,7 @@ fn track_inside_a_recipe_folder_opts_in_and_ignore_takes_it_back() {
     );
     assert!(undone.contains("~/.pi/agent/skills"), "{undone}");
     assert!(!fx.ok(&["status"]).contains("SKILL.md"));
-    assert!(!fx.manifest().contains("added"));
+    assert!(fx.manifest().contains("added = []"), "{}", fx.manifest());
 }
 
 #[test]

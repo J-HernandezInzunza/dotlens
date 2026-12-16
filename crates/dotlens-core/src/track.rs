@@ -10,6 +10,7 @@ use crate::commit::Change;
 use crate::context::Context;
 use crate::manifest::{
     Entry, MANIFEST_FILE, Manifest, RecipePin, edited, entry_table, push_entry, set_list,
+    show_lists,
 };
 use crate::paths::{HomePath, ProfileName};
 use crate::recipes::{Recipe, mixed_files, recipe_for};
@@ -130,7 +131,7 @@ impl Context {
         self.config.check_profiles(&manifest, &self.env)?;
 
         let warnings = self.track_warnings(&entry, &rules)?;
-        let text = edited(&self.repo, |doc| push_entry(doc, &entry))?;
+        let text = edited(&self.repo, |doc| push_entry(doc, &entry, is_dir))?;
         let commit = self.commit_manifest(&text, &format!("Track {target} in {profile}"))?;
         let available = self.available(&entry);
         Ok(TrackOutcome {
@@ -216,6 +217,7 @@ impl Context {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
             set_list(table, "added", &updated.added);
             set_list(table, "ignore", &updated.ignore);
+            show_lists(table);
             Ok(())
         })?;
         let subject = format!("Track {path} in {}", entry.profile);
@@ -277,6 +279,7 @@ impl Context {
             let text = edited(&self.repo, |doc| {
                 let table = entry_table(doc, &entry.profile, &entry.target)?;
                 set_list(table, "added", &added);
+                show_lists(table);
                 Ok(())
             })?;
             return self.commit_manifest(&text, &format!("Stop tracking {path}"));
@@ -291,6 +294,7 @@ impl Context {
         let text = edited(&self.repo, |doc| {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
             set_list(table, "ignore", &ignore);
+            show_lists(table);
             Ok(())
         })?;
         self.commit_manifest(&text, &format!("Ignore {path}"))
@@ -347,6 +351,7 @@ impl Context {
             let table = entry_table(doc, &offer.profile, &offer.target)?;
             set_list(table, "include", &offer.include);
             set_list(table, "ignore", &offer.ignore);
+            show_lists(table);
             let mut recipe = toml_edit::InlineTable::new();
             recipe.insert("name", offer.recipe.as_str().into());
             recipe.insert("version", i64::from(offer.to).into());
@@ -764,6 +769,74 @@ include = ["settings.json", "old.json"]
         assert!(!f.status().contains_key(".pi/agent/skills/review/SKILL.md"));
     }
 
+    /// The entry for `target` as written in dotlens.toml, from its `target` line to the next
+    /// entry.
+    fn entry_text(f: &Fixture, target: &str) -> String {
+        let text = manifest_text(f);
+        let start = text.find(&format!("target = \"{target}\"")).unwrap();
+        let rest = &text[start..];
+        rest[..rest.find("[[entry]]").unwrap_or(rest.len())].to_string()
+    }
+
+    #[test]
+    fn every_list_a_folder_entry_can_hold_is_written_even_when_empty() {
+        let f = setup();
+        f.live(".pi/agent/settings.json", "{}")
+            .live(".tool/a.json", "{}")
+            .live(".gitconfig", "[user]");
+
+        for target in ["~/.pi/agent", "~/.tool", "~/.gitconfig"] {
+            ctx(&f).track(&home(target), &profile("base")).unwrap();
+        }
+
+        let pi = entry_text(&f, "~/.pi/agent");
+        assert!(
+            pi.contains("\nadded = []") && pi.contains("\nignore = []"),
+            "{pi}"
+        );
+        let plain = entry_text(&f, "~/.tool");
+        assert!(
+            plain.contains("include = [] # empty: everything in the folder"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("\nignore = []") && !plain.contains("added"),
+            "{plain}"
+        );
+        let file = entry_text(&f, "~/.gitconfig");
+        assert!(
+            !file.contains("include") && !file.contains("ignore"),
+            "{file}"
+        );
+        assert!(Manifest::load(&f.repo).is_ok());
+    }
+
+    #[test]
+    fn emptying_a_list_leaves_it_in_the_entry() {
+        let f = pi_tracked();
+        ctx(&f)
+            .track(&home("~/.pi/agent/skills"), &profile("base"))
+            .unwrap();
+
+        ctx(&f).ignore(&home("~/.pi/agent/skills")).unwrap();
+
+        let pi = entry_text(&f, "~/.pi/agent");
+        assert!(pi.contains("\nadded = []"), "{pi}");
+    }
+
+    #[test]
+    fn editing_an_older_entry_fills_in_its_missing_lists() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a")
+            .live(".config/app/b.toml", "b");
+
+        ctx(&f).ignore(&home("~/.config/app/b.toml")).unwrap();
+
+        let app = entry_text(&f, "~/.config/app");
+        assert!(app.contains("include = [] # empty"), "{app}");
+        assert!(app.contains("ignore = [\"/b.toml\"]"), "{app}");
+    }
+
     #[test]
     fn tracking_a_folder_inside_a_recipe_folder_opts_in_to_it() {
         let f = pi_tracked();
@@ -862,8 +935,7 @@ include = ["settings.json", "old.json"]
     #[test]
     fn a_broader_ignore_pattern_keeps_the_path_out_and_changes_nothing() {
         let f = pi_tracked();
-        let text =
-            manifest_text(&f).replace("include = [", "ignore = [\"skills/**\"]\ninclude = [");
+        let text = manifest_text(&f).replace("ignore = []", "ignore = [\"skills/**\"]");
         write(&f.repo.join("dotlens.toml"), &text);
         git(&f.repo, &["commit", "-q", "-am", "hand edit"]);
 
