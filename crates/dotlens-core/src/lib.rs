@@ -2,6 +2,13 @@
 
 pub mod env;
 pub mod error;
+mod fs_util;
+pub mod machine;
+pub mod manifest;
+pub mod paths;
 
 pub use env::{Clock, Env, FixedClock, SystemClock};
-pub use error::{Error, Result};
+pub use error::{Error, Problem, Result};
+pub use machine::{MachineConfig, RepoPath};
+pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
+pub use paths::{HomePath, Mode, ProfileName};
