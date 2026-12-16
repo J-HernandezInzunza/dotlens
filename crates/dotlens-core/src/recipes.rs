@@ -29,6 +29,10 @@ pub struct Recipe {
     /// Left out even when `include` matches.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// Folders worth offering but not tracked by default; tracking one opts in to it. Not part
+    /// of the fingerprint: it changes what's suggested, not what's tracked.
+    #[serde(default)]
+    pub optional: Vec<String>,
 }
 
 impl Recipe {
@@ -140,11 +144,37 @@ mod tests {
                 HomePath::try_from(format!("~/{linux}")).unwrap();
             }
             assert!(!recipe.include.is_empty(), "{file}");
+            // A leading `/` marks the user's own ignores, which recipe offers leave alone.
+            for pattern in &recipe.ignore {
+                assert!(!pattern.starts_with('/'), "{file}: ignore `{pattern}`");
+            }
             assert!(recipe.version >= 1, "{file}");
         }
         for mixed in mixed_files() {
             let path = mixed.path.trim_end_matches('/');
             HomePath::try_from(format!("~/{path}")).unwrap();
+        }
+    }
+
+    // Recipes start small: the config files at the folder's top. Subfolders are offered as
+    // `optional` and tracked only when the user opts in.
+    #[test]
+    fn every_recipe_tracks_only_top_level_files_by_default() {
+        for recipe in recipes() {
+            for pattern in &recipe.include {
+                assert!(
+                    !pattern.contains('/'),
+                    "{}: `{pattern}` isn't top level",
+                    recipe.name
+                );
+            }
+            for folder in &recipe.optional {
+                assert!(
+                    folder.ends_with('/'),
+                    "{}: optional `{folder}`",
+                    recipe.name
+                );
+            }
         }
     }
 

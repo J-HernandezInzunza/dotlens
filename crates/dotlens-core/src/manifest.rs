@@ -68,6 +68,10 @@ pub struct Entry {
     /// what's captured.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
+    /// Paths the user opted in to beyond `include`, kept apart so a newer recipe's lists never
+    /// replace them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
 }
@@ -254,6 +258,7 @@ pub(crate) fn push_entry(
         table["recipe"] = toml_edit::value(recipe);
     }
     set_list(&mut table, "include", &entry.include);
+    set_list(&mut table, "added", &entry.added);
     set_list(&mut table, "ignore", &entry.ignore);
     match doc.get_mut("entry") {
         Some(item) => item

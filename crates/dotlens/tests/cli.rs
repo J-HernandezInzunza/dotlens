@@ -365,6 +365,7 @@ fn capture_skips_new_files_without_a_terminal_unless_named() {
 fn capture_takes_new_files_in_a_recipe_folder_without_asking() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
     fx.live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/AGENTS.md", "# Agents\n")
         .live(".pi/agent/extensions/orca/index.ts", "export {}\n");
     fx.ok(&["track", "~/.pi/agent"]);
 
@@ -372,11 +373,9 @@ fn capture_takes_new_files_in_a_recipe_folder_without_asking() {
 
     assert!(!out.contains("new file"), "{out}");
     assert!(fx.repo.join("base/.pi/agent/settings.json").exists());
-    assert!(
-        fx.repo
-            .join("base/.pi/agent/extensions/orca/index.ts")
-            .exists()
-    );
+    assert!(fx.repo.join("base/.pi/agent/AGENTS.md").exists());
+    // Folders are opt-in.
+    assert!(!fx.repo.join("base/.pi/agent/extensions").exists());
 }
 
 #[test]

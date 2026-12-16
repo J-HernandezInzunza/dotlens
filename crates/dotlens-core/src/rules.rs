@@ -202,8 +202,13 @@ impl Rules {
             excludes.push((target.clone(), compile(&target, &ignore)?));
             if !entry.include.is_empty() {
                 // An allowlist names paths from the target's top: `settings.json` means the one
-                // at the top, not any `settings.json` below it.
-                let anchored: Vec<String> = entry.include.iter().map(|p| anchor(p)).collect();
+                // at the top, not any `settings.json` below it. Opt-ins extend it.
+                let anchored: Vec<String> = entry
+                    .include
+                    .iter()
+                    .chain(&entry.added)
+                    .map(|p| anchor(p))
+                    .collect();
                 let anchored: Vec<&str> = anchored.iter().map(String::as_str).collect();
                 include = Some((target.clone(), compile(&target, &anchored)?));
             }
@@ -225,12 +230,17 @@ impl Rules {
 
     /// True when the entry has no `include` list, or the file matches it.
     pub(crate) fn includes(&self, path: &Path) -> bool {
+        self.includes_path(path, false)
+    }
+
+    /// [`Rules::includes`] for a file or a folder.
+    pub(crate) fn includes_path(&self, path: &Path, is_dir: bool) -> bool {
         let Some((root, matcher)) = &self.include else {
             return true;
         };
         relative_to(root, path).is_some_and(|relative| {
             matcher
-                .matched_path_or_any_parents(relative, false)
+                .matched_path_or_any_parents(relative, is_dir)
                 .is_ignore()
         })
     }

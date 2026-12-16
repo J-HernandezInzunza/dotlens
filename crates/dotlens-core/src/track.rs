@@ -19,9 +19,15 @@ use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackOutcome {
+    /// The entry as it is now: new, or the folder's entry with the path opted in.
     pub entry: Entry,
     pub commit: String,
     pub warnings: Vec<TrackWarning>,
+    /// When the path was inside a tracked folder: the pattern opted in to (`skills/`), or `None`
+    /// when tracking it only took back an ignore.
+    pub added: Option<String>,
+    /// The recipe's other folders that exist here and aren't tracked, to offer next.
+    pub available: Vec<HomePath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +57,8 @@ pub struct RecipeOffer {
     pub remove_include: Vec<String>,
     pub add_ignore: Vec<String>,
     pub remove_ignore: Vec<String>,
-    /// The newer recipe's full lists, written on accept.
+    /// What accepting writes: the newer recipe's lists, with the user's own ignores kept.
+    /// Opt-ins live in `added`, which accepting doesn't touch.
     include: Vec<String>,
     ignore: Vec<String>,
 }
@@ -61,7 +68,24 @@ impl Context {
     /// recipe gets the recipe's lists pinned. Refuses, changing nothing, when the built-in
     /// lists deny the whole target, it doesn't exist here, this machine doesn't use `profile`,
     /// or the entry would duplicate, nest in, or overlap another.
+    ///
+    /// A path inside a folder this machine tracks opts in to it instead, in that folder's
+    /// profile: see [`Context::opt_in`].
     pub fn track(&mut self, target: &HomePath, profile: &ProfileName) -> Result<TrackOutcome> {
+        if let Some(entry) = self.entry_containing(target).cloned() {
+            if &entry.profile != profile {
+                return Err(Error::InvalidMachineConfig {
+                    path: crate::machine::MachineConfig::path(&self.env),
+                    problems: vec![crate::Problem::TargetInside {
+                        outer_profile: entry.profile.clone(),
+                        outer: entry.target.clone(),
+                        inner_profile: profile.clone(),
+                        inner: target.clone(),
+                    }],
+                });
+            }
+            return self.opt_in(entry, target);
+        }
         if !self.config.profiles.contains(profile) {
             return Err(Error::ProfileNotChosen(profile.clone()));
         }
@@ -86,6 +110,7 @@ impl Context {
                 version: r.version,
             }),
             include: recipe.map(|r| r.include.clone()).unwrap_or_default(),
+            added: Vec::new(),
             ignore: recipe.map(|r| r.ignore.clone()).unwrap_or_default(),
         };
 
@@ -107,26 +132,156 @@ impl Context {
         let warnings = self.track_warnings(&entry, &rules)?;
         let text = edited(&self.repo, |doc| push_entry(doc, &entry))?;
         let commit = self.commit_manifest(&text, &format!("Track {target} in {profile}"))?;
+        let available = self.available(&entry);
         Ok(TrackOutcome {
             entry,
             commit,
             warnings,
+            added: None,
+            available,
         })
     }
 
-    /// Leaves `path` out of the tracked folder it's in, from now on, and commits that.
-    pub fn ignore(&mut self, path: &HomePath) -> Result<String> {
-        let entry = self
-            .manifest
+    /// The entry of this machine's whose folder holds `path`.
+    pub fn entry_containing(&self, path: &HomePath) -> Option<&Entry> {
+        self.manifest
             .entries
             .iter()
             .filter(|entry| self.config.profiles.contains(&entry.profile))
             .find(|entry| entry.target.contains(path))
+    }
+
+    /// Tracks `path` inside `entry`'s folder: takes back an ignore written for exactly it, and
+    /// when the entry has an allowlist, adds it to the entry's `added` list. Refuses, changing
+    /// nothing, a path that's missing, denied by the built-in lists, already tracked, or still
+    /// left out by a broader ignore pattern.
+    fn opt_in(&mut self, entry: Entry, path: &HomePath) -> Result<TrackOutcome> {
+        let home = &self.env.home;
+        let live = path.under(home);
+        let is_dir = match fs::symlink_metadata(&live) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(Error::TargetMissing(path.clone()));
+            }
+            Err(source) => return Err(Error::Read { path: live, source }),
+        };
+        let built_in_only = Entry {
+            include: Vec::new(),
+            added: Vec::new(),
+            ignore: Vec::new(),
+            ..entry.clone()
+        };
+        if Rules::for_entry(&built_in_only, home, true)?.excludes(&live, is_dir) {
+            return Err(Error::TargetDenied(path.clone()));
+        }
+
+        let inside = &path.relative()[entry.target.relative().len() + 1..];
+        let pattern = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let rules = Rules::for_entry(&entry, home, true)?;
+        let included = rules.includes_path(&live, is_dir) || entry.added.contains(&pattern);
+        // Judged by what a scan tracks under the path: a pattern like `skills/**` leaves every
+        // file inside out without matching the folder itself.
+        if included && self.tracks_under(&entry, path)? {
+            return Err(Error::AlreadyTracked(path.clone()));
+        }
+
+        let mut updated = entry.clone();
+        updated
+            .ignore
+            .retain(|p| *p != format!("/{inside}") && *p != format!("/{inside}/"));
+        let added = (!entry.include.is_empty() && !included).then(|| pattern.clone());
+        if let Some(pattern) = &added {
+            updated.added.push(pattern.clone());
+        }
+        if has_files(&live) && !self.tracks_under(&updated, path)? {
+            return Err(Error::StillIgnored {
+                path: path.clone(),
+                entry: entry.target.clone(),
+            });
+        }
+        let new_rules = Rules::for_entry(&updated, home, true)?;
+
+        let warnings = self
+            .track_warnings(&updated, &new_rules)?
+            .into_iter()
+            .filter(|warning| {
+                let at = match warning {
+                    TrackWarning::MixedFile { path, .. } => path,
+                    TrackWarning::LinkOutsideHome { path, .. } => path,
+                };
+                at == path || path.contains(at) || at.contains(path)
+            })
+            .collect();
+        let text = edited(&self.repo, |doc| {
+            let table = entry_table(doc, &entry.profile, &entry.target)?;
+            set_list(table, "added", &updated.added);
+            set_list(table, "ignore", &updated.ignore);
+            Ok(())
+        })?;
+        let subject = format!("Track {path} in {}", entry.profile);
+        let commit = self.commit_manifest(&text, &subject)?;
+        let available = self.available(&updated);
+        Ok(TrackOutcome {
+            entry: updated,
+            commit,
+            warnings,
+            added,
+            available,
+        })
+    }
+
+    /// True when `entry`'s lists track at least one file at or under `path` here.
+    fn tracks_under(&self, entry: &Entry, path: &HomePath) -> Result<bool> {
+        Ok(scan(entry, &self.env.home)?
+            .items
+            .iter()
+            .any(|item| item.path == *path || path.contains(&item.path)))
+    }
+
+    /// The entry's recipe folders that exist here and that it doesn't track yet.
+    fn available(&self, entry: &Entry) -> Vec<HomePath> {
+        let Some(pin) = &entry.recipe else {
+            return Vec::new();
+        };
+        let Some(recipe) = crate::recipes::recipes()
+            .iter()
+            .find(|r| r.name == pin.name)
+        else {
+            return Vec::new();
+        };
+        recipe
+            .optional
+            .iter()
+            .filter(|folder| !entry.include.contains(folder) && !entry.added.contains(folder))
+            .filter_map(|folder| {
+                let path = format!("{}/{}", entry.target, folder.trim_end_matches('/'));
+                HomePath::try_from(path).ok()
+            })
+            .filter(|path| path.under(&self.env.home).is_dir())
+            .collect()
+    }
+
+    /// Leaves `path` out of the tracked folder it's in, from now on, and commits that.
+    /// A path the user opted in to is taken out of the entry's `added` list instead.
+    pub fn ignore(&mut self, path: &HomePath) -> Result<String> {
+        let entry = self
+            .entry_containing(path)
             .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
             .clone();
         let inside = &path.relative()[entry.target.relative().len() + 1..];
         let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
-        let pattern = format!("/{inside}{}", if is_dir { "/" } else { "" });
+        let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
+        if entry.added.contains(&opted_in) {
+            let mut added = entry.added.clone();
+            added.retain(|p| *p != opted_in);
+            let text = edited(&self.repo, |doc| {
+                let table = entry_table(doc, &entry.profile, &entry.target)?;
+                set_list(table, "added", &added);
+                Ok(())
+            })?;
+            return self.commit_manifest(&text, &format!("Stop tracking {path}"));
+        }
+        let pattern = format!("/{opted_in}");
         if entry.ignore.contains(&pattern) {
             return self.head();
         }
@@ -162,7 +317,13 @@ impl Context {
                 continue;
             }
             let include = recipe.include.clone();
-            let ignore = recipe.ignore.clone();
+            // Patterns `ignore` wrote start with `/`; they're the user's, and stay.
+            let (own, from_recipe): (Vec<String>, Vec<String>) = entry
+                .ignore
+                .iter()
+                .cloned()
+                .partition(|p| p.starts_with('/'));
+            let ignore: Vec<String> = recipe.ignore.iter().cloned().chain(own).collect();
             offers.push(RecipeOffer {
                 profile: entry.profile.clone(),
                 target: entry.target.clone(),
@@ -171,8 +332,8 @@ impl Context {
                 to: recipe.version,
                 add_include: missing_from(&include, &entry.include),
                 remove_include: missing_from(&entry.include, &include),
-                add_ignore: missing_from(&ignore, &entry.ignore),
-                remove_ignore: missing_from(&entry.ignore, &ignore),
+                add_ignore: missing_from(&recipe.ignore, &from_recipe),
+                remove_ignore: missing_from(&from_recipe, &recipe.ignore),
                 include,
                 ignore,
             });
@@ -251,6 +412,14 @@ impl Context {
         self.finish(txn)?;
         Ok(commit)
     }
+}
+
+/// True for a file or link, or a folder holding at least one.
+fn has_files(path: &Path) -> bool {
+    walkdir::WalkDir::new(path)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| !entry.file_type().is_dir())
 }
 
 /// Items of `list` not in `other`, in `list`'s order.
@@ -400,8 +569,10 @@ target = "~/.config/app"
             ("~/.gitconfig", "work", |e| {
                 matches!(e, Error::ProfileNotChosen(_))
             }),
+            // Inside a tracked folder is an opt-in, and everything in a plain folder is
+            // tracked already.
             ("~/.config/app/sub", "base", |e| {
-                matches!(e, Error::InvalidManifest { .. })
+                matches!(e, Error::AlreadyTracked(_))
             }),
             ("~/.config/app", "base", |e| {
                 matches!(e, Error::InvalidManifest { .. })
@@ -537,6 +708,7 @@ include = ["settings.json", "old.json"]
             target_linux: None,
             include: strings(&["settings.json", "themes/"]),
             ignore: strings(&["themes/cache/"]),
+            optional: Vec::new(),
         }];
 
         let offers = ctx(&f).recipe_offers_from(&newer);
@@ -560,5 +732,195 @@ include = ["settings.json", "old.json"]
         assert_eq!(entry.include, ["settings.json", "themes/"]);
         assert_eq!(f.status()[".tool/themes/dark.json"], State::Untracked);
         assert!(ctx(&f).recipe_offers_from(&newer).is_empty());
+    }
+
+    /// `~/.pi/agent` tracked through its recipe, with a skills folder and a theme on disk.
+    fn pi_tracked() -> Fixture {
+        let f = setup();
+        f.live(".pi/agent/settings.json", "{}")
+            .live(".pi/agent/skills/review/SKILL.md", "# review")
+            .live(".pi/agent/themes/dark.json", "{}");
+        ctx(&f)
+            .track(&home("~/.pi/agent"), &profile("base"))
+            .unwrap();
+        f
+    }
+
+    #[test]
+    fn tracking_a_recipe_folder_lists_its_other_folders_that_exist_here() {
+        let f = setup();
+        f.live(".pi/agent/settings.json", "{}")
+            .live(".pi/agent/skills/review/SKILL.md", "# review")
+            .live(".pi/agent/themes/dark.json", "{}");
+
+        let outcome = ctx(&f)
+            .track(&home("~/.pi/agent"), &profile("base"))
+            .unwrap();
+
+        assert_eq!(
+            outcome.available,
+            [home("~/.pi/agent/skills"), home("~/.pi/agent/themes")]
+        );
+        assert!(!f.status().contains_key(".pi/agent/skills/review/SKILL.md"));
+    }
+
+    #[test]
+    fn tracking_a_folder_inside_a_recipe_folder_opts_in_to_it() {
+        let f = pi_tracked();
+        let before = ctx(&f).manifest().entries[1].include.clone();
+
+        let outcome = ctx(&f)
+            .track(&home("~/.pi/agent/skills"), &profile("base"))
+            .unwrap();
+
+        assert_eq!(outcome.added.as_deref(), Some("skills/"));
+        let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.added, ["skills/"]);
+        assert_eq!(entry.include, before, "the recipe's own list is untouched");
+        assert_eq!(
+            f.status()[".pi/agent/skills/review/SKILL.md"],
+            State::Untracked
+        );
+        let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(subject.trim(), "Track ~/.pi/agent/skills in base");
+        assert_eq!(outcome.available, [home("~/.pi/agent/themes")]);
+    }
+
+    #[test]
+    fn a_file_inside_is_opted_in_by_its_path() {
+        let f = pi_tracked();
+
+        ctx(&f)
+            .track(&home("~/.pi/agent/themes/dark.json"), &profile("base"))
+            .unwrap();
+
+        let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.added, ["themes/dark.json"]);
+    }
+
+    #[test]
+    fn opting_in_refuses_what_is_tracked_already_or_denied() {
+        let f = pi_tracked();
+        f.live(".pi/agent/auth.json", "{}");
+        let before = manifest_text(&f);
+
+        let tracked = ctx(&f).track(&home("~/.pi/agent/settings.json"), &profile("base"));
+        let denied = ctx(&f).track(&home("~/.pi/agent/auth.json"), &profile("base"));
+        let missing = ctx(&f).track(&home("~/.pi/agent/prompts"), &profile("base"));
+
+        assert!(
+            matches!(tracked, Err(Error::AlreadyTracked(_))),
+            "{tracked:?}"
+        );
+        assert!(matches!(denied, Err(Error::TargetDenied(_))), "{denied:?}");
+        assert!(
+            matches!(missing, Err(Error::TargetMissing(_))),
+            "{missing:?}"
+        );
+        assert_eq!(manifest_text(&f), before);
+    }
+
+    #[test]
+    fn inside_a_plain_folder_tracking_takes_back_an_ignore() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a")
+            .live(".config/app/scratch.toml", "x");
+        ctx(&f).ignore(&home("~/.config/app/scratch.toml")).unwrap();
+
+        let again = ctx(&f).track(&home("~/.config/app/a.toml"), &profile("base"));
+        ctx(&f)
+            .track(&home("~/.config/app/scratch.toml"), &profile("base"))
+            .unwrap();
+
+        assert!(matches!(again, Err(Error::AlreadyTracked(_))), "{again:?}");
+        let entry = Manifest::load(&f.repo).unwrap().entries.remove(0);
+        assert!(
+            entry.ignore.is_empty() && entry.added.is_empty(),
+            "{entry:?}"
+        );
+        assert_eq!(f.status()[".config/app/scratch.toml"], State::Untracked);
+    }
+
+    #[test]
+    fn a_broader_ignore_pattern_keeps_the_path_out_and_changes_nothing() {
+        let f = pi_tracked();
+        let text = manifest_text(&f).replace(
+            "ignore = [\"extensions/**/node_modules/\"]",
+            "ignore = [\"extensions/**/node_modules/\", \"skills/**\"]",
+        );
+        write(&f.repo.join("dotlens.toml"), &text);
+        git(&f.repo, &["commit", "-q", "-am", "hand edit"]);
+
+        let err = ctx(&f)
+            .track(&home("~/.pi/agent/skills"), &profile("base"))
+            .unwrap_err();
+
+        assert!(matches!(err, Error::StillIgnored { .. }), "{err}");
+        assert_eq!(manifest_text(&f), text);
+    }
+
+    #[test]
+    fn ignore_takes_back_an_opt_in() {
+        let f = pi_tracked();
+        ctx(&f)
+            .track(&home("~/.pi/agent/skills"), &profile("base"))
+            .unwrap();
+
+        ctx(&f).ignore(&home("~/.pi/agent/skills")).unwrap();
+
+        let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
+        assert!(entry.added.is_empty(), "{entry:?}");
+        assert!(
+            !entry.ignore.iter().any(|p| p.contains("skills")),
+            "{entry:?}"
+        );
+        assert!(!f.status().contains_key(".pi/agent/skills/review/SKILL.md"));
+    }
+
+    #[test]
+    fn a_newer_recipe_keeps_opt_ins_and_the_users_own_ignores() {
+        let f = setup();
+        f.live(".tool/settings.json", "{}")
+            .live(".tool/skills/a.md", "a")
+            .live(".tool/scratch.json", "{}");
+        let pinned = r#"
+[[entry]]
+profile = "base"
+target = "~/.tool"
+recipe = { name = "tool", version = 1 }
+include = ["settings.json", "scratch.json"]
+added = ["skills/"]
+ignore = ["cache/", "/scratch.json"]
+"#;
+        write(
+            &f.repo.join("dotlens.toml"),
+            &format!("{}{pinned}", manifest_text(&f)),
+        );
+        git(&f.repo, &["commit", "-q", "-am", "pin tool v1"]);
+        let newer = [Recipe {
+            name: "tool".into(),
+            version: 2,
+            target: ".tool".into(),
+            target_linux: None,
+            include: strings(&["settings.json", "scratch.json"]),
+            ignore: strings(&["state/"]),
+            optional: strings(&["skills/"]),
+        }];
+
+        let offers = ctx(&f).recipe_offers_from(&newer);
+
+        let [offer] = &offers[..] else {
+            panic!("{offers:?}")
+        };
+        assert_eq!(offer.add_ignore, ["state/"]);
+        assert_eq!(
+            offer.remove_ignore,
+            ["cache/"],
+            "the user's own ignore isn't offered away"
+        );
+        ctx(&f).accept_recipe_offer(offer).unwrap();
+        let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.added, ["skills/"]);
+        assert_eq!(entry.ignore, ["state/", "/scratch.json"]);
     }
 }

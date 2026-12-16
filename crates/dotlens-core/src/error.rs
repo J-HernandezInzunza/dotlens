@@ -72,6 +72,14 @@ pub enum Error {
     #[error("this machine doesn't use profile `{0}`; add it to the machine config first")]
     ProfileNotChosen(ProfileName),
 
+    #[error("`{0}` is already tracked")]
+    AlreadyTracked(HomePath),
+
+    #[error(
+        "`{path}` is still left out by an ignore pattern in `{entry}`'s entry; edit its `ignore` list in dotlens.toml"
+    )]
+    StillIgnored { path: HomePath, entry: HomePath },
+
     #[error("`{0}` isn't inside a folder this machine tracks")]
     NotInTrackedFolder(HomePath),
 

@@ -1,7 +1,8 @@
 # pi's agent folder. Its managed install, packages and sessions also live here.
 name = "pi"
-version = 1
+version = 2
 target = ".pi/agent"
+# The config files at the top. Folders are offered below; tracking one opts in to it.
 include = [
     "settings.json",
     "keybindings.json",
@@ -13,9 +14,7 @@ include = [
     # Both can hold API keys; tracking them warns, and the secret scan guards each capture.
     "models.json",
     "mcp.json",
-    "extensions/",
-    "skills/",
-    "prompts/",
-    "themes/",
 ]
+# Applies once extensions/ is opted in to.
 ignore = ["extensions/**/node_modules/"]
+optional = ["extensions/", "skills/", "prompts/", "themes/"]

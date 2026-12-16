@@ -1,18 +1,22 @@
 # Recipes
 
-A recipe describes one app's config folder: which files in it are worth syncing (`include`) and
-what to leave out even when included (`ignore`). When someone tracks exactly that folder, dotlens
+A recipe describes one app's config folder: the config files at its top that are worth syncing
+by default (`include`), the folders worth offering that someone can opt in to (`optional`), and
+what to leave out even when included (`ignore`). Recipes start small: `include` holds only
+top-level files, and a whole folder is always the user's choice. When someone tracks exactly that folder, dotlens
 copies the recipe's lists and version into their `dotlens.toml`. From then on their manifest
 decides; a newer version of the recipe is only ever offered to them, never applied silently.
 
 Patterns follow `.gitignore` syntax, anchored at the folder's top: `settings.json` is the one at
-the top, `skills/` takes the whole folder, `profiles/*/settings.json` matches one level down.
+the top, `skills/` takes the whole folder. Someone opts in with `dotlens track <folder>/skills`,
+which dotlens records in the entry's own `added` list, apart from the recipe's.
 dotlens's built-in deny lists (secrets, caches, state databases) apply on top of every recipe.
 
 ## Proposing a change
 
-1. Edit `<name>.toml` and bump its `version` by one. Every change needs a new version, so people
-   who tracked the folder with the old lists get offered the difference.
+1. Edit `<name>.toml` and bump its `version` by one. Every change to `include` or `ignore` needs
+   a new version, so people who tracked the folder with the old lists get offered the difference.
+   `optional` only changes what's suggested, so it needs none.
 2. Run `cargo test -p dotlens-core recipes`. It fails and prints the line to add to
    `recipes.lock` for the new version. Add it; never edit existing lines.
 3. In the pull request, say what the files are and why they belong (or don't).
