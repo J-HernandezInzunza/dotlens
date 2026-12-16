@@ -10,11 +10,10 @@ use std::time::SystemTime;
 use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live, write_content};
 use crate::context::{Context, Status};
-use crate::git::RepoState;
 use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
-use crate::state::{Op, StateLock, SyncState};
+use crate::state::{Op, SyncState};
 use crate::{Error, Result, fs_util, git};
 
 /// Warn above this; the plan shows the size.
@@ -37,17 +36,37 @@ pub struct Pick {
     pub action: Action,
 }
 
+/// What a capture will do, for the frontend to show before applying. Read-only outside the
+/// engine, so what's applied is what was scanned.
 #[derive(Debug, Clone)]
 pub struct CapturePlan {
     /// The repo's HEAD when planned; apply refuses if it moved.
     head: String,
-    pub items: Vec<CaptureItem>,
+    items: Vec<CaptureItem>,
+    left_out: Vec<LeftOut>,
+    adopt: Vec<Adopt>,
+    message: String,
+}
+
+impl CapturePlan {
+    pub fn items(&self) -> &[CaptureItem] {
+        &self.items
+    }
+
     /// Chosen paths that won't be captured, and why.
-    pub left_out: Vec<LeftOut>,
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
     /// Clean paths whose base gets recorded on apply: adopt on first sync, or self-heal when live
     /// and snapshot agree but the base is stale.
-    pub adopt: Vec<Adopt>,
-    pub message: String,
+    pub fn adopt(&self) -> &[Adopt] {
+        &self.adopt
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,14 +228,7 @@ impl Context {
         plan: CapturePlan,
         fault: &dyn Fn(CaptureStage) -> Result<()>,
     ) -> Result<CaptureOutcome> {
-        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
-        let now = self.head()?;
-        if now != plan.head {
-            return Err(Error::RepoMovedSincePlan {
-                planned: plan.head,
-                now,
-            });
-        }
+        let mut txn = self.begin(Some(&plan.head))?;
 
         let mut contents = Vec::new();
         let mut moved = Vec::new();
@@ -241,32 +253,20 @@ impl Context {
             commit = Some(self.commit_then_write(&plan, &contents, &paths, fault)?);
         }
 
-        // Onto the state as saved now, under the lock, not the one this context loaded.
-        let mut state = self.reload_state()?;
         let at = self.env.clock.now();
-        let recorded_at = commit.as_deref().unwrap_or(&plan.head);
+        let recorded_at = commit.as_deref().unwrap_or(&txn.head).to_string();
         for item in &plan.items {
-            state.record(
-                &item.repo_path,
-                item.live.clone(),
-                recorded_at,
-                Op::Capture,
-                at,
-            );
+            let live = item.live.clone();
+            txn.state
+                .record(&item.repo_path, live, &recorded_at, Op::Capture, at);
         }
-        record_adopts(&mut state, &plan.adopt, recorded_at, at);
-        state.save(&self.env, &lock)?;
-        self.state = state;
-        self.manifest = Manifest::load(&self.repo)?;
+        record_adopts(&mut txn.state, &plan.adopt, &recorded_at, at);
+        self.finish(txn)?;
 
         Ok(CaptureOutcome {
             commit,
             captured: plan.items.into_iter().map(|item| item.repo_path).collect(),
         })
-    }
-
-    pub(crate) fn head(&self) -> Result<String> {
-        git::head(&self.env, &self.repo)
     }
 
     /// The `[modes]` change capturing `live` needs: an entry only where the mode differs from
@@ -278,20 +278,6 @@ impl Context {
         };
         let current = self.manifest.modes.get(repo_path).copied();
         (wanted != current).then_some(wanted)
-    }
-
-    /// Refuses while the repo is mid-merge, mid-rebase or detached, or if any of `paths` has
-    /// uncommitted changes, untracked files included.
-    pub(crate) fn check_repo_ready(&self, paths: &[&str]) -> Result<()> {
-        let state = git::repo_state(&self.env, &self.repo)?;
-        if state != RepoState::Ready {
-            return Err(Error::RepoBusy(state));
-        }
-        let dirty = git::dirty_paths(&self.env, &self.repo, paths)?;
-        if !dirty.is_empty() {
-            return Err(Error::RepoDirty(dirty));
-        }
-        Ok(())
     }
 
     /// Commits through a temporary index, then writes the repo folder. Before the commit

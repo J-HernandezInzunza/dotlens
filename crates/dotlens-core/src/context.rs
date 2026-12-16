@@ -5,21 +5,32 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::compare::{FileState, State, classify};
+use crate::git::RepoState;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
 use crate::scan::{Issue, ItemKind, scan};
-use crate::state::{RepoId, SyncState};
-use crate::{Env, Result, git};
+use crate::state::{RepoId, StateLock, SyncState};
+use crate::{Env, Error, Result, git};
 
+/// Loaded once per run (or kept open by a TUI or desktop app, with [`Context::refresh`]).
+/// Frontends read it; only the engine's operations change it, under the state lock.
 #[derive(Debug)]
 pub struct Context {
-    pub env: Env,
-    pub config: MachineConfig,
-    pub manifest: Manifest,
+    pub(crate) env: Env,
+    pub(crate) config: MachineConfig,
+    pub(crate) manifest: Manifest,
     /// The data repo folder, resolved from the machine config.
-    pub repo: PathBuf,
-    pub state: SyncState,
+    pub(crate) repo: PathBuf,
+    pub(crate) state: SyncState,
+}
+
+/// One apply in progress: holds the state lock, the repo's HEAD, and the sync state as saved,
+/// reloaded under the lock so records land on what other runs saved.
+pub(crate) struct Txn {
+    lock: StateLock,
+    pub(crate) head: String,
+    pub(crate) state: SyncState,
 }
 
 /// One tracked path, compared three ways.
@@ -75,10 +86,73 @@ impl Context {
         })
     }
 
-    /// The sync state as it is on disk now. Apply calls this after taking the lock, so it
-    /// records onto what another dotlens run may have saved since this context loaded.
-    pub(crate) fn reload_state(&self) -> Result<SyncState> {
-        SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)
+    /// Loads everything again: config, manifest and sync state may have changed on disk.
+    pub fn refresh(&mut self) -> Result<()> {
+        *self = Context::load(self.env.clone())?;
+        Ok(())
+    }
+
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    pub fn config(&self) -> &MachineConfig {
+        &self.config
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The data repo folder.
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    pub fn state(&self) -> &SyncState {
+        &self.state
+    }
+
+    /// Starts an apply: takes the lock, checks HEAD is still `planned_head` (when given), and
+    /// reloads the sync state under the lock.
+    pub(crate) fn begin(&self, planned_head: Option<&str>) -> Result<Txn> {
+        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        let head = self.head()?;
+        if let Some(planned) = planned_head
+            && planned != head
+        {
+            return Err(Error::RepoMovedSincePlan {
+                planned: planned.to_string(),
+                now: head,
+            });
+        }
+        let state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
+        Ok(Txn { lock, head, state })
+    }
+
+    /// Saves the apply's sync state, releases the lock, and refreshes this context.
+    pub(crate) fn finish(&mut self, txn: Txn) -> Result<()> {
+        txn.state.save(&self.env, &txn.lock)?;
+        drop(txn);
+        self.refresh()
+    }
+
+    pub(crate) fn head(&self) -> Result<String> {
+        git::head(&self.env, &self.repo)
+    }
+
+    /// Refuses while the repo is mid-merge, mid-rebase or detached, or if any of `paths` has
+    /// uncommitted changes, untracked files included.
+    pub(crate) fn check_repo_ready(&self, paths: &[&str]) -> Result<()> {
+        let state = git::repo_state(&self.env, &self.repo)?;
+        if state != RepoState::Ready {
+            return Err(Error::RepoBusy(state));
+        }
+        let dirty = git::dirty_paths(&self.env, &self.repo, paths)?;
+        if !dirty.is_empty() {
+            return Err(Error::RepoDirty(dirty));
+        }
+        Ok(())
     }
 
     /// Compares every path under this machine's entries. Reads only; recording a base that
@@ -588,6 +662,19 @@ target = "~/.gitconfig"
             fs::read_to_string(&attributes).unwrap(),
             "*.png binary\n* -text -filter -eol -ident -working-tree-encoding\n"
         );
+    }
+
+    // A TUI or desktop app keeps one Context open while files and the repo change.
+    #[test]
+    fn refresh_picks_up_a_changed_manifest() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+        let manifest = format!("{MANIFEST}\n[modes]\n\"base/.config/app/k\" = \"0600\"\n");
+        fs::write(f.repo.join("dotlens.toml"), manifest).unwrap();
+
+        ctx.refresh().unwrap();
+
+        assert_eq!(ctx.manifest().modes.len(), 1);
     }
 
     #[test]

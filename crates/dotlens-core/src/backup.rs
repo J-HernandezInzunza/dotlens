@@ -14,7 +14,7 @@ use crate::compare::FileState;
 use crate::content::{Content, read_live, write_content};
 use crate::context::Context;
 use crate::paths::{HomePath, Mode};
-use crate::state::{Record, StateLock};
+use crate::state::Record;
 use crate::{Env, Error, Result, fs_util};
 
 /// How many backups to keep; older ones are removed after a restore.
@@ -59,7 +59,7 @@ impl Context {
     /// Puts back what restore `id` replaced, and the sync-state records from before it. Paths
     /// the restore never reached are left alone; paths changed since the restore are refused.
     pub fn undo_restore(&mut self, id: &str) -> Result<Vec<String>> {
-        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        let mut txn = self.begin(None)?;
         let folder = backups_dir(&self.env).join(id);
         let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
 
@@ -105,19 +105,18 @@ impl Context {
             write_content(&entry.path.under(&self.env.home), content, mode)?;
         }
 
-        let mut state = self.reload_state()?;
-        if backup.root_commit == state.repo.root_commit {
+        if backup.root_commit == txn.state.repo.root_commit {
             for entry in &undo {
                 match &entry.record {
-                    Some(record) => state
+                    Some(record) => txn
+                        .state
                         .entries
                         .insert(entry.repo_path.clone(), record.clone()),
-                    None => state.entries.remove(&entry.repo_path),
+                    None => txn.state.entries.remove(&entry.repo_path),
                 };
             }
         }
-        state.save(&self.env, &lock)?;
-        self.state = state;
+        self.finish(txn)?;
         Ok(undo.into_iter().map(|e| e.repo_path.clone()).collect())
     }
 }

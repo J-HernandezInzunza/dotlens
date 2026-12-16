@@ -11,17 +11,29 @@ use crate::content::{Content, read_live, write_content};
 use crate::context::Context;
 use crate::paths::{HomePath, Mode};
 use crate::scan::sha256_hex;
-use crate::state::{Op, StateLock};
+use crate::state::Op;
 use crate::{Error, Result, fs_util, git};
 
+/// What a restore will write, for the frontend to show before applying. Read-only outside
+/// the engine.
 #[derive(Debug, Clone)]
 pub struct RestorePlan {
     /// The repo's HEAD when planned; apply refuses if it moved.
     head: String,
-    pub items: Vec<RestoreItem>,
+    items: Vec<RestoreItem>,
+    adopt: Vec<Adopt>,
+}
+
+impl RestorePlan {
+    pub fn items(&self) -> &[RestoreItem] {
+        &self.items
+    }
+
     /// Clean paths whose base gets recorded on apply: adopt on first sync, or self-heal when live
     /// and snapshot agree but the base is stale.
-    pub adopt: Vec<Adopt>,
+    pub fn adopt(&self) -> &[Adopt] {
+        &self.adopt
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,14 +167,7 @@ impl Context {
         plan: RestorePlan,
         fault: &dyn Fn(Stage) -> Result<()>,
     ) -> Result<RestoreOutcome> {
-        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
-        let now = self.head()?;
-        if now != plan.head {
-            return Err(Error::RepoMovedSincePlan {
-                planned: plan.head,
-                now,
-            });
-        }
+        let mut txn = self.begin(Some(&plan.head))?;
 
         let mut lives = Vec::new();
         let mut writes = Vec::new();
@@ -229,23 +234,20 @@ impl Context {
             }
         }
 
-        // Onto the state as saved now, under the lock, not the one this context loaded.
-        let mut state = self.reload_state()?;
         let at = self.env.clock.now();
         for item in &plan.items {
             // The base is the snapshot this machine now agrees with; after a merge, live differs
             // from it, so status offers to capture the merged file.
-            state.record(
+            txn.state.record(
                 &item.repo_path,
                 item.snapshot.clone(),
-                &now,
+                &txn.head,
                 Op::Restore,
                 at,
             );
         }
-        record_adopts(&mut state, &plan.adopt, &now, at);
-        state.save(&self.env, &lock)?;
-        self.state = state;
+        record_adopts(&mut txn.state, &plan.adopt, &txn.head, at);
+        self.finish(txn)?;
         backup::prune(&self.env)?;
 
         Ok(RestoreOutcome {
