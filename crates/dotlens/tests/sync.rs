@@ -1,0 +1,380 @@
+//! Setting machines up and sharing between them, end to end: each machine is its own fixture
+//! home, and a bare repo in the same temp folder stands in for the remote.
+
+mod common;
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use common::{Run, git, git_with, isolated_git, run_cli, write};
+use dotlens_core::{Env, FixedClock};
+use tempfile::TempDir;
+
+struct World {
+    dir: TempDir,
+    git: PathBuf,
+    hub: PathBuf,
+}
+
+struct Machine<'w> {
+    world: &'w World,
+    env: Env,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = TempDir::new().unwrap();
+        let git_path = isolated_git(dir.path());
+        let hub = dir.path().join("hub.git");
+        git(
+            dir.path(),
+            &["init", "-q", "--bare", "-b", "main", hub.to_str().unwrap()],
+        );
+        World {
+            dir,
+            git: git_path,
+            hub,
+        }
+    }
+
+    fn hub_url(&self) -> &str {
+        self.hub.to_str().unwrap()
+    }
+
+    fn machine(&self, name: &str) -> Machine<'_> {
+        let home = self.dir.path().join(name);
+        fs::create_dir_all(&home).unwrap();
+        let env = Env::from_vars(|var| (var == "HOME").then(|| OsString::from(&home))).unwrap();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
+        let env = Env {
+            git: self.git.clone(),
+            clock: Arc::new(FixedClock(at)),
+            ..env
+        };
+        Machine { world: self, env }
+    }
+}
+
+impl Machine<'_> {
+    fn live(&self, relative: &str, contents: &str) -> &Self {
+        write(&self.env.home.join(relative), contents);
+        self
+    }
+
+    fn read_live(&self, relative: &str) -> Option<String> {
+        fs::read_to_string(self.env.home.join(relative)).ok()
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.env.home.join("dotfiles")
+    }
+
+    fn manifest(&self) -> String {
+        fs::read_to_string(self.repo().join("dotlens.toml")).unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> Run {
+        run_cli(&self.env, &self.env.home, args, None, self.world.dir.path())
+    }
+
+    fn answer(&self, args: &[&str], answers: &str) -> Run {
+        run_cli(
+            &self.env,
+            &self.env.home,
+            args,
+            Some(answers),
+            self.world.dir.path(),
+        )
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let run = self.run(args);
+        assert_eq!(run.err, None, "{}", run.out);
+        run.out
+    }
+
+    /// Init with a remote, capture what's tracked, and push.
+    fn publish(&self) {
+        self.ok(&["init", "--machine", "mini", "--yes"]);
+        git(
+            &self.repo(),
+            &["remote", "add", "origin", self.world.hub_url()],
+        );
+        self.ok(&["capture", "--yes"]);
+        self.ok(&["push", "--yes"]);
+    }
+}
+
+fn hub_head(world: &World) -> String {
+    git(&world.hub, &["rev-parse", "main"]).trim().to_string()
+}
+
+// Init
+
+#[test]
+fn init_creates_the_repo_then_asks_about_each_config_it_finds() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".pi/agent/settings.json", "{}\n")
+        .live(".zshrc", "export A=1\n")
+        .live(".gitconfig", "[user]\n");
+
+    // pi: yes; .zshrc: no; .gitconfig: yes.
+    let run = mini.answer(&["init", "--machine", "mini"], "y\nn\ny\n");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    let manifest = mini.manifest();
+    assert!(manifest.contains("~/.pi/agent") && manifest.contains("~/.gitconfig"));
+    assert!(!manifest.contains("~/.zshrc"));
+}
+
+#[test]
+fn init_without_a_terminal_lists_what_it_found_and_tracks_nothing() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".pi/agent/settings.json", "{}\n")
+        .live(".zshrc", "export A=1\n");
+
+    let out = mini.ok(&["init", "--machine", "mini"]);
+
+    insta::assert_snapshot!(out);
+    assert!(!mini.manifest().contains("[[entry]]"));
+}
+
+#[test]
+fn init_with_yes_tracks_everything_it_finds() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".pi/agent/settings.json", "{}\n")
+        .live(".zshrc", "export A=1\n");
+
+    mini.ok(&["init", "--machine", "mini", "--yes"]);
+
+    let manifest = mini.manifest();
+    assert!(manifest.contains("~/.pi/agent") && manifest.contains("~/.zshrc"));
+}
+
+#[test]
+fn init_at_a_chosen_folder_and_profile() {
+    let world = World::new();
+    let mini = world.machine("mini");
+
+    mini.ok(&[
+        "init",
+        "~/config/dots",
+        "--machine",
+        "mini",
+        "--profile",
+        "personal",
+    ]);
+
+    let manifest = fs::read_to_string(mini.env.home.join("config/dots/dotlens.toml")).unwrap();
+    assert!(manifest.contains("[profiles.personal]"));
+    assert!(mini.ok(&["status"]).contains("profiles personal"));
+}
+
+#[test]
+fn init_on_a_machine_already_set_up_refuses() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.ok(&["init", "--machine", "mini"]);
+
+    let run = mini.run(&["init", "~/other", "--machine", "mini"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+    assert!(!mini.env.home.join("other").exists());
+}
+
+// Push
+
+#[test]
+fn the_first_push_warns_about_privacy_and_needs_a_yes() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.ok(&["init", "--machine", "mini", "--yes"]);
+    git(&mini.repo(), &["remote", "add", "origin", world.hub_url()]);
+    mini.ok(&["capture", "--yes"]);
+
+    let refused = mini.run(&["push"]);
+    assert!(git(&world.hub, &["branch"]).trim().is_empty());
+    let pushed = mini.answer(&["push"], "y\n");
+
+    insta::assert_snapshot!(refused.out);
+    assert!(refused.err.unwrap().contains("--yes"));
+    assert_eq!(pushed.err, None, "{}", pushed.out);
+    assert_eq!(
+        hub_head(&world),
+        git(&mini.repo(), &["rev-parse", "HEAD"]).trim()
+    );
+}
+
+#[test]
+fn later_pushes_go_without_asking() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    mini.live(".zshrc", "export A=2\n");
+    mini.ok(&["capture", "--yes"]);
+
+    let out = mini.ok(&["push"]);
+
+    insta::assert_snapshot!(out);
+    assert_eq!(
+        hub_head(&world),
+        git(&mini.repo(), &["rev-parse", "HEAD"]).trim()
+    );
+    assert!(mini.ok(&["push"]).contains("Nothing to push"));
+}
+
+#[test]
+fn a_secret_in_a_hand_made_commit_blocks_the_push() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let before = hub_head(&world);
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    write(
+        &mini.repo().join("base/.zshrc"),
+        &format!("export A=1\nexport GITHUB_TOKEN={token}\n"),
+    );
+    // Through the date-pinned git, so the commit id in the output is the same every run.
+    git_with(
+        &world.git,
+        &mini.repo(),
+        &["commit", "-q", "-am", "Hand edit"],
+    );
+
+    let run = mini.run(&["push"]);
+
+    assert!(!run.out.contains(&token));
+    insta::assert_snapshot!(run.out);
+    insta::assert_snapshot!(run.err.unwrap());
+    assert_eq!(hub_head(&world), before);
+}
+
+#[test]
+fn push_without_a_remote_says_how_to_add_one() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.ok(&["init", "--machine", "mini"]);
+
+    let run = mini.run(&["push", "--yes"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+// Clone and pull
+
+#[test]
+fn clone_sets_up_a_second_machine_and_shows_its_status() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+
+    let out = laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+
+    insta::assert_snapshot!(out);
+    assert!(laptop.repo().join("dotlens.toml").exists());
+}
+
+#[test]
+fn clone_with_several_profiles_asks_which_this_machine_uses() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.publish();
+    write(
+        &mini.repo().join("dotlens.toml"),
+        "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",
+    );
+    git(&mini.repo(), &["commit", "-q", "-am", "Add work"]);
+    mini.ok(&["push"]);
+    let laptop = world.machine("laptop");
+    let phone = world.machine("phone");
+
+    let refused = laptop.run(&["clone", world.hub_url(), "--machine", "laptop"]);
+    let chosen = phone.answer(
+        &["clone", world.hub_url(), "--machine", "phone"],
+        "base, work\n",
+    );
+
+    insta::assert_snapshot!(refused.err.unwrap());
+    assert!(
+        !laptop.repo().exists(),
+        "a refused clone leaves nothing behind"
+    );
+    assert_eq!(chosen.err, None, "{}", chosen.out);
+    assert!(chosen.out.contains("profiles base, work"), "{}", chosen.out);
+}
+
+#[test]
+fn two_machines_round_trip_through_the_cli() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["restore", "--yes"]);
+    assert_eq!(laptop.read_live(".zshrc").unwrap(), "export A=1\n");
+
+    laptop.live(".zshrc", "export A=from-laptop\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    let pulled = mini.ok(&["pull"]);
+    mini.ok(&["restore", "--yes"]);
+
+    insta::assert_snapshot!(pulled);
+    assert_eq!(mini.read_live(".zshrc").unwrap(), "export A=from-laptop\n");
+    assert!(mini.ok(&["pull"]).contains("Already up to date"));
+}
+
+#[test]
+fn push_when_the_remote_moved_on_says_to_pull_first() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["restore", "--yes"]);
+    laptop.live(".zshrc", "laptop\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.live(".zshrc", "mini\n");
+    mini.ok(&["capture", "--yes"]);
+
+    let run = mini.run(&["push"]);
+
+    insta::assert_snapshot!(run.out);
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+#[test]
+fn pull_refuses_a_diverged_history() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["restore", "--yes"]);
+    laptop.live(".zshrc", "laptop\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.live(".zshrc", "mini\n");
+    mini.ok(&["capture", "--yes"]);
+
+    let run = mini.run(&["pull"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+    assert_eq!(mini.read_live(".zshrc").unwrap(), "mini\n");
+}

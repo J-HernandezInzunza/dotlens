@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.err.unwrap()
+---
+the remote has commits this machine doesn't (1); pull them first

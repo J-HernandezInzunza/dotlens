@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.out
+---
+

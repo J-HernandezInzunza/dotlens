@@ -1,0 +1,13 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.out
+---
+Created a data repo at ~/dotfiles for machine mini, with profile base.
+Track ~/.pi/agent (pi recipe)? [y/N] Tracking ~/.pi/agent in base with the pi recipe (version 1).
+  Tracks:  settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md, APPEND_SYSTEM.md, models.json, mcp.json, extensions/, skills/, prompts/, themes/
+  Ignores: extensions/**/node_modules/
+Track ~/.zshrc? [y/N] Track ~/.gitconfig? [y/N] Tracking ~/.gitconfig in base.
+Warning: ~/.gitconfig holds tokens in `insteadOf` URLs, or `credential.helper store`; use the Keychain credential helper.
+
+Capture what's tracked with `dotlens capture`.
+To share it, add a private remote (`git -C ~/dotfiles remote add origin <url>`) and run `dotlens push`.

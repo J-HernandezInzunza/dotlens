@@ -1,0 +1,10 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: out
+---
+Cloned [tmp]/hub.git into ~/dotfiles for machine laptop.
+
+Data repo ~/dotfiles · machine laptop · profiles base
+
+To restore, with `dotlens restore`:
+  ~/.zshrc  not on this machine yet

@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.err.unwrap()
+---
+the data repo has no remote to push to; add one with `git -C [tmp]/mini/dotfiles remote add origin <url>`
