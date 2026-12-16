@@ -53,7 +53,7 @@ pub struct Profile {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub profile: ProfileName,
@@ -194,9 +194,12 @@ impl Manifest {
     }
 }
 
-/// `<repo>/dotlens.toml` with `[modes]` entries set or removed, keeping the rest of the file,
-/// comments included. Drops `[modes]` when it ends up empty. Doesn't write.
-pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<String> {
+/// `<repo>/dotlens.toml` changed by `edit` in place, keeping the rest of the file, comments
+/// included. Doesn't write.
+pub(crate) fn edited(
+    repo: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> std::result::Result<(), String>,
+) -> Result<String> {
     let path = Manifest::path(repo);
     let edit_error = |message: String| Error::EditManifest {
         path: path.clone(),
@@ -205,23 +208,93 @@ pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Resul
     let mut doc: toml_edit::DocumentMut = fs_util::read(&path)?
         .parse()
         .map_err(|err: toml_edit::TomlError| edit_error(err.to_string()))?;
-    let modes = doc
-        .entry("modes")
-        .or_insert_with(toml_edit::table)
-        .as_table_mut()
-        .ok_or_else(|| edit_error("`modes` isn't a table".into()))?;
-    for (repo_path, mode) in edits {
-        match mode {
-            Some(mode) => modes[*repo_path] = toml_edit::value(String::from(*mode)),
-            None => {
-                modes.remove(repo_path);
+    edit(&mut doc).map_err(edit_error)?;
+    Ok(doc.to_string())
+}
+
+/// The manifest with `[modes]` entries set or removed; `[modes]` is dropped when it ends up
+/// empty.
+pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<String> {
+    edited(repo, |doc| {
+        let modes = doc
+            .entry("modes")
+            .or_insert_with(toml_edit::table)
+            .as_table_mut()
+            .ok_or("`modes` isn't a table")?;
+        for (repo_path, mode) in edits {
+            match mode {
+                Some(mode) => modes[*repo_path] = toml_edit::value(String::from(*mode)),
+                None => {
+                    modes.remove(repo_path);
+                }
             }
         }
+        if modes.is_empty() {
+            doc.remove("modes");
+        }
+        Ok(())
+    })
+}
+
+/// Appends `entry` as a new `[[entry]]` table.
+pub(crate) fn push_entry(
+    doc: &mut toml_edit::DocumentMut,
+    entry: &Entry,
+) -> std::result::Result<(), String> {
+    let mut table = toml_edit::Table::new();
+    table["profile"] = toml_edit::value(entry.profile.as_str());
+    table["target"] = toml_edit::value(entry.target.to_string());
+    if let Some(linux) = &entry.target_linux {
+        table["target_linux"] = toml_edit::value(linux.to_string());
     }
-    if modes.is_empty() {
-        doc.remove("modes");
+    if let Some(pin) = &entry.recipe {
+        let mut recipe = toml_edit::InlineTable::new();
+        recipe.insert("name", pin.name.as_str().into());
+        recipe.insert("version", i64::from(pin.version).into());
+        table["recipe"] = toml_edit::value(recipe);
     }
-    Ok(doc.to_string())
+    set_list(&mut table, "include", &entry.include);
+    set_list(&mut table, "ignore", &entry.ignore);
+    match doc.get_mut("entry") {
+        Some(item) => item
+            .as_array_of_tables_mut()
+            .ok_or("`entry` isn't a list of [[entry]] tables")?
+            .push(table),
+        None => {
+            let mut entries = toml_edit::ArrayOfTables::new();
+            entries.push(table);
+            doc.insert("entry", toml_edit::Item::ArrayOfTables(entries));
+        }
+    }
+    Ok(())
+}
+
+/// The `[[entry]]` table for `profile` and `target`.
+pub(crate) fn entry_table<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+    profile: &ProfileName,
+    target: &HomePath,
+) -> std::result::Result<&'a mut toml_edit::Table, String> {
+    let target = target.to_string();
+    doc.get_mut("entry")
+        .and_then(|item| item.as_array_of_tables_mut())
+        .and_then(|entries| {
+            entries.iter_mut().find(|table| {
+                table.get("profile").and_then(|v| v.as_str()) == Some(profile.as_str())
+                    && table.get("target").and_then(|v| v.as_str()) == Some(target.as_str())
+            })
+        })
+        .ok_or_else(|| format!("no [[entry]] for `{target}` in `{profile}`"))
+}
+
+/// Sets a list key, or removes it when the list is empty.
+pub(crate) fn set_list(table: &mut toml_edit::Table, key: &str, list: &[String]) {
+    if list.is_empty() {
+        table.remove(key);
+    } else {
+        let array: toml_edit::Array = list.iter().map(String::as_str).collect();
+        table[key] = toml_edit::value(array);
+    }
 }
 
 /// `(outer, inner)` when one entry's target holds the other's.

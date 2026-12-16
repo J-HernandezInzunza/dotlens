@@ -1,0 +1,197 @@
+//! Built-in recipes: for app folders dotlens knows, the files worth tracking, so app state and
+//! caches stay out without asking about every new file. Tracking exactly one of these folders
+//! copies the recipe's lists and version into the manifest entry; a newer version is only ever
+//! offered, never applied, so machines on different dotlens versions track the same files.
+//!
+//! The recipes are data in `recipes/` (see its README), compiled in. `recipes.lock` records each
+//! version's lists, so a change without a version bump fails the tests.
+
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::paths::HomePath;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub name: String,
+    /// Bumped with every change to the lists, so pinned entries get an offer.
+    pub version: u32,
+    /// The folder the recipe is for, home-relative.
+    pub target: String,
+    /// Where the folder lives on Linux, when it differs. Not used until Linux support.
+    #[serde(default)]
+    pub target_linux: Option<String>,
+    /// Allowlist, anchored at the folder's top. A trailing `/` takes the whole folder.
+    pub include: Vec<String>,
+    /// Left out even when `include` matches.
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+impl Recipe {
+    /// A hash of what the version stands for: paths and lists, not comments or formatting.
+    pub fn fingerprint(&self) -> String {
+        let canonical = [
+            self.target.as_str(),
+            self.target_linux.as_deref().unwrap_or(""),
+            &self.include.join("\n"),
+            &self.ignore.join("\n"),
+        ]
+        .join("\n--\n");
+        let digest = Sha256::digest(canonical.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256:{}", &hex[..16])
+    }
+}
+
+/// A file that holds config and secrets together. Patterns can't split a file, so tracking one
+/// warns and says how to keep the secret out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixedFile {
+    /// Home-relative; a trailing `/` is a whole folder.
+    pub path: String,
+    pub holds: String,
+    pub safe_setup: String,
+}
+
+/// Shell, git, gh and npm config are single files, not a folder: setup offers to track the ones
+/// that exist. Mixed ones warn when tracked.
+pub const SUGGESTED_FILES: &[&str] = &[
+    ".zshrc",
+    ".zshenv",
+    ".gitconfig",
+    ".config/gh/config.yml",
+    ".npmrc",
+];
+
+/// Every recipe file, by name. A new recipe is added here.
+const SOURCES: &[(&str, &str)] = &[
+    ("claude.toml", include_str!("../recipes/claude.toml")),
+    ("pi.toml", include_str!("../recipes/pi.toml")),
+    ("vscode.toml", include_str!("../recipes/vscode.toml")),
+];
+
+static RECIPES: LazyLock<Vec<Recipe>> = LazyLock::new(|| {
+    SOURCES
+        .iter()
+        .map(|(file, text)| {
+            toml::from_str(text).unwrap_or_else(|err| panic!("recipes/{file} is invalid: {err}"))
+        })
+        .collect()
+});
+
+static MIXED_FILES: LazyLock<Vec<MixedFile>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct File {
+        file: Vec<MixedFile>,
+    }
+    let text = include_str!("../recipes/mixed-files.toml");
+    let parsed: File =
+        toml::from_str(text).unwrap_or_else(|err| panic!("recipes/mixed-files.toml: {err}"));
+    parsed.file
+});
+
+/// The built-in recipes. Their files are checked by the tests, so loading can't fail in a build
+/// that passed them.
+pub fn recipes() -> &'static [Recipe] {
+    &RECIPES
+}
+
+pub fn mixed_files() -> &'static [MixedFile] {
+    &MIXED_FILES
+}
+
+/// The built-in recipe for exactly this folder, if there is one.
+pub fn recipe_for(target: &HomePath) -> Option<&'static Recipe> {
+    recipes()
+        .iter()
+        .find(|recipe| recipe.target == target.relative())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn recipes_are_found_by_their_exact_folder() {
+        let at = |path: &str| recipe_for(&HomePath::try_from(path.to_string()).unwrap());
+
+        assert_eq!(at("~/.pi/agent").map(|r| r.name.as_str()), Some("pi"));
+        assert_eq!(at("~/.claude").map(|r| r.name.as_str()), Some("claude"));
+        assert_eq!(at("~/.claude/skills"), None);
+        assert_eq!(at("~/.pi"), None);
+    }
+
+    #[test]
+    fn every_recipe_path_and_pattern_is_well_formed() {
+        for (file, _) in SOURCES {
+            let recipe = recipes()
+                .iter()
+                .find(|r| format!("{}.toml", r.name) == *file)
+                .unwrap_or_else(|| panic!("recipes/{file}: `name` must match the file name"));
+            HomePath::try_from(format!("~/{}", recipe.target)).unwrap();
+            if let Some(linux) = &recipe.target_linux {
+                HomePath::try_from(format!("~/{linux}")).unwrap();
+            }
+            assert!(!recipe.include.is_empty(), "{file}");
+            assert!(recipe.version >= 1, "{file}");
+        }
+        for mixed in mixed_files() {
+            let path = mixed.path.trim_end_matches('/');
+            HomePath::try_from(format!("~/{path}")).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_recipe_file_is_registered() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".toml") && name != "mixed-files.toml" {
+                assert!(
+                    SOURCES.iter().any(|(file, _)| *file == name),
+                    "recipes/{name} isn't in SOURCES in src/recipes.rs"
+                );
+            }
+        }
+    }
+
+    // A list change without a version bump would reach new users but never be offered to people
+    // who tracked the folder already, so machines would disagree about what's tracked.
+    #[test]
+    fn every_recipe_version_is_in_the_lock() {
+        let lock = include_str!("../recipes/recipes.lock");
+        let recorded: Vec<Vec<&str>> = lock
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+
+        let mut problems = Vec::new();
+        for recipe in recipes() {
+            let version = recipe.version.to_string();
+            let fingerprint = recipe.fingerprint();
+            let line = format!("{} {version} {fingerprint}", recipe.name);
+            match recorded
+                .iter()
+                .find(|fields| fields[..2] == [recipe.name.as_str(), version.as_str()])
+            {
+                Some(fields) if fields[2] == fingerprint => {}
+                Some(_) => problems.push(format!(
+                    "recipes/{}.toml changed without a version bump: set `version = {}` and add \
+                     the line the test prints then",
+                    recipe.name,
+                    recipe.version + 1
+                )),
+                None => problems.push(format!("add to recipes/recipes.lock: {line}")),
+            }
+        }
+        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    }
+}

@@ -1,0 +1,18 @@
+# VS Code's user folder. Its storage folders hold local history and SecretStorage.
+name = "vscode"
+version = 1
+target = "Library/Application Support/Code/User"
+# Where the same folder lives on Linux. Not used until Linux support.
+target_linux = ".config/Code/User"
+include = [
+    "settings.json",
+    "keybindings.json",
+    "tasks.json",
+    "snippets/",
+    "prompts/",
+    "profiles/*/settings.json",
+    "profiles/*/keybindings.json",
+    "profiles/*/tasks.json",
+    "profiles/*/snippets/",
+]
+ignore = []

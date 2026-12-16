@@ -3,18 +3,18 @@
 //! apply.
 
 use std::fs;
-use std::path::Path;
 
 use std::time::SystemTime;
 
+use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, Base, FileState, State};
-use crate::content::{Content, read_live, write_content};
+use crate::content::{Content, read_live};
 use crate::context::{Context, Status};
-use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes};
+use crate::manifest::{MANIFEST_FILE, edited_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
 use crate::state::{Op, SyncState};
-use crate::{Error, Result, fs_util, git};
+use crate::{Error, Result};
 
 /// Warn above this; the plan shows the size.
 pub const WARN_BYTES: u64 = 256 * 1024;
@@ -22,12 +22,6 @@ pub const WARN_BYTES: u64 = 256 * 1024;
 pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// Git's binary check: a NUL byte in the first 8,000 bytes.
 const BINARY_CHECK_BYTES: usize = 8000;
-
-/// Points capture's apply stops at in tests, to show a crash leaves a recoverable repo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CaptureStage {
-    AfterCommit,
-}
 
 /// One path the user chose and what to do with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,7 +220,7 @@ impl Context {
     pub(crate) fn apply_capture_with(
         &mut self,
         plan: CapturePlan,
-        fault: &dyn Fn(CaptureStage) -> Result<()>,
+        fault: &dyn Fn(CommitStage) -> Result<()>,
     ) -> Result<CaptureOutcome> {
         let mut txn = self.begin(Some(&plan.head))?;
 
@@ -250,7 +244,7 @@ impl Context {
                 paths.push(MANIFEST_FILE);
             }
             self.check_repo_ready(&paths)?;
-            commit = Some(self.commit_then_write(&plan, &contents, &paths, fault)?);
+            commit = Some(self.commit_then_write(&plan, &contents, fault)?);
         }
 
         let at = self.env.clock.now();
@@ -280,15 +274,13 @@ impl Context {
         (wanted != current).then_some(wanted)
     }
 
-    /// Commits through a temporary index, then writes the repo folder. Before the commit
-    /// nothing outside the temporary index has changed; the user's hooks and signing run as for
-    /// any commit. Returns the new commit.
+    /// The plan's files and `[modes]` edit, committed through a temporary index so the user's
+    /// hooks see exactly what's staged.
     fn commit_then_write(
         &self,
         plan: &CapturePlan,
         contents: &[Content],
-        paths: &[&str],
-        fault: &dyn Fn(CaptureStage) -> Result<()>,
+        fault: &dyn Fn(CommitStage) -> Result<()>,
     ) -> Result<String> {
         let edits: Vec<(&str, Option<Mode>)> = plan
             .items
@@ -300,58 +292,16 @@ impl Context {
         } else {
             Some(edited_modes(&self.repo, &edits)?)
         };
-
-        let scratch = tempfile::TempDir::new().map_err(|source| Error::Write {
-            path: std::env::temp_dir(),
-            source,
-        })?;
-        let index = scratch.path().join("index");
-        let vars = [("GIT_INDEX_FILE", index.as_os_str())];
-        let git = |args: &[&str]| git::run_with(&self.env, &self.repo, args, &vars);
-        let stage = |path: &str, bytes: &[u8], mode: &str| -> Result<()> {
-            let blob = scratch.path().join("blob");
-            fs_util::write_atomic_bytes(&blob, bytes)?;
-            let blob = blob.to_str().expect("temp paths are UTF-8");
-            let sha = git(&["hash-object", "-w", "--no-filters", "--", blob])?;
-            let info = format!("{mode},{},{path}", sha.trim());
-            git(&["update-index", "--add", "--cacheinfo", &info])?;
-            Ok(())
-        };
-
-        git(&["read-tree", "HEAD"])?;
-        for (item, content) in plan.items.iter().zip(contents) {
-            match content {
-                Content::File(bytes, mode) => {
-                    let git_mode = match mode.git_implied().bits() {
-                        0o755 => "100755",
-                        _ => "100644",
-                    };
-                    stage(&item.repo_path, bytes, git_mode)?;
-                }
-                Content::Link(target) => stage(&item.repo_path, target.as_bytes(), "120000")?,
-                Content::Absent => {
-                    git(&["update-index", "--force-remove", "--", &item.repo_path])?;
-                }
-            }
-        }
+        let mut changes: Vec<(&str, Change)> = plan
+            .items
+            .iter()
+            .zip(contents)
+            .map(|(item, content)| (item.repo_path.as_str(), Change::Snapshot(content)))
+            .collect();
         if let Some(text) = &manifest {
-            stage(MANIFEST_FILE, text.as_bytes(), "100644")?;
+            changes.push((MANIFEST_FILE, Change::Manifest(text)));
         }
-        git(&["commit", "-q", "-m", &plan.message])?;
-        let commit = self.head()?;
-        fault(CaptureStage::AfterCommit)?;
-
-        for (item, content) in plan.items.iter().zip(contents) {
-            write_snapshot(&self.repo.join(&item.repo_path), content)?;
-        }
-        if let Some(text) = &manifest {
-            fs_util::write_atomic(&Manifest::path(&self.repo), text)?;
-        }
-        // The real index still has the old entries for these paths; bring them up to HEAD.
-        let mut reset = vec!["reset", "-q", "--"];
-        reset.extend(paths);
-        git::run(&self.env, &self.repo, &reset)?;
-        Ok(commit)
+        self.commit_changes(&changes, &plan.message, fault)
     }
 }
 
@@ -391,16 +341,6 @@ const CAPTURE_ACTIONS: [Action; 5] = [
     Action::KeepLive,
     Action::Recapture,
 ];
-
-/// Writes one snapshot path. The repo copy gets the mode git keeps; the real mode lives in
-/// `[modes]`.
-fn write_snapshot(target: &Path, content: &Content) -> Result<()> {
-    let mode = match content {
-        Content::File(_, mode) => Some(mode.git_implied()),
-        _ => None,
-    };
-    write_content(target, content, mode)
-}
 
 fn commit_message(items: &[CaptureItem], machine: &str) -> String {
     let count = match items.len() {
@@ -796,7 +736,7 @@ target = "~/.config/app"
         let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
 
         let crash = |stage| match stage {
-            CaptureStage::AfterCommit => Err(Error::HomeNotSet),
+            CommitStage::AfterCommit => Err(Error::HomeNotSet),
         };
         assert!(ctx.apply_capture_with(plan, &crash).is_err());
 

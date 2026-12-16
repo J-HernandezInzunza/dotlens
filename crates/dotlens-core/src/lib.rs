@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod capture;
+mod commit;
 pub mod compare;
 mod content;
 pub mod context;
@@ -12,11 +13,13 @@ pub mod git;
 pub mod machine;
 pub mod manifest;
 pub mod paths;
+pub mod recipes;
 pub mod restore;
 pub mod rules;
 pub mod scan;
 pub mod secrets;
 pub mod state;
+pub mod track;
 
 pub use backup::{BackupEntry, BackupInfo};
 pub use capture::{
@@ -30,6 +33,8 @@ pub use git::RepoState;
 pub use machine::{MachineConfig, MachineName, RepoPath};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
+pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
+pub use track::{RecipeOffer, TrackOutcome, TrackWarning};

@@ -63,6 +63,18 @@ pub enum Error {
     #[error("can't edit `{path}`: {message}")]
     EditManifest { path: PathBuf, message: String },
 
+    #[error("`{0}` is on a built-in deny list (secrets, caches, state), so it can't be tracked")]
+    TargetDenied(HomePath),
+
+    #[error("`{0}` doesn't exist on this machine")]
+    TargetMissing(HomePath),
+
+    #[error("this machine doesn't use profile `{0}`; add it to the machine config first")]
+    ProfileNotChosen(ProfileName),
+
+    #[error("`{0}` isn't inside a folder this machine tracks")]
+    NotInTrackedFolder(HomePath),
+
     #[error("`{0}` isn't in this machine's status")]
     NotInStatus(String),
 
