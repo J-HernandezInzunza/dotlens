@@ -787,6 +787,24 @@ include = ["settings.json", "old.json"]
     }
 
     #[test]
+    fn an_opted_in_folder_leaves_node_modules_out_without_a_recipe_rule() {
+        let f = pi_tracked();
+        f.live(".pi/agent/extensions/orca/index.ts", "export {}")
+            .live(".pi/agent/extensions/orca/node_modules/dep/index.js", "x");
+
+        ctx(&f)
+            .track(&home("~/.pi/agent/extensions"), &profile("base"))
+            .unwrap();
+
+        let status = f.status();
+        assert_eq!(
+            status[".pi/agent/extensions/orca/index.ts"],
+            State::Untracked
+        );
+        assert!(!status.contains_key(".pi/agent/extensions/orca/node_modules/dep/index.js"));
+    }
+
+    #[test]
     fn a_file_inside_is_opted_in_by_its_path() {
         let f = pi_tracked();
 
@@ -844,10 +862,8 @@ include = ["settings.json", "old.json"]
     #[test]
     fn a_broader_ignore_pattern_keeps_the_path_out_and_changes_nothing() {
         let f = pi_tracked();
-        let text = manifest_text(&f).replace(
-            "ignore = [\"extensions/**/node_modules/\"]",
-            "ignore = [\"extensions/**/node_modules/\", \"skills/**\"]",
-        );
+        let text =
+            manifest_text(&f).replace("include = [", "ignore = [\"skills/**\"]\ninclude = [");
         write(&f.repo.join("dotlens.toml"), &text);
         git(&f.repo, &["commit", "-q", "-am", "hand edit"]);
 
