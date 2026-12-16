@@ -230,6 +230,21 @@ pub(crate) mod tests {
         git(repo, &["rev-parse", "HEAD"]).trim().to_string()
     }
 
+    /// A `git` for `Env::git` that ignores the user's global and system config and commits as
+    /// a test identity, for repos the engine creates itself (init, clone).
+    pub(crate) fn isolated_git(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("isolated-git");
+        let script = "#!/bin/sh\n\
+            export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n\
+            export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com\n\
+            export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com\n\
+            exec git \"$@\"\n";
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     fn env_in(dir: &Path) -> Env {
         let home = dir.join("home");
         Env::from_vars(|name| (name == "HOME").then(|| OsString::from(&home))).unwrap()

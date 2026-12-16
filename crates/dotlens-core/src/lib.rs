@@ -19,7 +19,9 @@ pub mod restore;
 pub mod rules;
 pub mod scan;
 pub mod secrets;
+pub mod setup;
 pub mod state;
+pub mod sync;
 pub mod track;
 
 pub use backup::{BackupEntry, BackupInfo};
@@ -38,5 +40,7 @@ pub use paths::{HomePath, Mode, ProfileName};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
+pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
+pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
 pub use track::{RecipeOffer, TrackOutcome, TrackWarning};

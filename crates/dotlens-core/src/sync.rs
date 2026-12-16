@@ -1,0 +1,621 @@
+//! Sharing the data repo: push scans every outgoing commit for secrets before anything leaves
+//! this machine, and pull only fast-forwards, so a pull never makes a merge for the user to sort
+//! out inside their config.
+
+use crate::context::Context;
+use crate::git::RepoState;
+use crate::secrets::{Finding, scan_text};
+use crate::state::StateLock;
+use crate::{Error, Result, git};
+
+/// What a push will send, for the frontend to show first. Read-only outside the engine, so what's
+/// pushed is what was scanned.
+#[derive(Debug, Clone)]
+pub struct PushPlan {
+    head: String,
+    remote: String,
+    branch: String,
+    first: bool,
+    behind: usize,
+    commits: Vec<CommitInfo>,
+    findings: Vec<PushFinding>,
+}
+
+impl PushPlan {
+    pub fn remote(&self) -> &str {
+        &self.remote
+    }
+
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    /// The branch has no upstream yet: nothing from it has been pushed before.
+    pub fn is_first(&self) -> bool {
+        self.first
+    }
+
+    /// Commits the remote doesn't have, oldest first.
+    pub fn commits(&self) -> &[CommitInfo] {
+        &self.commits
+    }
+
+    /// Commits the remote has that this machine doesn't, as of a fetch during the plan. A push
+    /// is refused until they're pulled.
+    pub fn behind(&self) -> usize {
+        self.behind
+    }
+
+    /// Secrets in lines the outgoing commits add, not allowed in `[[secrets.allow]]`. Any
+    /// finding blocks the push.
+    pub fn findings(&self) -> &[PushFinding] {
+        &self.findings
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    pub id: String,
+    pub subject: String,
+    /// The `Machine:` trailer, when the commit has one.
+    pub machine: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushFinding {
+    pub commit: String,
+    /// The path in the data repo.
+    pub path: String,
+    /// `line` is the line in that commit's version of the file.
+    pub finding: Finding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullOutcome {
+    /// Commits brought in, oldest first; empty when already up to date.
+    pub commits: Vec<CommitInfo>,
+}
+
+impl Context {
+    /// Lists the commits the remote doesn't have and scans every line they add. Reads only.
+    pub fn plan_push(&self) -> Result<PushPlan> {
+        let branch = self.branch()?;
+        let upstream = self.upstream_remote(&branch)?;
+        let first = upstream.is_none();
+        let remote = match upstream {
+            Some(remote) => remote,
+            None => self.push_remote()?,
+        };
+        git::run(&self.env, &self.repo, &["fetch", "-q", &remote])?;
+        let behind = self.behind_remote(&remote, &branch)?;
+        let head = self.head()?;
+        let not_on_remote = format!("--remotes={remote}");
+        let commits = self.commits(&[&head, "--not", &not_on_remote])?;
+        let mut findings = Vec::new();
+        for commit in &commits {
+            findings.extend(self.scan_commit(&commit.id)?);
+        }
+        Ok(PushPlan {
+            head,
+            remote,
+            branch,
+            first,
+            behind,
+            commits,
+            findings,
+        })
+    }
+
+    /// Pushes exactly the planned commit. Refuses if the plan has findings or HEAD moved since.
+    /// A first push sets the upstream.
+    pub fn push(&self, plan: &PushPlan) -> Result<()> {
+        if !plan.findings.is_empty() {
+            return Err(Error::SecretsInOutgoing(plan.findings.len()));
+        }
+        if plan.behind > 0 {
+            return Err(Error::RemoteAhead {
+                behind: plan.behind,
+            });
+        }
+        let now = self.head()?;
+        if now != plan.head {
+            return Err(Error::RepoMovedSincePlan {
+                planned: plan.head.clone(),
+                now,
+            });
+        }
+        // The planned commit itself, not whatever the branch points at by now.
+        let refspec = format!("{}:refs/heads/{}", plan.head, plan.branch);
+        git::run(
+            &self.env,
+            &self.repo,
+            &["push", "-q", &plan.remote, &refspec],
+        )?;
+        if plan.first {
+            let upstream = format!("{}/{}", plan.remote, plan.branch);
+            git::run(
+                &self.env,
+                &self.repo,
+                &["branch", "-q", "--set-upstream-to", &upstream, &plan.branch],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Fetches and fast-forwards to the upstream. Refuses a diverged history, changing nothing.
+    pub fn pull(&mut self) -> Result<PullOutcome> {
+        let state = git::repo_state(&self.env, &self.repo)?;
+        if state != RepoState::Ready {
+            return Err(Error::RepoBusy(state));
+        }
+        // No capture, restore or undo may run while the repo moves under it.
+        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        let branch = self.branch()?;
+        let remote = self
+            .upstream_remote(&branch)?
+            .ok_or_else(|| Error::NoUpstream(branch.clone()))?;
+        git::run(&self.env, &self.repo, &["fetch", "-q", &remote])?;
+        let counts = git::run(
+            &self.env,
+            &self.repo,
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+        )?;
+        let mut counts = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
+        let (ahead, behind) = (counts.next().unwrap_or(0), counts.next().unwrap_or(0));
+        if behind == 0 {
+            return Ok(PullOutcome {
+                commits: Vec::new(),
+            });
+        }
+        if ahead > 0 {
+            return Err(Error::Diverged { ahead, behind });
+        }
+        let commits = self.commits(&["HEAD..@{u}"])?;
+        git::run(&self.env, &self.repo, &["merge", "-q", "--ff-only", "@{u}"])?;
+        drop(lock);
+        self.refresh()?;
+        Ok(PullOutcome { commits })
+    }
+
+    fn branch(&self) -> Result<String> {
+        let state = git::repo_state(&self.env, &self.repo)?;
+        if state != RepoState::Ready {
+            return Err(Error::RepoBusy(state));
+        }
+        Ok(
+            git::run(&self.env, &self.repo, &["symbolic-ref", "--short", "HEAD"])?
+                .trim()
+                .to_string(),
+        )
+    }
+
+    /// The remote `branch` tracks, if it has an upstream.
+    fn upstream_remote(&self, branch: &str) -> Result<Option<String>> {
+        let key = format!("branch.{branch}.remote");
+        match git::run(&self.env, &self.repo, &["config", "--get", &key]) {
+            Ok(remote) if !remote.trim().is_empty() => Ok(Some(remote.trim().to_string())),
+            Ok(_) => Ok(None),
+            // `git config --get` exits 1 when the key isn't set.
+            Err(Error::Git { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// How many commits `<remote>/<branch>` has that HEAD doesn't; 0 when it doesn't exist yet.
+    fn behind_remote(&self, remote: &str, branch: &str) -> Result<usize> {
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        if git::run(
+            &self.env,
+            &self.repo,
+            &["rev-parse", "--verify", "-q", &tracking],
+        )
+        .is_err()
+        {
+            return Ok(0);
+        }
+        let range = format!("HEAD..{tracking}");
+        let count = git::run(&self.env, &self.repo, &["rev-list", "--count", &range])?;
+        Ok(count.trim().parse().unwrap_or(0))
+    }
+
+    /// Where a first push goes: `origin`, or the only remote there is.
+    fn push_remote(&self) -> Result<String> {
+        let remotes: Vec<String> = git::run(&self.env, &self.repo, &["remote"])?
+            .lines()
+            .map(String::from)
+            .collect();
+        match remotes.as_slice() {
+            [] => Err(Error::NoRemote(self.repo.clone())),
+            [only] => Ok(only.clone()),
+            several if several.iter().any(|r| r == "origin") => Ok("origin".into()),
+            several => Err(Error::ChooseRemote(several.to_vec())),
+        }
+    }
+
+    /// Commits selected by `range` (rev-list arguments), oldest first.
+    fn commits(&self, range: &[&str]) -> Result<Vec<CommitInfo>> {
+        let format = "--format=%H%x1f%s%x1f%(trailers:key=Machine,valueonly,separator=%x2C)%x1e";
+        let mut args = vec!["log", "--reverse", format];
+        args.extend(range);
+        let output = git::run(&self.env, &self.repo, &args)?;
+        Ok(output
+            .split('\x1e')
+            .filter_map(|record| {
+                let mut fields = record.trim_start_matches('\n').split('\x1f');
+                let id = fields.next().filter(|id| !id.is_empty())?.to_string();
+                let subject = fields.next().unwrap_or_default().to_string();
+                let machine = fields
+                    .next()
+                    .map(str::trim)
+                    .filter(|machine| !machine.is_empty())
+                    .map(String::from);
+                Some(CommitInfo {
+                    id,
+                    subject,
+                    machine,
+                })
+            })
+            .collect())
+    }
+
+    /// Findings in the lines `commit` adds, against its first parent (a merge's resolution
+    /// included). Allowed fingerprints are the current manifest's.
+    fn scan_commit(&self, commit: &str) -> Result<Vec<PushFinding>> {
+        let patch = git::run(
+            &self.env,
+            &self.repo,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "show",
+                "--format=",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-prefix",
+                "--unified=0",
+                "--diff-merges=first-parent",
+                commit,
+            ],
+        )?;
+        let allow = &self.manifest.secrets.allow;
+        let mut findings = Vec::new();
+        let mut path: Option<&str> = None;
+        let mut in_header = false;
+        let mut line_number = 0;
+        for line in patch.lines() {
+            if line.starts_with("diff --git ") {
+                in_header = true;
+                path = None;
+            } else if in_header {
+                if let Some(new_path) = line.strip_prefix("+++ ") {
+                    // A deleted file's new side is /dev/null; it adds nothing.
+                    path = (new_path != "/dev/null").then_some(new_path);
+                } else if line.starts_with("@@") {
+                    in_header = false;
+                    line_number = hunk_start(line);
+                }
+            } else if line.starts_with("@@") {
+                line_number = hunk_start(line);
+            } else if let Some(added) = line.strip_prefix('+') {
+                if let Some(path) = path {
+                    for mut finding in scan_text(added) {
+                        if !finding.is_allowed(path, allow) {
+                            finding.line = line_number;
+                            findings.push(PushFinding {
+                                commit: commit.to_string(),
+                                path: path.to_string(),
+                                finding,
+                            });
+                        }
+                    }
+                }
+                line_number += 1;
+            }
+        }
+        Ok(findings)
+    }
+}
+
+/// The new side's first line from `@@ -a,b +c,d @@`.
+fn hunk_start(header: &str) -> usize {
+    header
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix('+'))
+        .and_then(|range| range.split(',').next())
+        .and_then(|start| start.parse().ok())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::context::tests::Fixture;
+    use crate::git::tests::git;
+
+    const MANIFEST: &str =
+        "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n";
+
+    /// A fixture whose repo has `origin`, a bare hub, and nothing pushed yet.
+    fn with_hub() -> (Fixture, PathBuf) {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        let hub = fx.dir.path().join("hub.git");
+        git(
+            fx.dir.path(),
+            &["init", "-q", "--bare", "-b", "main", hub.to_str().unwrap()],
+        );
+        git(
+            &fx.repo,
+            &["remote", "add", "origin", hub.to_str().unwrap()],
+        );
+        (fx, hub)
+    }
+
+    /// Commits a file by hand, the way a user might edit the data repo outside dotlens.
+    fn commit_file(repo: &Path, path: &str, contents: &str, message: &str) {
+        let full = repo.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, contents).unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", message]);
+    }
+
+    fn token() -> String {
+        format!("ghp_{}", "a1B2".repeat(9))
+    }
+
+    fn pushed(fx: &Fixture) -> Context {
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let plan = ctx.plan_push().unwrap();
+        ctx.push(&plan).unwrap();
+        ctx
+    }
+
+    #[test]
+    fn a_first_push_lists_every_commit_and_says_its_the_first() {
+        let (fx, _hub) = with_hub();
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        let plan = ctx.plan_push().unwrap();
+
+        assert!(plan.is_first());
+        assert_eq!((plan.remote(), plan.branch()), ("origin", "main"));
+        let subjects: Vec<&str> = plan.commits().iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["root", "manifest"]);
+        assert!(plan.findings().is_empty());
+    }
+
+    #[test]
+    fn push_sends_the_planned_commit_and_sets_the_upstream() {
+        let (fx, hub) = with_hub();
+
+        let ctx = pushed(&fx);
+
+        let head = git(&fx.repo, &["rev-parse", "HEAD"]);
+        assert_eq!(git(&hub, &["rev-parse", "main"]), head);
+        let upstream = git(&fx.repo, &["rev-parse", "--abbrev-ref", "@{u}"]);
+        assert_eq!(upstream.trim(), "origin/main");
+        let again = ctx.plan_push().unwrap();
+        assert!(!again.is_first());
+        assert!(again.commits().is_empty());
+    }
+
+    #[test]
+    fn a_secret_in_a_hand_made_outgoing_commit_blocks_the_push() {
+        let (fx, hub) = with_hub();
+        pushed(&fx);
+        commit_file(
+            &fx.repo,
+            "base/.zshrc",
+            &format!("a=1\nexport GITHUB_TOKEN={}\n", token()),
+            "Hand edit\n\nMachine: mini",
+        );
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        let plan = ctx.plan_push().unwrap();
+
+        assert_eq!(plan.findings().len(), 1);
+        let found = &plan.findings()[0];
+        assert_eq!(found.path, "base/.zshrc");
+        assert_eq!(found.finding.line, 2);
+        assert_eq!(found.finding.rule, "github-token");
+        assert_eq!(plan.commits()[0].machine.as_deref(), Some("mini"));
+        assert!(!format!("{plan:?}").contains(&token()));
+        let hub_before = git(&hub, &["rev-parse", "main"]);
+        assert!(matches!(ctx.push(&plan), Err(Error::SecretsInOutgoing(1))));
+        assert_eq!(git(&hub, &["rev-parse", "main"]), hub_before);
+    }
+
+    #[test]
+    fn a_secret_added_then_removed_still_blocks_because_history_keeps_it() {
+        let (fx, _hub) = with_hub();
+        commit_file(&fx.repo, "base/.zshrc", &format!("t={}\n", token()), "oops");
+        commit_file(&fx.repo, "base/.zshrc", "t=\n", "remove it");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        let plan = ctx.plan_push().unwrap();
+
+        assert_eq!(plan.findings().len(), 1);
+        let oops = &plan.commits()[2];
+        assert_eq!(oops.subject, "oops");
+        assert_eq!(plan.findings()[0].commit, oops.id);
+    }
+
+    #[test]
+    fn a_secret_added_while_resolving_a_merge_blocks() {
+        let (fx, _hub) = with_hub();
+        git(&fx.repo, &["checkout", "-q", "-b", "side"]);
+        commit_file(&fx.repo, "base/a", "side\n", "side");
+        git(&fx.repo, &["checkout", "-q", "main"]);
+        commit_file(&fx.repo, "base/b", "main\n", "main");
+        git(&fx.repo, &["merge", "-q", "--no-commit", "side"]);
+        std::fs::write(fx.repo.join("base/a"), format!("side\nt={}\n", token())).unwrap();
+        git(&fx.repo, &["add", "-A"]);
+        git(&fx.repo, &["commit", "-q", "-m", "merge"]);
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        let plan = ctx.plan_push().unwrap();
+
+        let merge = plan
+            .commits()
+            .iter()
+            .find(|c| c.subject == "merge")
+            .unwrap();
+        assert!(
+            plan.findings().iter().any(|f| f.commit == merge.id),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn an_allowed_fingerprint_doesnt_block() {
+        let (fx, _hub) = with_hub();
+        let line = format!("export GITHUB_TOKEN={}", token());
+        let fingerprint = scan_text(&line)[0].fingerprint.clone();
+        let manifest = format!(
+            "{MANIFEST}[[secrets.allow]]\nfile = \"base/.zshrc\"\nrule = \"github-token\"\nfingerprint = \"{fingerprint}\"\n"
+        );
+        commit_file(&fx.repo, "dotlens.toml", &manifest, "allow");
+        commit_file(&fx.repo, "base/.zshrc", &format!("{line}\n"), "capture");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        assert!(ctx.plan_push().unwrap().findings().is_empty());
+    }
+
+    #[test]
+    fn push_refuses_when_head_moved_since_the_plan() {
+        let (fx, hub) = with_hub();
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let plan = ctx.plan_push().unwrap();
+        commit_file(&fx.repo, "base/.zshrc", "late\n", "late");
+
+        let err = ctx.push(&plan).unwrap_err();
+
+        assert!(matches!(err, Error::RepoMovedSincePlan { .. }), "{err}");
+        assert!(git(&hub, &["branch"]).trim().is_empty());
+    }
+
+    #[test]
+    fn push_without_a_remote_says_how_to_add_one() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        assert!(matches!(ctx.plan_push(), Err(Error::NoRemote(_))));
+    }
+
+    /// A second machine's clone of the hub, committing and pushing by hand.
+    fn other_machine(fx: &Fixture, hub: &Path) -> PathBuf {
+        let other = fx.dir.path().join("other");
+        git(
+            fx.dir.path(),
+            &[
+                "clone",
+                "-q",
+                hub.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        other
+    }
+
+    #[test]
+    fn pull_fast_forwards_and_lists_what_came_in() {
+        let (fx, hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(
+            &other,
+            "base/.zshrc",
+            "from laptop\n",
+            "Capture 1 file from laptop\n\nMachine: laptop",
+        );
+        git(&other, &["push", "-q"]);
+
+        let outcome = ctx.pull().unwrap();
+
+        assert_eq!(outcome.commits.len(), 1);
+        assert_eq!(outcome.commits[0].machine.as_deref(), Some("laptop"));
+        assert_eq!(
+            git(&fx.repo, &["rev-parse", "HEAD"]),
+            git(&hub, &["rev-parse", "main"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
+            "from laptop\n"
+        );
+        assert!(ctx.pull().unwrap().commits.is_empty());
+    }
+
+    #[test]
+    fn push_refuses_when_the_remote_has_commits_this_machine_doesnt() {
+        let (fx, hub) = with_hub();
+        let ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
+        git(&other, &["push", "-q"]);
+        commit_file(&fx.repo, "base/.zshrc", "mine\n", "mine");
+
+        let plan = ctx.plan_push().unwrap();
+
+        assert_eq!(plan.behind(), 1);
+        let err = ctx.push(&plan).unwrap_err();
+        assert!(matches!(err, Error::RemoteAhead { behind: 1 }), "{err}");
+    }
+
+    #[test]
+    fn pull_refuses_a_diverged_history_and_changes_nothing() {
+        let (fx, hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
+        git(&other, &["push", "-q"]);
+        commit_file(&fx.repo, "base/.zshrc", "mine\n", "mine");
+        let head = git(&fx.repo, &["rev-parse", "HEAD"]);
+
+        let err = ctx.pull().unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                Error::Diverged {
+                    ahead: 1,
+                    behind: 1
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(git(&fx.repo, &["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
+    fn pull_without_an_upstream_says_to_push_first() {
+        let (fx, _hub) = with_hub();
+        let mut ctx = Context::load(fx.env.clone()).unwrap();
+
+        assert!(matches!(ctx.pull(), Err(Error::NoUpstream(branch)) if branch == "main"));
+    }
+
+    #[test]
+    fn pull_refuses_while_the_repo_is_mid_merge() {
+        let (fx, _hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let merge_head = git(&fx.repo, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+        std::fs::write(fx.repo.join(merge_head.trim()), "x").unwrap();
+
+        assert!(matches!(
+            ctx.pull(),
+            Err(Error::RepoBusy(RepoState::Merging))
+        ));
+    }
+
+    #[test]
+    fn pull_holds_the_state_lock() {
+        let (fx, _hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let _held = StateLock::acquire(&fx.env, &ctx.state().repo.root_commit).unwrap();
+
+        assert!(matches!(ctx.pull(), Err(Error::Locked { .. })));
+    }
+}
