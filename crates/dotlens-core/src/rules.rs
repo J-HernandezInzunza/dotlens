@@ -1,0 +1,277 @@
+//! Which paths under a tracked entry the engine looks at: the built-in deny lists,
+//! then the entry's own `ignore`, then its `include` allowlist.
+//!
+//! Built-in deny lists always win; an entry's patterns can't bring a denied file back.
+
+use std::path::{Path, PathBuf};
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
+use crate::manifest::Entry;
+use crate::{Error, Result};
+
+/// Applied under every tracked folder (or next to a tracked file), at any depth.
+pub const GENERIC_DENY: &[&str] = &[
+    // secrets
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.keystore",
+    "*.jks",
+    "id_rsa*",
+    "id_ed25519*",
+    "id_ecdsa*",
+    "id_dsa*",
+    "*credentials*",
+    "auth.json",
+    "*-auth.json",
+    ".netrc",
+    "*secret*",
+    // logs, caches, runtime
+    "*.log",
+    "*.log.[0-9]*",
+    "logs/",
+    "cache/",
+    ".cache/",
+    "tmp/",
+    "node_modules/",
+    "__pycache__/",
+    "*.pyc",
+    ".DS_Store",
+    // state databases
+    "*.sqlite",
+    "*.sqlite3",
+    "*.sqlite-*",
+    "*.db",
+    "*.db-shm",
+    "*.db-wal",
+    "*.vscdb*",
+    // locks and temp; lockfiles that pin packages are config, so bun.lock stays
+    "*.lock",
+    "!bun.lock",
+    "*.pid",
+    "*.sock",
+    "*.tmp",
+    "*.tmp.*",
+    "*~",
+    "*.swp",
+    "*.swo",
+    "*.bak",
+];
+
+/// A tool's deny list, rooted at the folder the tool owns. Patterns starting with `/` match only
+/// at that folder's top level, so a skill's own `projects/` folder isn't caught by Claude's.
+pub struct ToolDeny {
+    pub tool: &'static str,
+    /// Home-relative folders the patterns are rooted at; `""` is home itself.
+    pub roots: &'static [&'static str],
+    pub patterns: &'static [&'static str],
+}
+
+pub const TOOL_DENY: &[ToolDeny] = &[
+    ToolDeny {
+        tool: "Claude Code",
+        roots: &[".claude"],
+        patterns: &[
+            "/.credentials.json",
+            "/projects/",
+            "/history.jsonl",
+            "/file-history/",
+            "/paste-cache/",
+            "/image-cache/",
+            "/uploads/",
+            "/shell-snapshots/",
+            "/session-env/",
+            "/sessions/",
+            "/todos/",
+            "/statsig/",
+            "/logs/",
+            "/tasks/",
+            "/plans/",
+            "/debug/",
+            "/child-logs/",
+            "/feedback*/",
+            "/usage-data/",
+            "/backups/",
+            "/cache/",
+            "/stats-cache.json",
+            "/remote-settings*.json",
+            "/policy-limits.json*",
+            "/jobs/",
+            "/daemon/",
+            "/plugins/",
+            "/skills/.trash/",
+            "/ide/",
+            "/telemetry/",
+            "/state/",
+            "/transcripts/",
+            "/teams/",
+            "**/*.tmp.*",
+            "/settings.json.bak*",
+            "**/*.heapsnapshot",
+        ],
+    },
+    ToolDeny {
+        tool: "pi",
+        roots: &[".pi/agent"],
+        patterns: &[
+            "/auth.json",
+            "/mcp-auth.json",
+            "/sessions/",
+            "/trust.json",
+            "/mcp.log*",
+            "/tmp/",
+            "/install/",
+            "/npm/",
+            "/bin/",
+            "/cache/",
+            "/models-store.json",
+            "/extensions/**/node_modules/",
+        ],
+    },
+    ToolDeny {
+        tool: "VS Code",
+        roots: &["Library/Application Support/Code/User", ".config/Code/User"],
+        patterns: &[
+            "/globalStorage/",
+            "/workspaceStorage/",
+            "/History/",
+            "/sync/",
+            "/profiles/*/globalStorage/",
+            "/profiles/*/workspaceStorage/",
+        ],
+    },
+    ToolDeny {
+        tool: "shell, git, gh, npm, ssh, gpg",
+        roots: &[""],
+        patterns: &[
+            "/.zsh_history",
+            "/.bash_history",
+            "/.zsh_sessions/",
+            "/.zcompdump*",
+            "/.zshrc.bak*",
+            "/.git-credentials",
+            "/.config/git/credentials",
+            "/.config/gh/hosts.yml",
+            "/.npm/",
+            "/.ssh/id_*",
+            "/.ssh/*_key",
+            "/.ssh/known_hosts*",
+            "/.gnupg/*",
+            "!/.gnupg/gpg.conf",
+            "!/.gnupg/gpg-agent.conf",
+        ],
+    },
+];
+
+/// The compiled rules for one entry. Each matcher sees paths relative to its own root.
+pub(crate) struct Rules {
+    /// Built-in deny lists, then the entry's `ignore`.
+    excludes: Vec<(PathBuf, Gitignore)>,
+    include: Option<(PathBuf, Gitignore)>,
+}
+
+impl Rules {
+    pub(crate) fn for_entry(entry: &Entry, home: &Path, target_is_dir: bool) -> Result<Rules> {
+        let target = entry.target.under(home);
+        // A single file gets the generic list from the folder it sits in.
+        let folder = if target_is_dir {
+            target.clone()
+        } else {
+            target.parent().unwrap_or(home).to_path_buf()
+        };
+
+        let mut excludes = vec![(folder.clone(), compile(&folder, GENERIC_DENY)?)];
+        for list in TOOL_DENY {
+            for root in list.roots {
+                let root = home.join(root);
+                excludes.push((root.clone(), compile(&root, list.patterns)?));
+            }
+        }
+
+        let mut include = None;
+        if target_is_dir {
+            let ignore: Vec<&str> = entry.ignore.iter().map(String::as_str).collect();
+            excludes.push((target.clone(), compile(&target, &ignore)?));
+            if !entry.include.is_empty() {
+                // An allowlist names paths from the target's top: `settings.json` means the one
+                // at the top, not any `settings.json` below it.
+                let anchored: Vec<String> = entry.include.iter().map(|p| anchor(p)).collect();
+                let anchored: Vec<&str> = anchored.iter().map(String::as_str).collect();
+                include = Some((target.clone(), compile(&target, &anchored)?));
+            }
+        }
+
+        Ok(Rules { excludes, include })
+    }
+
+    /// True when a built-in list or the entry's `ignore` leaves this path out.
+    pub(crate) fn excludes(&self, path: &Path, is_dir: bool) -> bool {
+        self.excludes.iter().any(|(root, matcher)| {
+            relative_to(root, path).is_some_and(|relative| {
+                matcher
+                    .matched_path_or_any_parents(relative, is_dir)
+                    .is_ignore()
+            })
+        })
+    }
+
+    /// True when the entry has no `include` list, or the file matches it.
+    pub(crate) fn includes(&self, path: &Path) -> bool {
+        let Some((root, matcher)) = &self.include else {
+            return true;
+        };
+        relative_to(root, path).is_some_and(|relative| {
+            matcher
+                .matched_path_or_any_parents(relative, false)
+                .is_ignore()
+        })
+    }
+}
+
+/// `path` below `root`, or `None` when it's `root` itself or outside it.
+fn relative_to<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    path.strip_prefix(root)
+        .ok()
+        .filter(|relative| !relative.as_os_str().is_empty())
+}
+
+fn anchor(pattern: &str) -> String {
+    match pattern.strip_prefix('!') {
+        Some(rest) => format!("!/{}", rest.trim_start_matches('/')),
+        None => format!("/{}", pattern.trim_start_matches('/')),
+    }
+}
+
+fn compile(root: &Path, patterns: &[&str]) -> Result<Gitignore> {
+    let mut builder = GitignoreBuilder::new(root);
+    for pattern in patterns {
+        builder
+            .add_line(None, pattern)
+            .map_err(|source| Error::BadPattern {
+                pattern: pattern.to_string(),
+                source,
+            })?;
+    }
+    builder.build().map_err(|source| Error::BadPattern {
+        pattern: patterns.join(", "),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_patterns_compile() {
+        compile(Path::new("/h"), GENERIC_DENY).unwrap();
+        for list in TOOL_DENY {
+            compile(Path::new("/h"), list.patterns).unwrap();
+        }
+    }
+}

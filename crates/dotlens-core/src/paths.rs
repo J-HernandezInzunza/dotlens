@@ -115,6 +115,11 @@ impl Mode {
     pub fn bits(self) -> u32 {
         self.0
     }
+
+    /// Keeps the permission bits of a file's `st_mode`.
+    pub(crate) fn from_bits(bits: u32) -> Mode {
+        Mode(bits & 0o777)
+    }
 }
 
 impl TryFrom<String> for Mode {

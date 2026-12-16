@@ -6,9 +6,12 @@ mod fs_util;
 pub mod machine;
 pub mod manifest;
 pub mod paths;
+pub mod rules;
+pub mod scan;
 
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use machine::{MachineConfig, RepoPath};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
+pub use scan::{Issue, Item, ItemKind, Scan, scan};

@@ -43,6 +43,12 @@ pub enum Error {
         problems: Vec<Problem>,
     },
 
+    #[error("`{pattern}` isn't a valid pattern: {source}")]
+    BadPattern {
+        pattern: String,
+        source: ignore::Error,
+    },
+
     #[error("`{path}` has problems:{}", bullets(problems))]
     InvalidMachineConfig {
         path: PathBuf,
