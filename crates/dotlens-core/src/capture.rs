@@ -700,6 +700,29 @@ target = "~/.config/app"
         );
     }
 
+    // A tracked .gitattributes must not change what the data repo stores or checks out
+    #[test]
+    fn tracked_gitattributes_dont_change_stored_bytes() {
+        let f = setup();
+        f.live(".config/app/.gitattributes", "* text eol=crlf\n")
+            .live(".config/app/notes.txt", "one\ntwo\n");
+        capture(&f, &[pick(".gitattributes", Action::Track)]);
+        capture(&f, &[pick("notes.txt", Action::Track)]);
+
+        let copy = f.repo.join("base/.config/app/notes.txt");
+        fs::remove_file(&copy).unwrap();
+        git(
+            &f.repo,
+            &["checkout", "-q", "HEAD", "--", "base/.config/app/notes.txt"],
+        );
+
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "one\ntwo\n");
+        assert_eq!(
+            state_of(&f, "notes.txt"),
+            State::Clean { record_base: false }
+        );
+    }
+
     #[test]
     fn a_failed_commit_puts_the_repo_back() {
         let f = setup();

@@ -57,6 +57,7 @@ impl Context {
         let manifest = Manifest::load(&repo)?;
         config.check_profiles(&manifest, &env)?;
         let root_commit = git::root_commit(&env, &repo)?;
+        git::keep_bytes_exact(&env, &repo)?;
         let state = SyncState::load(
             &env,
             RepoId {
@@ -572,6 +573,21 @@ target = "~/.gitconfig"
             .map(|issue| matches!(issue, Issue::UncommittedInRepo(_)))
             .collect();
         assert_eq!(issues, [true, true], "{:?}", status.issues);
+    }
+
+    #[test]
+    fn load_keeps_existing_repo_attributes_and_adds_its_line_once() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let attributes = f.repo.join(".git/info/attributes");
+        write(&attributes, "*.png binary\n");
+
+        Context::load(f.env.clone()).unwrap();
+        Context::load(f.env.clone()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&attributes).unwrap(),
+            "*.png binary\n* -text -filter -eol -ident -working-tree-encoding\n"
+        );
     }
 
     #[test]

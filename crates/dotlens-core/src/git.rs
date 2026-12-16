@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::{Env, Error, Result};
+use crate::{Env, Error, Result, fs_util};
 
 /// The data repo's root commit, reached from HEAD. With several roots (merged histories), the
 /// smallest hash, so the answer doesn't depend on their order.
@@ -30,6 +30,30 @@ pub fn root_commit(env: &Env, repo: &Path) -> Result<String> {
         }
         Err(err) => Err(err),
     }
+}
+
+/// The line dotlens keeps in the data repo's `info/attributes`. It outranks any tracked
+/// `.gitattributes`, so git stores and checks out every snapshot's bytes unchanged.
+pub(crate) const EXACT_BYTES: &str = "* -text -filter -eol -ident -working-tree-encoding";
+
+/// Adds [`EXACT_BYTES`] to the repo's `info/attributes` unless it's there, keeping the rest.
+pub(crate) fn keep_bytes_exact(env: &Env, repo: &Path) -> Result<()> {
+    let path = run(env, repo, &["rev-parse", "--git-path", "info/attributes"])?;
+    let path = repo.join(path.trim());
+    let current = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(source) => return Err(Error::Read { path, source }),
+    };
+    if current.lines().any(|line| line.trim() == EXACT_BYTES) {
+        return Ok(());
+    }
+    let separator = if current.is_empty() || current.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    fs_util::write_atomic(&path, &format!("{current}{separator}{EXACT_BYTES}\n"))
 }
 
 /// What the data repo is in the middle of. Capture and restore only work in `Ready`.

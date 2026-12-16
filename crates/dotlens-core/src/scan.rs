@@ -423,6 +423,23 @@ mod tests {
         );
     }
 
+    // A skill cloned from git is tracked as plain files; its repo isn't.
+    #[test]
+    fn nested_git_folders_and_files_are_never_scanned() {
+        let home = Home::new();
+        home.put_all(&[
+            ".config/app/plugin/main.lua",
+            ".config/app/plugin/.git/config",
+            ".config/app/plugin/.git/objects/ab/cdef",
+            ".config/app/worktree/.git",
+        ]);
+
+        assert_eq!(
+            home.paths(&entry("~/.config/app")),
+            [".config/app/plugin/main.lua"]
+        );
+    }
+
     #[test]
     fn the_generic_deny_list_applies_to_a_single_file() {
         let home = Home::new();

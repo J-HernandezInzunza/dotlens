@@ -31,6 +31,8 @@ pub const GENERIC_DENY: &[&str] = &[
     "*-auth.json",
     ".netrc",
     "*secret*",
+    // a nested repo's own data; its files are tracked as plain files
+    ".git",
     // logs, caches, runtime
     "*.log",
     "*.log.[0-9]*",
