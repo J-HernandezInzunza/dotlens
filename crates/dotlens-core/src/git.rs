@@ -51,13 +51,20 @@ pub(crate) fn head(env: &Env, repo: &Path) -> Result<String> {
 
 /// Which of `paths` have uncommitted changes, untracked files included.
 pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
+    let mut dirty = uncommitted(env, repo, paths)?;
+    dirty.retain(|path| paths.contains(&path.as_str()));
+    Ok(dirty)
+}
+
+/// Every path at or under `pathspecs` with uncommitted changes, untracked files included.
+pub(crate) fn uncommitted(env: &Env, repo: &Path, pathspecs: &[&str]) -> Result<Vec<String>> {
     let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
-    args.extend(paths);
+    args.extend(pathspecs);
     // Entries are `XY path`, NUL-separated; a rename adds its old path as a separate field.
     Ok(run(env, repo, &args)?
         .split('\0')
         .filter_map(|entry| entry.get(3..))
-        .filter(|path| !path.is_empty() && paths.contains(path))
+        .filter(|path| !path.is_empty())
         .map(String::from)
         .collect())
 }

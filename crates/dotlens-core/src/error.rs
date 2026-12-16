@@ -2,6 +2,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::compare::{Action, State};
+use crate::git::RepoState;
 use crate::paths::{HomePath, ProfileName};
 
 /// Every failure the engine reports. Frontends decide how to show them.
@@ -95,6 +96,9 @@ pub enum Error {
 
     #[error("the data repo moved from {planned} to {now} since the plan was made; review again")]
     RepoMovedSincePlan { planned: String, now: String },
+
+    #[error("the data repo is {0:?}; finish or abort that first")]
+    RepoBusy(RepoState),
 
     #[error("the data repo has uncommitted changes in {}; commit or discard them first", .0.join(", "))]
     RepoDirty(Vec<String>),

@@ -77,6 +77,8 @@ impl Context {
     /// pick needs its result in `merged`. Refuses picks whose snapshot has uncommitted changes
     /// in the repo, so half-merged or hand-edited files never reach this machine.
     pub fn plan_restore(&self, picks: &[Pick], merged: &[Merged]) -> Result<RestorePlan> {
+        let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
+        self.check_repo_ready(&picked)?;
         let status = self.status()?;
         let head = self.head()?;
         let mut items = Vec::new();
@@ -134,13 +136,6 @@ impl Context {
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
-        let paths: Vec<&str> = items.iter().map(|i| i.repo_path.as_str()).collect();
-        if !paths.is_empty() {
-            let dirty = self.dirty(&paths)?;
-            if !dirty.is_empty() {
-                return Err(Error::RepoDirty(dirty));
-            }
-        }
         Ok(RestorePlan {
             head,
             items,
@@ -202,10 +197,7 @@ impl Context {
         }
         let paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
         if !paths.is_empty() {
-            let dirty = self.dirty(&paths)?;
-            if !dirty.is_empty() {
-                return Err(Error::RepoDirty(dirty));
-            }
+            self.check_repo_ready(&paths)?;
         }
 
         let mut backup_id = None;
@@ -422,7 +414,7 @@ target = "~/.config/app"
     }
 
     fn commit_snapshot(f: &Fixture, name: &str, contents: &str) {
-        f.snapshot(&format!("base/.config/app/{name}"), contents);
+        f.snapshot_uncommitted(&format!("base/.config/app/{name}"), contents);
         git(&f.repo, &["add", "-A"]);
         git(&f.repo, &["commit", "-q", "-m", "snapshot"]);
     }
@@ -592,7 +584,7 @@ target = "~/.config/app"
         commit_snapshot(&f, "a", "new");
         f.base("base/.config/app/a", Some("old"))
             .live(".config/app/a", "old");
-        f.snapshot(
+        f.snapshot_uncommitted(
             "base/.config/app/a",
             "<<<<<<< ours\nnew\n=======\nother\n>>>>>>> theirs\n",
         );
@@ -606,6 +598,23 @@ target = "~/.config/app"
             "{err:?}"
         );
         assert_eq!(live(&f, "a").as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn restore_refuses_while_the_repo_is_mid_merge() {
+        let f = setup();
+        commit_snapshot(&f, "a", "new");
+        let merge_head = f.repo.join(".git/MERGE_HEAD");
+        fs::write(merge_head, "0000000000000000000000000000000000000000\n").unwrap();
+
+        let err = ctx(&f)
+            .plan_restore(&[pick("a", Action::Restore)], &[])
+            .unwrap_err();
+
+        assert!(
+            matches!(err, Error::RepoBusy(crate::RepoState::Merging)),
+            "{err:?}"
+        );
     }
 
     #[test]

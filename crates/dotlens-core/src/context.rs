@@ -110,6 +110,10 @@ impl Context {
                 .collect();
             status.issues.extend(live.issues);
             status.issues.extend(snapshot.issues);
+            // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
+            // crashed after its commit), so it gets no state either.
+            let entry_path = format!("{}/{}", entry.profile, entry.target.relative());
+            let uncommitted = git::uncommitted(&self.env, &self.repo, &[&entry_path])?;
 
             let mut sides: BTreeMap<HomePath, Sides> = BTreeMap::new();
             for item in live.items {
@@ -128,6 +132,11 @@ impl Context {
                     continue;
                 }
                 let repo_path = repo_path(entry, &path);
+                if uncommitted.contains(&repo_path) {
+                    let issue = Issue::UncommittedInRepo(self.repo.join(&repo_path));
+                    status.issues.push(issue);
+                    continue;
+                }
                 let state = classify(
                     live.as_ref(),
                     snapshot.as_ref(),
@@ -261,7 +270,16 @@ target = "~/.gitconfig"
             self
         }
 
+        /// Writes and commits a snapshot file, as a capture on some machine would.
         pub(crate) fn snapshot(&self, repo_path: &str, contents: &str) -> &Fixture {
+            self.snapshot_uncommitted(repo_path, contents);
+            git(&self.repo, &["add", "-A"]);
+            git(&self.repo, &["commit", "-q", "-m", "snapshot"]);
+            self
+        }
+
+        /// Writes a snapshot file without committing it, like a hand edit in the repo.
+        pub(crate) fn snapshot_uncommitted(&self, repo_path: &str, contents: &str) -> &Fixture {
             write(&self.repo.join(repo_path), contents);
             self
         }
@@ -411,6 +429,7 @@ target = "~/.gitconfig"
         // The repo copy's own mode doesn't count, only what git implies: 0644.
         chmod(&f.repo.join("base/.config/app/plain"), 0o600);
         chmod(&home.join(".config/app/private"), 0o600);
+        git(&f.repo, &["commit", "-q", "-am", "modes"]);
 
         let status = f.status();
 
@@ -451,10 +470,8 @@ target = "~/.gitconfig"
         // message, or the same second would recreate the same root hash.
         fs::remove_dir_all(f.repo.join(".git")).unwrap();
         git(&f.repo, &["init", "-q", "-b", "main"]);
-        git(
-            &f.repo,
-            &["commit", "-q", "--allow-empty", "-m", "another root"],
-        );
+        git(&f.repo, &["add", "-A"]);
+        git(&f.repo, &["commit", "-q", "-m", "another root"]);
 
         assert_eq!(
             f.status()[".config/app/a"],
@@ -533,6 +550,28 @@ target = "~/.gitconfig"
         let paths: Vec<_> = status.files.iter().map(|f| f.path.relative()).collect();
         assert_eq!(paths, [".config/app/ok"]);
         assert_eq!(status.issues.len(), 2, "{:?}", status.issues);
+    }
+
+    // Uncommitted content in the data repo is half-written (a hand edit, a conflicted pull, a
+    // capture that crashed after its commit): it gets no state, so nothing adopts or restores it.
+    #[test]
+    fn uncommitted_snapshot_paths_get_no_state() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "A")
+            .snapshot("base/.config/app/a", "A");
+        f.live(".config/app/b", "B");
+        f.snapshot_uncommitted("base/.config/app/a", "A edited in the repo")
+            .snapshot_uncommitted("base/.config/app/b", "B");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert!(status.files.is_empty(), "{:?}", status.files);
+        let issues: Vec<_> = status
+            .issues
+            .iter()
+            .map(|issue| matches!(issue, Issue::UncommittedInRepo(_)))
+            .collect();
+        assert_eq!(issues, [true, true], "{:?}", status.issues);
     }
 
     #[test]

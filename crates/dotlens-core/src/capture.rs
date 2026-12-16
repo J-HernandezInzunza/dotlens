@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live, write_content};
 use crate::context::{Context, Status};
+use crate::git::RepoState;
 use crate::manifest::{MANIFEST_FILE, Manifest, edit_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
@@ -96,6 +97,8 @@ pub struct CaptureOutcome {
 impl Context {
     /// Checks each pick against status and builds what apply will do. Reads only.
     pub fn plan_capture(&self, picks: &[Pick]) -> Result<CapturePlan> {
+        let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
+        self.check_repo_ready(&picked)?;
         let status = self.status()?;
         let head = self.head()?;
         let limit = self
@@ -220,10 +223,7 @@ impl Context {
             if plan.items.iter().any(|item| item.mode_edit.is_some()) {
                 paths.push(MANIFEST_FILE);
             }
-            let dirty = self.dirty(&paths)?;
-            if !dirty.is_empty() {
-                return Err(Error::RepoDirty(dirty));
-            }
+            self.check_repo_ready(&paths)?;
             if let Err(err) = self.write_and_commit(&plan, &contents, &paths) {
                 self.roll_back(&paths);
                 return Err(err);
@@ -270,9 +270,18 @@ impl Context {
         (wanted != current).then_some(wanted)
     }
 
-    /// Paths among `paths` with uncommitted changes in the repo, untracked files included.
-    pub(crate) fn dirty(&self, paths: &[&str]) -> Result<Vec<String>> {
-        git::dirty_paths(&self.env, &self.repo, paths)
+    /// Refuses while the repo is mid-merge, mid-rebase or detached, or if any of `paths` has
+    /// uncommitted changes, untracked files included.
+    pub(crate) fn check_repo_ready(&self, paths: &[&str]) -> Result<()> {
+        let state = git::repo_state(&self.env, &self.repo)?;
+        if state != RepoState::Ready {
+            return Err(Error::RepoBusy(state));
+        }
+        let dirty = git::dirty_paths(&self.env, &self.repo, paths)?;
+        if !dirty.is_empty() {
+            return Err(Error::RepoDirty(dirty));
+        }
+        Ok(())
     }
 
     fn write_and_commit(
@@ -437,7 +446,7 @@ target = "~/.config/app"
     }
 
     fn commit_snapshot(f: &Fixture, name: &str, contents: &str) {
-        f.snapshot(&format!("base/.config/app/{name}"), contents);
+        f.snapshot_uncommitted(&format!("base/.config/app/{name}"), contents);
         git(&f.repo, &["add", "-A"]);
         git(&f.repo, &["commit", "-q", "-m", "snapshot"]);
     }
@@ -664,7 +673,7 @@ target = "~/.config/app"
         f.live(".config/app/a", "one");
         let mut ctx = ctx(&f);
         let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
-        f.snapshot("base/.config/app/a", "hand edit in the repo");
+        f.snapshot_uncommitted("base/.config/app/a", "hand edit in the repo");
 
         let err = ctx.apply_capture(plan).unwrap_err();
 
@@ -673,6 +682,22 @@ target = "~/.config/app"
             "{err:?}"
         );
         assert_eq!(repo_file(&f, "a").as_deref(), Some("hand edit in the repo"));
+    }
+
+    #[test]
+    fn capture_refuses_while_the_repo_is_mid_merge_or_detached() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        git(&f.repo, &["checkout", "-q", "--detach", "HEAD"]);
+
+        let err = ctx(&f)
+            .plan_capture(&[pick("a", Action::Track)])
+            .unwrap_err();
+
+        assert!(
+            matches!(err, Error::RepoBusy(crate::RepoState::Detached)),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -853,7 +878,7 @@ target = "~/.config/app"
         commit_snapshot(&f, "a", "old");
         f.base("base/.config/app/a", Some("old"))
             .live(".config/app/a", "old");
-        f.snapshot("base/.config/app/a", "new");
+        f.snapshot_uncommitted("base/.config/app/a", "new");
         git(
             &f.repo,
             &["commit", "-q", "-am", "Capture a\n\nMachine: other-mac"],

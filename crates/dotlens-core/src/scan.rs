@@ -55,12 +55,18 @@ pub enum Issue {
     /// Sockets, FIFOs and devices aren't config.
     #[error("`{}` isn't a file, folder or link; skipped", .0.display())]
     NotAFile(PathBuf),
+
+    /// The data repo has uncommitted changes here, so the snapshot is half-written.
+    #[error("`{}` has uncommitted changes in the data repo; commit or discard them", .0.display())]
+    UncommittedInRepo(PathBuf),
 }
 
 impl Issue {
     pub fn path(&self) -> &Path {
         match self {
-            Issue::NonUtf8Name(path) | Issue::NotAFile(path) => path,
+            Issue::NonUtf8Name(path) | Issue::NotAFile(path) | Issue::UncommittedInRepo(path) => {
+                path
+            }
             Issue::Unreadable { path, .. } => path,
         }
     }
