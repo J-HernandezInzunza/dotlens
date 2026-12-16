@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
@@ -14,8 +14,9 @@ pub(crate) fn read(path: &Path) -> Result<String> {
     })
 }
 
-/// Writes through a temp file in the same folder, fsyncs it, then renames it over `path`, so a
-/// crash leaves either the old file or the new one. Creates missing parent folders.
+/// Writes through a temp file in the same folder, fsyncs it, renames it over `path`, then fsyncs
+/// the folder so the rename itself is durable. A crash leaves either the old file or the new one.
+/// Creates missing parent folders.
 pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     let write = || -> std::io::Result<()> {
         let parent = path.parent().unwrap_or(Path::new("."));
@@ -24,6 +25,7 @@ pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
         temp.write_all(contents.as_bytes())?;
         temp.as_file().sync_all()?;
         temp.persist(path)?;
+        File::open(parent)?.sync_all()?;
         Ok(())
     };
     write().map_err(|source| Error::Write {
