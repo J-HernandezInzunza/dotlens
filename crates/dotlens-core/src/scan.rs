@@ -55,12 +55,18 @@ pub enum Issue {
     /// Sockets, FIFOs and devices aren't config.
     #[error("`{}` isn't a file, folder or link; skipped", .0.display())]
     NotAFile(PathBuf),
+
+    /// The data repo has uncommitted changes here, so the snapshot is half-written.
+    #[error("`{}` has uncommitted changes in the data repo; commit or discard them", .0.display())]
+    UncommittedInRepo(PathBuf),
 }
 
 impl Issue {
     pub fn path(&self) -> &Path {
         match self {
-            Issue::NonUtf8Name(path) | Issue::NotAFile(path) => path,
+            Issue::NonUtf8Name(path) | Issue::NotAFile(path) | Issue::UncommittedInRepo(path) => {
+                path
+            }
             Issue::Unreadable { path, .. } => path,
         }
     }
@@ -392,6 +398,7 @@ mod tests {
             ".config/tool/server.pem",
             ".config/tool/aws-credentials.ini",
             ".config/tool/my-secret.txt",
+            ".config/tool/.pgpass",
             ".config/tool/run.log",
             ".config/tool/logs/a.txt",
             ".config/tool/deep/cache/x",
@@ -414,6 +421,23 @@ mod tests {
                 ".config/tool/deep/kept.json",
                 ".config/tool/package-lock.json",
             ]
+        );
+    }
+
+    // A skill cloned from git is tracked as plain files; its repo isn't.
+    #[test]
+    fn nested_git_folders_and_files_are_never_scanned() {
+        let home = Home::new();
+        home.put_all(&[
+            ".config/app/plugin/main.lua",
+            ".config/app/plugin/.git/config",
+            ".config/app/plugin/.git/objects/ab/cdef",
+            ".config/app/worktree/.git",
+        ]);
+
+        assert_eq!(
+            home.paths(&entry("~/.config/app")),
+            [".config/app/plugin/main.lua"]
         );
     }
 

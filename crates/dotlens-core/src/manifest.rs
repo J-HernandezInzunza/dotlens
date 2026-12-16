@@ -194,9 +194,9 @@ impl Manifest {
     }
 }
 
-/// Sets or removes `[modes]` entries in `<repo>/dotlens.toml` in place, keeping the rest of the
-/// file, comments included. Drops `[modes]` when it ends up empty.
-pub(crate) fn edit_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<()> {
+/// `<repo>/dotlens.toml` with `[modes]` entries set or removed, keeping the rest of the file,
+/// comments included. Drops `[modes]` when it ends up empty. Doesn't write.
+pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<String> {
     let path = Manifest::path(repo);
     let edit_error = |message: String| Error::EditManifest {
         path: path.clone(),
@@ -221,7 +221,7 @@ pub(crate) fn edit_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<
     if modes.is_empty() {
         doc.remove("modes");
     }
-    fs_util::write_atomic(&path, &doc.to_string())
+    Ok(doc.to_string())
 }
 
 /// `(outer, inner)` when one entry's target holds the other's.

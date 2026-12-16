@@ -5,21 +5,32 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::compare::{FileState, State, classify};
+use crate::git::RepoState;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
 use crate::scan::{Issue, ItemKind, scan};
-use crate::state::{RepoId, SyncState};
-use crate::{Env, Result, git};
+use crate::state::{RepoId, StateLock, SyncState};
+use crate::{Env, Error, Result, git};
 
+/// Loaded once per run (or kept open by a TUI or desktop app, with [`Context::refresh`]).
+/// Frontends read it; only the engine's operations change it, under the state lock.
 #[derive(Debug)]
 pub struct Context {
-    pub env: Env,
-    pub config: MachineConfig,
-    pub manifest: Manifest,
+    pub(crate) env: Env,
+    pub(crate) config: MachineConfig,
+    pub(crate) manifest: Manifest,
     /// The data repo folder, resolved from the machine config.
-    pub repo: PathBuf,
-    pub state: SyncState,
+    pub(crate) repo: PathBuf,
+    pub(crate) state: SyncState,
+}
+
+/// One apply in progress: holds the state lock, the repo's HEAD, and the sync state as saved,
+/// reloaded under the lock so records land on what other runs saved.
+pub(crate) struct Txn {
+    lock: StateLock,
+    pub(crate) head: String,
+    pub(crate) state: SyncState,
 }
 
 /// One tracked path, compared three ways.
@@ -57,6 +68,7 @@ impl Context {
         let manifest = Manifest::load(&repo)?;
         config.check_profiles(&manifest, &env)?;
         let root_commit = git::root_commit(&env, &repo)?;
+        git::keep_bytes_exact(&env, &repo)?;
         let state = SyncState::load(
             &env,
             RepoId {
@@ -74,10 +86,73 @@ impl Context {
         })
     }
 
-    /// The sync state as it is on disk now. Apply calls this after taking the lock, so it
-    /// records onto what another dotlens run may have saved since this context loaded.
-    pub(crate) fn reload_state(&self) -> Result<SyncState> {
-        SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)
+    /// Loads everything again: config, manifest and sync state may have changed on disk.
+    pub fn refresh(&mut self) -> Result<()> {
+        *self = Context::load(self.env.clone())?;
+        Ok(())
+    }
+
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    pub fn config(&self) -> &MachineConfig {
+        &self.config
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The data repo folder.
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    pub fn state(&self) -> &SyncState {
+        &self.state
+    }
+
+    /// Starts an apply: takes the lock, checks HEAD is still `planned_head` (when given), and
+    /// reloads the sync state under the lock.
+    pub(crate) fn begin(&self, planned_head: Option<&str>) -> Result<Txn> {
+        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        let head = self.head()?;
+        if let Some(planned) = planned_head
+            && planned != head
+        {
+            return Err(Error::RepoMovedSincePlan {
+                planned: planned.to_string(),
+                now: head,
+            });
+        }
+        let state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
+        Ok(Txn { lock, head, state })
+    }
+
+    /// Saves the apply's sync state, releases the lock, and refreshes this context.
+    pub(crate) fn finish(&mut self, txn: Txn) -> Result<()> {
+        txn.state.save(&self.env, &txn.lock)?;
+        drop(txn);
+        self.refresh()
+    }
+
+    pub(crate) fn head(&self) -> Result<String> {
+        git::head(&self.env, &self.repo)
+    }
+
+    /// Refuses while the repo is mid-merge, mid-rebase or detached, or if any of `paths` has
+    /// uncommitted changes, untracked files included.
+    pub(crate) fn check_repo_ready(&self, paths: &[&str]) -> Result<()> {
+        let state = git::repo_state(&self.env, &self.repo)?;
+        if state != RepoState::Ready {
+            return Err(Error::RepoBusy(state));
+        }
+        let dirty = git::dirty_paths(&self.env, &self.repo, paths)?;
+        if !dirty.is_empty() {
+            return Err(Error::RepoDirty(dirty));
+        }
+        Ok(())
     }
 
     /// Compares every path under this machine's entries. Reads only; recording a base that
@@ -110,6 +185,10 @@ impl Context {
                 .collect();
             status.issues.extend(live.issues);
             status.issues.extend(snapshot.issues);
+            // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
+            // crashed after its commit), so it gets no state either.
+            let entry_path = format!("{}/{}", entry.profile, entry.target.relative());
+            let uncommitted = git::uncommitted(&self.env, &self.repo, &[&entry_path])?;
 
             let mut sides: BTreeMap<HomePath, Sides> = BTreeMap::new();
             for item in live.items {
@@ -128,6 +207,11 @@ impl Context {
                     continue;
                 }
                 let repo_path = repo_path(entry, &path);
+                if uncommitted.contains(&repo_path) {
+                    let issue = Issue::UncommittedInRepo(self.repo.join(&repo_path));
+                    status.issues.push(issue);
+                    continue;
+                }
                 let state = classify(
                     live.as_ref(),
                     snapshot.as_ref(),
@@ -135,7 +219,7 @@ impl Context {
                 );
                 let changed_by = match state {
                     State::ChangedThere { .. } | State::DeletedThere => {
-                        self.last_machine(&repo_path)?
+                        git::last_machine(&self.env, &self.repo, &repo_path)?
                     }
                     _ => None,
                 };
@@ -154,18 +238,6 @@ impl Context {
             .files
             .sort_by(|a, b| a.path.relative().cmp(b.path.relative()));
         Ok(status)
-    }
-
-    /// The `Machine:` trailer of the last commit that touched `repo_path`, if it has one.
-    fn last_machine(&self, repo_path: &str) -> Result<Option<String>> {
-        let format = "--format=%(trailers:key=Machine,valueonly)";
-        let machine = git::run(
-            &self.env,
-            &self.repo,
-            &["log", "-1", format, "--", repo_path],
-        )?;
-        let machine = machine.trim();
-        Ok((!machine.is_empty()).then(|| machine.to_string()))
     }
 
     /// A snapshot file's mode is the `[modes]` exception, or what git keeps: 0755 with the exec
@@ -216,7 +288,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::git::tests::{git, init_repo};
-    use crate::machine::RepoPath;
+    use crate::machine::{MachineName, RepoPath};
     use crate::paths::Mode;
     use crate::state::{Op, StateLock};
     use crate::{Error, FixedClock};
@@ -257,7 +329,7 @@ target = "~/.gitconfig"
             git(&repo, &["commit", "-q", "-m", "manifest"]);
             MachineConfig {
                 repo: RepoPath::try_from(repo.to_str().unwrap().to_string()).unwrap(),
-                machine: "test-mac".into(),
+                machine: MachineName::try_from("test-mac".to_string()).unwrap(),
                 profiles: profiles
                     .iter()
                     .map(|p| ProfileName::try_from(p.to_string()).unwrap())
@@ -273,7 +345,16 @@ target = "~/.gitconfig"
             self
         }
 
+        /// Writes and commits a snapshot file, as a capture on some machine would.
         pub(crate) fn snapshot(&self, repo_path: &str, contents: &str) -> &Fixture {
+            self.snapshot_uncommitted(repo_path, contents);
+            git(&self.repo, &["add", "-A"]);
+            git(&self.repo, &["commit", "-q", "-m", "snapshot"]);
+            self
+        }
+
+        /// Writes a snapshot file without committing it, like a hand edit in the repo.
+        pub(crate) fn snapshot_uncommitted(&self, repo_path: &str, contents: &str) -> &Fixture {
             write(&self.repo.join(repo_path), contents);
             self
         }
@@ -423,6 +504,7 @@ target = "~/.gitconfig"
         // The repo copy's own mode doesn't count, only what git implies: 0644.
         chmod(&f.repo.join("base/.config/app/plain"), 0o600);
         chmod(&home.join(".config/app/private"), 0o600);
+        git(&f.repo, &["commit", "-q", "-am", "modes"]);
 
         let status = f.status();
 
@@ -463,10 +545,8 @@ target = "~/.gitconfig"
         // message, or the same second would recreate the same root hash.
         fs::remove_dir_all(f.repo.join(".git")).unwrap();
         git(&f.repo, &["init", "-q", "-b", "main"]);
-        git(
-            &f.repo,
-            &["commit", "-q", "--allow-empty", "-m", "another root"],
-        );
+        git(&f.repo, &["add", "-A"]);
+        git(&f.repo, &["commit", "-q", "-m", "another root"]);
 
         assert_eq!(
             f.status()[".config/app/a"],
@@ -545,6 +625,56 @@ target = "~/.gitconfig"
         let paths: Vec<_> = status.files.iter().map(|f| f.path.relative()).collect();
         assert_eq!(paths, [".config/app/ok"]);
         assert_eq!(status.issues.len(), 2, "{:?}", status.issues);
+    }
+
+    // Uncommitted content in the data repo is half-written (a hand edit, a conflicted pull, a
+    // capture that crashed after its commit): it gets no state, so nothing adopts or restores it.
+    #[test]
+    fn uncommitted_snapshot_paths_get_no_state() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "A")
+            .snapshot("base/.config/app/a", "A");
+        f.live(".config/app/b", "B");
+        f.snapshot_uncommitted("base/.config/app/a", "A edited in the repo")
+            .snapshot_uncommitted("base/.config/app/b", "B");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert!(status.files.is_empty(), "{:?}", status.files);
+        let issues: Vec<_> = status
+            .issues
+            .iter()
+            .map(|issue| matches!(issue, Issue::UncommittedInRepo(_)))
+            .collect();
+        assert_eq!(issues, [true, true], "{:?}", status.issues);
+    }
+
+    #[test]
+    fn load_keeps_existing_repo_attributes_and_adds_its_line_once() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let attributes = f.repo.join(".git/info/attributes");
+        write(&attributes, "*.png binary\n");
+
+        Context::load(f.env.clone()).unwrap();
+        Context::load(f.env.clone()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&attributes).unwrap(),
+            "*.png binary\n* -text -filter -eol -ident -working-tree-encoding\n"
+        );
+    }
+
+    // A TUI or desktop app keeps one Context open while files and the repo change.
+    #[test]
+    fn refresh_picks_up_a_changed_manifest() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+        let manifest = format!("{MANIFEST}\n[modes]\n\"base/.config/app/k\" = \"0600\"\n");
+        fs::write(f.repo.join("dotlens.toml"), manifest).unwrap();
+
+        ctx.refresh().unwrap();
+
+        assert_eq!(ctx.manifest().modes.len(), 1);
     }
 
     #[test]

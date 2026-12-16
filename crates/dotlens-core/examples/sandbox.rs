@@ -48,10 +48,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let plan = ctx.plan_capture(&picks)?;
     println!("\nplan:");
-    for item in &plan.items {
+    for item in plan.items() {
         println!("  {:?} {} {:?}", item.action, item.repo_path, item.warnings);
     }
-    for left_out in &plan.left_out {
+    for left_out in plan.left_out() {
         match &left_out.reason {
             LeftOutReason::Secrets(findings) => {
                 for finding in findings {
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             reason => println!("  left out {}: {reason:?}", left_out.repo_path),
         }
     }
-    println!("\nmessage:\n{}", plan.message);
+    println!("\nmessage:\n{}", plan.message());
 
     let outcome = ctx.apply_capture(plan)?;
     println!("committed: {:?}\n", outcome.commit);
@@ -89,7 +89,7 @@ fn restore(ctx: &mut Context) -> Result<(), Box<dyn Error>> {
         .collect();
     let plan = ctx.plan_restore(&picks, &[])?;
     println!("\nplan:");
-    for item in &plan.items {
+    for item in plan.items() {
         println!("  {:?} {}", item.action, item.repo_path);
     }
     let outcome = ctx.apply_restore(plan)?;

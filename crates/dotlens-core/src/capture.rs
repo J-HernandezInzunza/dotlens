@@ -10,11 +10,11 @@ use std::time::SystemTime;
 use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live, write_content};
 use crate::context::{Context, Status};
-use crate::manifest::{MANIFEST_FILE, Manifest, edit_modes};
+use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
-use crate::state::{Op, StateLock, SyncState};
-use crate::{Error, Result, git};
+use crate::state::{Op, SyncState};
+use crate::{Error, Result, fs_util, git};
 
 /// Warn above this; the plan shows the size.
 pub const WARN_BYTES: u64 = 256 * 1024;
@@ -23,6 +23,12 @@ pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// Git's binary check: a NUL byte in the first 8,000 bytes.
 const BINARY_CHECK_BYTES: usize = 8000;
 
+/// Points capture's apply stops at in tests, to show a crash leaves a recoverable repo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureStage {
+    AfterCommit,
+}
+
 /// One path the user chose and what to do with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pick {
@@ -30,17 +36,37 @@ pub struct Pick {
     pub action: Action,
 }
 
+/// What a capture will do, for the frontend to show before applying. Read-only outside the
+/// engine, so what's applied is what was scanned.
 #[derive(Debug, Clone)]
 pub struct CapturePlan {
     /// The repo's HEAD when planned; apply refuses if it moved.
     head: String,
-    pub items: Vec<CaptureItem>,
+    items: Vec<CaptureItem>,
+    left_out: Vec<LeftOut>,
+    adopt: Vec<Adopt>,
+    message: String,
+}
+
+impl CapturePlan {
+    pub fn items(&self) -> &[CaptureItem] {
+        &self.items
+    }
+
     /// Chosen paths that won't be captured, and why.
-    pub left_out: Vec<LeftOut>,
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
     /// Clean paths whose base gets recorded on apply: adopt on first sync, or self-heal when live
     /// and snapshot agree but the base is stale.
-    pub adopt: Vec<Adopt>,
-    pub message: String,
+    pub fn adopt(&self) -> &[Adopt] {
+        &self.adopt
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +122,8 @@ pub struct CaptureOutcome {
 impl Context {
     /// Checks each pick against status and builds what apply will do. Reads only.
     pub fn plan_capture(&self, picks: &[Pick]) -> Result<CapturePlan> {
+        let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
+        self.check_repo_ready(&picked)?;
         let status = self.status()?;
         let head = self.head()?;
         let limit = self
@@ -192,14 +220,15 @@ impl Context {
     /// Refuses before writing anything if a live file, the repo's HEAD, or a target path in the
     /// repo changed since the plan. If git fails, the repo is put back as it was.
     pub fn apply_capture(&mut self, plan: CapturePlan) -> Result<CaptureOutcome> {
-        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
-        let now = self.head()?;
-        if now != plan.head {
-            return Err(Error::RepoMovedSincePlan {
-                planned: plan.head,
-                now,
-            });
-        }
+        self.apply_capture_with(plan, &|_| Ok(()))
+    }
+
+    pub(crate) fn apply_capture_with(
+        &mut self,
+        plan: CapturePlan,
+        fault: &dyn Fn(CaptureStage) -> Result<()>,
+    ) -> Result<CaptureOutcome> {
+        let mut txn = self.begin(Some(&plan.head))?;
 
         let mut contents = Vec::new();
         let mut moved = Vec::new();
@@ -220,45 +249,24 @@ impl Context {
             if plan.items.iter().any(|item| item.mode_edit.is_some()) {
                 paths.push(MANIFEST_FILE);
             }
-            let dirty = self.dirty(&paths)?;
-            if !dirty.is_empty() {
-                return Err(Error::RepoDirty(dirty));
-            }
-            if let Err(err) = self.write_and_commit(&plan, &contents, &paths) {
-                self.roll_back(&paths);
-                return Err(err);
-            }
-            commit = Some(self.head()?);
+            self.check_repo_ready(&paths)?;
+            commit = Some(self.commit_then_write(&plan, &contents, &paths, fault)?);
         }
 
-        // Onto the state as saved now, under the lock, not the one this context loaded.
-        let mut state = self.reload_state()?;
         let at = self.env.clock.now();
-        let recorded_at = commit.as_deref().unwrap_or(&plan.head);
+        let recorded_at = commit.as_deref().unwrap_or(&txn.head).to_string();
         for item in &plan.items {
-            state.record(
-                &item.repo_path,
-                item.live.clone(),
-                recorded_at,
-                Op::Capture,
-                at,
-            );
+            let live = item.live.clone();
+            txn.state
+                .record(&item.repo_path, live, &recorded_at, Op::Capture, at);
         }
-        record_adopts(&mut state, &plan.adopt, recorded_at, at);
-        state.save(&self.env, &lock)?;
-        self.state = state;
-        self.manifest = Manifest::load(&self.repo)?;
+        record_adopts(&mut txn.state, &plan.adopt, &recorded_at, at);
+        self.finish(txn)?;
 
         Ok(CaptureOutcome {
             commit,
             captured: plan.items.into_iter().map(|item| item.repo_path).collect(),
         })
-    }
-
-    pub(crate) fn head(&self) -> Result<String> {
-        Ok(git::run(&self.env, &self.repo, &["rev-parse", "HEAD"])?
-            .trim()
-            .to_string())
     }
 
     /// The `[modes]` change capturing `live` needs: an entry only where the mode differs from
@@ -272,65 +280,78 @@ impl Context {
         (wanted != current).then_some(wanted)
     }
 
-    /// Paths among `paths` with uncommitted changes in the repo, untracked files included.
-    pub(crate) fn dirty(&self, paths: &[&str]) -> Result<Vec<String>> {
-        let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
-        args.extend(paths);
-        let output = git::run(&self.env, &self.repo, &args)?;
-        Ok(output
-            .split('\0')
-            .filter_map(|entry| entry.get(3..))
-            .filter(|path| !path.is_empty())
-            .map(String::from)
-            .collect())
-    }
-
-    fn write_and_commit(
+    /// Commits through a temporary index, then writes the repo folder. Before the commit
+    /// nothing outside the temporary index has changed; the user's hooks and signing run as for
+    /// any commit. Returns the new commit.
+    fn commit_then_write(
         &self,
         plan: &CapturePlan,
         contents: &[Content],
         paths: &[&str],
-    ) -> Result<()> {
-        for (item, content) in plan.items.iter().zip(contents) {
-            write_snapshot(&self.repo.join(&item.repo_path), content)?;
-        }
+        fault: &dyn Fn(CaptureStage) -> Result<()>,
+    ) -> Result<String> {
         let edits: Vec<(&str, Option<Mode>)> = plan
             .items
             .iter()
             .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
             .collect();
-        if !edits.is_empty() {
-            edit_modes(&self.repo, &edits)?;
-        }
+        let manifest = if edits.is_empty() {
+            None
+        } else {
+            Some(edited_modes(&self.repo, &edits)?)
+        };
 
-        let mut add = vec!["add", "-A", "--"];
-        add.extend(paths);
-        git::run(&self.env, &self.repo, &add)?;
-        // Only these paths, so anything else the user staged stays out of the commit.
-        let mut commit = vec!["commit", "-q", "-m", &plan.message, "--"];
-        commit.extend(paths);
-        git::run(&self.env, &self.repo, &commit)?;
-        Ok(())
-    }
+        let scratch = tempfile::TempDir::new().map_err(|source| Error::Write {
+            path: std::env::temp_dir(),
+            source,
+        })?;
+        let index = scratch.path().join("index");
+        let vars = [("GIT_INDEX_FILE", index.as_os_str())];
+        let git = |args: &[&str]| git::run_with(&self.env, &self.repo, args, &vars);
+        let stage = |path: &str, bytes: &[u8], mode: &str| -> Result<()> {
+            let blob = scratch.path().join("blob");
+            fs_util::write_atomic_bytes(&blob, bytes)?;
+            let blob = blob.to_str().expect("temp paths are UTF-8");
+            let sha = git(&["hash-object", "-w", "--no-filters", "--", blob])?;
+            let info = format!("{mode},{},{path}", sha.trim());
+            git(&["update-index", "--add", "--cacheinfo", &info])?;
+            Ok(())
+        };
 
-    /// Puts each path back to HEAD (or removes it when HEAD doesn't have it) and unstages it.
-    /// Best effort: it runs after a failure, and the paths were clean before the write.
-    fn roll_back(&self, paths: &[&str]) {
-        let mut reset = vec!["reset", "-q", "--"];
-        reset.extend(paths);
-        let _ = git::run(&self.env, &self.repo, &reset);
-        for path in paths {
-            let in_head = format!("HEAD:{path}");
-            if git::run(&self.env, &self.repo, &["cat-file", "-e", &in_head]).is_ok() {
-                let _ = git::run(
-                    &self.env,
-                    &self.repo,
-                    &["checkout", "-q", "HEAD", "--", path],
-                );
-            } else {
-                let _ = fs::remove_file(self.repo.join(path));
+        git(&["read-tree", "HEAD"])?;
+        for (item, content) in plan.items.iter().zip(contents) {
+            match content {
+                Content::File(bytes, mode) => {
+                    let git_mode = match mode.git_implied().bits() {
+                        0o755 => "100755",
+                        _ => "100644",
+                    };
+                    stage(&item.repo_path, bytes, git_mode)?;
+                }
+                Content::Link(target) => stage(&item.repo_path, target.as_bytes(), "120000")?,
+                Content::Absent => {
+                    git(&["update-index", "--force-remove", "--", &item.repo_path])?;
+                }
             }
         }
+        if let Some(text) = &manifest {
+            stage(MANIFEST_FILE, text.as_bytes(), "100644")?;
+        }
+        git(&["commit", "-q", "-m", &plan.message])?;
+        let commit = self.head()?;
+        fault(CaptureStage::AfterCommit)?;
+
+        for (item, content) in plan.items.iter().zip(contents) {
+            write_snapshot(&self.repo.join(&item.repo_path), content)?;
+        }
+        if let Some(text) = &manifest {
+            fs_util::write_atomic(&Manifest::path(&self.repo), text)?;
+        }
+        // The real index still has the old entries for these paths; bring them up to HEAD.
+        let mut reset = vec!["reset", "-q", "--"];
+        reset.extend(paths);
+        git::run(&self.env, &self.repo, &reset)?;
+        Ok(commit)
     }
 }
 
@@ -447,7 +468,7 @@ target = "~/.config/app"
     }
 
     fn commit_snapshot(f: &Fixture, name: &str, contents: &str) {
-        f.snapshot(&format!("base/.config/app/{name}"), contents);
+        f.snapshot_uncommitted(&format!("base/.config/app/{name}"), contents);
         git(&f.repo, &["add", "-A"]);
         git(&f.repo, &["commit", "-q", "-m", "snapshot"]);
     }
@@ -674,7 +695,7 @@ target = "~/.config/app"
         f.live(".config/app/a", "one");
         let mut ctx = ctx(&f);
         let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
-        f.snapshot("base/.config/app/a", "hand edit in the repo");
+        f.snapshot_uncommitted("base/.config/app/a", "hand edit in the repo");
 
         let err = ctx.apply_capture(plan).unwrap_err();
 
@@ -686,7 +707,117 @@ target = "~/.config/app"
     }
 
     #[test]
-    fn a_failed_commit_puts_the_repo_back() {
+    fn capture_refuses_while_the_repo_is_mid_merge_or_detached() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        git(&f.repo, &["checkout", "-q", "--detach", "HEAD"]);
+
+        let err = ctx(&f)
+            .plan_capture(&[pick("a", Action::Track)])
+            .unwrap_err();
+
+        assert!(
+            matches!(err, Error::RepoBusy(crate::RepoState::Detached)),
+            "{err:?}"
+        );
+    }
+
+    // A tracked .gitattributes must not change what the data repo stores or checks out
+    #[test]
+    fn tracked_gitattributes_dont_change_stored_bytes() {
+        let f = setup();
+        f.live(".config/app/.gitattributes", "* text eol=crlf\n")
+            .live(".config/app/notes.txt", "one\ntwo\n");
+        capture(&f, &[pick(".gitattributes", Action::Track)]);
+        capture(&f, &[pick("notes.txt", Action::Track)]);
+
+        let copy = f.repo.join("base/.config/app/notes.txt");
+        fs::remove_file(&copy).unwrap();
+        git(
+            &f.repo,
+            &["checkout", "-q", "HEAD", "--", "base/.config/app/notes.txt"],
+        );
+
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "one\ntwo\n");
+        assert_eq!(
+            state_of(&f, "notes.txt"),
+            State::Clean { record_base: false }
+        );
+    }
+
+    // A ~/.claude/.gitignore that ignores everything but a few folders; stored in the
+    // repo, it must not stop later captures.
+    #[test]
+    fn a_tracked_gitignore_doesnt_block_capture() {
+        let f = setup();
+        f.live(".config/app/.gitignore", "*\n!.gitignore\n")
+            .live(".config/app/settings.json", "{}");
+        capture(&f, &[pick(".gitignore", Action::Track)]);
+
+        capture(&f, &[pick("settings.json", Action::Track)]);
+
+        assert_eq!(repo_file(&f, "settings.json").as_deref(), Some("{}"));
+        assert_eq!(
+            state_of(&f, "settings.json"),
+            State::Clean { record_base: false }
+        );
+    }
+
+    // Hooks run and see exactly what's being committed.
+    #[test]
+    fn hooks_see_the_staged_files() {
+        let f = setup();
+        let hooks = f.dir.path().join("hooks");
+        let seen = f.dir.path().join("seen.txt");
+        let script = format!(
+            "#!/bin/sh\ngit diff --cached --name-only > '{}'\n",
+            seen.display()
+        );
+        write(&hooks.join("pre-commit"), &script);
+        chmod(&hooks.join("pre-commit"), 0o755);
+        git(
+            &f.repo,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        f.live(".config/app/a", "one");
+
+        capture(&f, &[pick("a", Action::Track)]);
+
+        assert_eq!(fs::read_to_string(seen).unwrap(), "base/.config/app/a\n");
+    }
+
+    // A crash after the commit leaves the repo folder behind HEAD; status flags it and a
+    // checkout recovers.
+    #[test]
+    fn a_crash_after_the_commit_is_flagged_and_recoverable() {
+        let f = setup();
+        f.live(".config/app/a", "one");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_capture(&[pick("a", Action::Track)]).unwrap();
+
+        let crash = |stage| match stage {
+            CaptureStage::AfterCommit => Err(Error::HomeNotSet),
+        };
+        assert!(ctx.apply_capture_with(plan, &crash).is_err());
+
+        let committed = git(&f.repo, &["show", "HEAD:base/.config/app/a"]);
+        assert_eq!(committed, "one");
+        let status = self::ctx(&f).status().unwrap();
+        assert!(status.files.is_empty(), "{:?}", status.files);
+        assert!(matches!(
+            status.issues[..],
+            [crate::Issue::UncommittedInRepo(_)]
+        ));
+
+        git(
+            &f.repo,
+            &["checkout", "-q", "HEAD", "--", "base/.config/app/a"],
+        );
+        assert!(matches!(state_of(&f, "a"), State::Clean { .. }));
+    }
+
+    #[test]
+    fn a_failed_commit_leaves_the_repo_untouched() {
         let f = setup();
         commit_snapshot(&f, "a", "old");
         f.base("base/.config/app/a", Some("old"))
@@ -863,7 +994,7 @@ target = "~/.config/app"
         commit_snapshot(&f, "a", "old");
         f.base("base/.config/app/a", Some("old"))
             .live(".config/app/a", "old");
-        f.snapshot("base/.config/app/a", "new");
+        f.snapshot_uncommitted("base/.config/app/a", "new");
         git(
             &f.repo,
             &["commit", "-q", "-am", "Capture a\n\nMachine: other-mac"],
