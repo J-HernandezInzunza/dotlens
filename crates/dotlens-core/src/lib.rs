@@ -1,5 +1,6 @@
 //! The dotlens engine. No UI code: the CLI, TUI and desktop app all call into this crate.
 
+pub mod compare;
 pub mod env;
 pub mod error;
 mod fs_util;
@@ -9,6 +10,7 @@ pub mod paths;
 pub mod rules;
 pub mod scan;
 
+pub use compare::{Action, Base, FileState, State, classify};
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use machine::{MachineConfig, RepoPath};
