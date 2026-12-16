@@ -6,6 +6,7 @@ use crate::compare::FileState;
 use crate::content::{Content, read_live};
 use crate::context::{Context, FileStatus};
 use crate::paths::Mode;
+use crate::restore::Merged;
 use crate::secrets::mask_lines;
 use similar::{ChangeTag, TextDiff};
 
@@ -88,6 +89,17 @@ impl Context {
             Direction::ToHome => (&live, &snapshot),
         };
         Ok(diff_contents(&file.repo_path, old, new))
+    }
+
+    /// What restoring a merge result would change in `file`'s live copy.
+    pub fn diff_merged(&self, file: &FileStatus, merged: &Merged) -> Result<FileDiff> {
+        let live = read_live(&file.path.under(&self.env.home))?;
+        let mode = match &merged.live {
+            FileState::File { mode, .. } => *mode,
+            FileState::Symlink { .. } => Mode::from_bits(0o644),
+        };
+        let result = Content::File(merged.content.clone(), mode);
+        Ok(diff_contents(&file.repo_path, &live, &result))
     }
 }
 
@@ -355,5 +367,28 @@ mod tests {
                 mode: Mode::from_bits(0o644)
             }
         );
+    }
+
+    #[test]
+    fn a_merge_result_diffs_against_the_live_file() {
+        use crate::context::tests::Fixture;
+
+        let fx = Fixture::new(
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n",
+            &["base"],
+        );
+        fx.snapshot("base/.zshrc", "a\nB\n")
+            .live(".zshrc", "A\nb\n");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let file = ctx.status().unwrap().files.remove(0);
+        let merged = Merged {
+            repo_path: "base/.zshrc".into(),
+            live: file.live.clone().unwrap(),
+            content: b"A\nB\n".to_vec(),
+        };
+
+        let diff = ctx.diff_merged(&file, &merged).unwrap();
+
+        assert_eq!(lines(&diff), [" A", "-b", "+B"]);
     }
 }
