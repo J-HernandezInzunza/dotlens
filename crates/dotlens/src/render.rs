@@ -1,0 +1,118 @@
+//! How states and diffs read on the terminal. Diffs come from the engine with secrets already
+//! masked; this only lays them out.
+
+use std::io::Write;
+
+use dotlens_core::{FileDiff, FileStatus, LineKind, Side, State};
+
+/// A file's state in words.
+pub(crate) fn state(file: &FileStatus) -> String {
+    let there = || {
+        file.changed_by
+            .as_deref()
+            .map_or("in the data repo".to_string(), |machine| {
+                format!("on {machine}")
+            })
+    };
+    let mode = |mode_only: bool| if mode_only { "mode " } else { "" };
+    match file.state {
+        State::Clean { .. } => "in sync".into(),
+        State::MissingHere => "not on this machine yet".into(),
+        State::Untracked => "new here, not captured yet".into(),
+        State::ChangedHere { mode_only } => format!("{}changed here", mode(mode_only)),
+        State::DeletedHere => "deleted here".into(),
+        State::ChangedThere { mode_only } => format!("{}changed {}", mode(mode_only), there()),
+        State::DeletedThere => format!("deleted {}", there()),
+        State::Conflict {
+            first_sync: true,
+            mode_only,
+            ..
+        } => format!(
+            "{}differs from the data repo, and this machine hasn't synced it before",
+            mode(mode_only)
+        ),
+        State::Conflict { mode_only, .. } => {
+            format!("{}changed here and in the data repo", mode(mode_only))
+        }
+    }
+}
+
+/// `count` and the noun, pluralized: "1 file", "3 files".
+pub(crate) fn count(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Rows of a path and a note, the notes lined up.
+pub(crate) fn rows(out: &mut dyn Write, rows: &[(String, String)]) -> std::io::Result<()> {
+    let width = rows
+        .iter()
+        .map(|(path, _)| path.chars().count())
+        .max()
+        .unwrap_or(0);
+    for (path, note) in rows {
+        writeln!(out, "  {path:<width$}  {note}")?;
+    }
+    Ok(())
+}
+
+/// A diff, indented under its file's row.
+pub(crate) fn diff(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> {
+    match (&diff.old, &diff.new) {
+        (Side::Text { mode: old }, Side::Text { mode: new }) if old != new => {
+            writeln!(
+                out,
+                "    mode {} → {}",
+                String::from(*old),
+                String::from(*new)
+            )?;
+        }
+        (Side::Text { .. } | Side::Absent, Side::Text { .. } | Side::Absent) => {}
+        (old, new) => {
+            writeln!(out, "    before: {}", side(old))?;
+            writeln!(out, "    after:  {}", side(new))?;
+        }
+    }
+    for hunk in &diff.hunks {
+        writeln!(
+            out,
+            "    @@ -{} +{} @@",
+            range(hunk.old_start, hunk.old_len),
+            range(hunk.new_start, hunk.new_len)
+        )?;
+        for line in &hunk.lines {
+            let mark = match line.kind {
+                LineKind::Context => ' ',
+                LineKind::Removed => '-',
+                LineKind::Added => '+',
+            };
+            writeln!(out, "    {mark}{}", line.text)?;
+        }
+    }
+    Ok(())
+}
+
+/// A hunk range as git writes it: the length only when it isn't 1.
+fn range(start: usize, len: usize) -> String {
+    if len == 1 {
+        start.to_string()
+    } else {
+        format!("{start},{len}")
+    }
+}
+
+fn side(side: &Side) -> String {
+    match side {
+        Side::Absent => "nothing".into(),
+        Side::Text { mode } => format!("a text file, mode {}", String::from(*mode)),
+        Side::Binary { mode, bytes } => format!(
+            "a binary file of {}, mode {} (no diff shown)",
+            count(*bytes as usize, "byte"),
+            String::from(*mode)
+        ),
+        Side::Link(target) => format!("a link to {target}"),
+    }
+}

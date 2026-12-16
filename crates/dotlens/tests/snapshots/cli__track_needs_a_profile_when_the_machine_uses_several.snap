@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.err.unwrap()
+---
+this machine uses profiles base, work; choose one with --profile

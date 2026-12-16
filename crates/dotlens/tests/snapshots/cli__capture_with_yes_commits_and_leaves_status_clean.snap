@@ -1,0 +1,12 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Capture into the data repo:
+
+  ~/.zshrc  changed here
+    @@ -1 +1 @@
+    -export A=1
+    +export A=2
+
+Captured 1 file.

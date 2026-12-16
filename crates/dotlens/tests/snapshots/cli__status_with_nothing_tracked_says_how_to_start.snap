@@ -1,0 +1,7 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Data repo [tmp]/repo · machine mini · profiles base
+
+Nothing tracked yet. Start with `dotlens track <path>`.
