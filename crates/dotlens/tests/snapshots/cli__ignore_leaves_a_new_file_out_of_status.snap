@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Ignoring ~/.config/app/cache.db from now on.

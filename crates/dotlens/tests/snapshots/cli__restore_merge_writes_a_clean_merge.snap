@@ -1,0 +1,15 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Write onto this machine, after a backup:
+
+  ~/.zshrc  merges this machine's and the data repo's versions
+    @@ -2,4 +2,4 @@
+     two
+     three
+     four
+    -five
+    +FIVE
+
+Restored 1 file. Backup 20251206T054640Z; put it back with `dotlens undo`.

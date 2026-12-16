@@ -1,0 +1,9 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.out
+---
+Capture into the data repo:
+
+  ~/.zshrc  new
+    @@ -0,0 +1 @@
+    +export A=1

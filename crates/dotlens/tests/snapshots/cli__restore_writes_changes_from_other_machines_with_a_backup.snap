@@ -1,0 +1,24 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Write onto this machine, after a backup:
+
+  ~/.config/app/gone-there.toml  deleted on laptop; deletes it here
+    @@ -1 +0,0 @@
+    -d = 1
+
+  ~/.config/app/only-there.toml  not on this machine yet
+    @@ -0,0 +1 @@
+    +o = 1
+
+  ~/.config/app/theirs.toml  changed on laptop
+    @@ -1 +1 @@
+    -b = 1
+    +b = 2
+
+Not part of this restore:
+  1 file changed on both sides (see `dotlens status`)
+  3 files to capture (`dotlens capture`)
+
+Restored 3 files. Backup 20251206T054640Z; put it back with `dotlens undo`.

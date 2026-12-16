@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.err.unwrap()
+---
+~/.bashrc isn't tracked on this machine; track it first with `dotlens track ~/.bashrc`

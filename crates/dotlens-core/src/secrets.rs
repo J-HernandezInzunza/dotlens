@@ -50,6 +50,42 @@ pub fn scan_text(text: &str) -> Vec<Finding> {
         .collect()
 }
 
+/// Each line of `text` with every secret replaced by `****`, for showing in a diff. Inside a
+/// private key block, whole lines are masked: only the header line matches a rule.
+pub(crate) fn mask_lines(text: &str) -> Vec<String> {
+    let mut in_key = false;
+    text.lines()
+        .map(|line| {
+            if in_key {
+                in_key = !line.contains("-----END ");
+                return "****".to_string();
+            }
+            in_key = PRIVATE_KEY_BEGIN.is_match(line) && !line.contains("-----END ");
+            mask_line(line)
+        })
+        .collect()
+}
+
+/// `line` with every secret masked, searching again after each one.
+fn mask_line(line: &str) -> String {
+    let mut masked = String::new();
+    let mut rest = line;
+    while let Some((_, secret)) = find_in_line(rest) {
+        if secret.is_empty() {
+            break;
+        }
+        masked.push_str(&rest[..secret.start]);
+        masked.push_str("****");
+        rest = &rest[secret.end..];
+    }
+    masked.push_str(rest);
+    masked
+}
+
+static PRIVATE_KEY_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----").expect("built-in rule compiles")
+});
+
 /// The first rule that matches, and the byte range of the secret to mask.
 fn find_in_line(line: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
     for (rule, regex) in TOKEN_RULES.iter() {
@@ -442,5 +478,35 @@ mod tests {
             "base/.gitconfig",
             &[allow("base/.gitconfig", "github-token", "sha256:00")]
         ));
+    }
+
+    #[test]
+    fn masking_hides_every_secret_on_a_line_and_keeps_the_rest() {
+        let first = token("ghp_", 36);
+        let second = token("", 24);
+        let text = format!("plain = 1\ntoken = {first} password = \"{second}\"\n");
+
+        let masked = mask_lines(&text);
+
+        assert_eq!(masked[0], "plain = 1");
+        assert!(!masked[1].contains(&first) && !masked[1].contains(&second));
+        assert!(masked[1].starts_with("token = ****"));
+    }
+
+    #[test]
+    fn masking_hides_the_body_of_a_private_key_block() {
+        let body = token("", 64);
+        let text = format!(
+            "before\n-----BEGIN {k}PRIVATE KEY-----\n{body}\n-----END {k}PRIVATE KEY-----\nafter",
+            k = "OPENSSH "
+        );
+
+        let masked = mask_lines(&text);
+
+        assert_eq!(masked.len(), 5);
+        assert_eq!(masked[0], "before");
+        assert_eq!(masked[2], "****");
+        assert_eq!(masked[4], "after");
+        assert!(masked.iter().all(|line| !line.contains(&body)));
     }
 }

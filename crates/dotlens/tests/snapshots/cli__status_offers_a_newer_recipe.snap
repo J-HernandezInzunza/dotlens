@@ -1,0 +1,10 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Data repo [tmp]/repo · machine mini · profiles base
+
+To capture, with `dotlens capture`:
+  ~/.pi/agent/settings.json  new here, not captured yet
+
+A newer pi recipe (version 0 → 1) is available for ~/.pi/agent; review it with `dotlens track ~/.pi/agent`.

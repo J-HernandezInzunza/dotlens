@@ -1,0 +1,21 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: skipped
+---
+Capture into the data repo:
+
+  ~/.config/app/edited.toml  changed here
+    @@ -1 +1 @@
+    -a = 1
+    +a = 2
+
+  ~/.config/app/gone-here.toml  deleted here; removes it from the data repo
+    @@ -1 +0,0 @@
+    -e = 1
+
+Not part of this capture:
+  1 new file in tracked folders (name them, or run on a terminal to choose)
+  2 files changed on both sides or deleted elsewhere (see `dotlens status`)
+  2 files to restore (`dotlens restore`)
+
+Captured 2 files.

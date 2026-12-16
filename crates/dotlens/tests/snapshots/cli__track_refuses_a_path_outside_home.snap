@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.err.unwrap()
+---
+`/etc/hosts` isn't inside your home folder; dotlens only tracks files under home

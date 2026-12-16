@@ -1,0 +1,23 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Data repo [tmp]/repo · machine mini · profiles base
+
+To capture, with `dotlens capture`:
+  ~/.config/app/edited.toml     changed here
+  ~/.config/app/gone-here.toml  deleted here
+  ~/.config/app/new.toml        new here, not captured yet
+
+To restore, with `dotlens restore`:
+  ~/.config/app/gone-there.toml  deleted on laptop
+  ~/.config/app/only-there.toml  not on this machine yet
+  ~/.config/app/theirs.toml      changed on laptop
+
+Changed on both sides; choose for each:
+  ~/.config/app/both.toml  changed here and in the data repo
+  Keep this machine's:  dotlens capture --keep-live <path>
+  Take the data repo's: dotlens restore --take-snapshot <path>
+  Merge the two:        dotlens restore --merge <path>
+
+2 files in sync.

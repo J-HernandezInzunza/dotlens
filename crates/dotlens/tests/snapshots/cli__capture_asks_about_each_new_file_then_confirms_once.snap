@@ -1,0 +1,18 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.out
+---
+New file ~/.config/app/keep.toml: [t]rack, [i]gnore or [s]kip? New file ~/.config/app/later.toml: [t]rack, [i]gnore or [s]kip? New file ~/.config/app/scratch.toml: [t]rack, [i]gnore or [s]kip? Capture into the data repo:
+
+  ~/.config/app/keep.toml  new
+    @@ -0,0 +1 @@
+    +k = 1
+
+Ignore from now on:
+  ~/.config/app/scratch.toml
+
+Not part of this capture:
+  1 new file in tracked folders (skipped)
+
+Capture 1 file and ignore 1 path? [y/N] Captured 1 file.
+Ignoring ~/.config/app/scratch.toml from now on.

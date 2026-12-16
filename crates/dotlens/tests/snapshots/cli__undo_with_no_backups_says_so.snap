@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.err.unwrap()
+---
+there's nothing to undo: no restore has made a backup yet

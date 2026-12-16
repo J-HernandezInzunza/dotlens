@@ -1,0 +1,586 @@
+//! The CLI end to end, in fixture homes: a temp folder with `home/`, a data repo with a real
+//! `git init`, and the state folder, all passed through `Env`. No test touches the real home.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use clap::Parser;
+use dotlens::{Cli, Terminal, run};
+use dotlens_core::{Env, FixedClock};
+use tempfile::TempDir;
+
+const MANIFEST: &str = r#"version = 1
+
+[profiles.base]
+
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+
+[[entry]]
+profile = "base"
+target = "~/.config/app"
+"#;
+
+struct Fixture {
+    dir: TempDir,
+    env: Env,
+    repo: PathBuf,
+}
+
+/// One run: what it printed, and the error it ended with, if any.
+struct Run {
+    out: String,
+    err: Option<String>,
+}
+
+impl Fixture {
+    fn new(manifest: &str, profiles: &[&str]) -> Fixture {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let env = Env::from_vars(|name| (name == "HOME").then(|| OsString::from(&home))).unwrap();
+        // Backup ids are timestamps; a fixed clock keeps them the same in every run.
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
+        let env = Env {
+            clock: Arc::new(FixedClock(at)),
+            ..env
+        };
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let no_hooks = repo.join(".git/no-hooks");
+        fs::create_dir_all(&no_hooks).unwrap();
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", no_hooks.to_str().unwrap()),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        fs::write(repo.join("dotlens.toml"), manifest).unwrap();
+        git(&repo, &["add", "dotlens.toml"]);
+        git(&repo, &["commit", "-q", "-m", "manifest"]);
+        let profiles: Vec<String> = profiles.iter().map(|p| format!("\"{p}\"")).collect();
+        let config = format!(
+            "repo = \"{}\"\nmachine = \"mini\"\nprofiles = [{}]\n",
+            repo.display(),
+            profiles.join(", ")
+        );
+        fs::create_dir_all(&env.config_dir).unwrap();
+        fs::write(env.config_dir.join("config.toml"), config).unwrap();
+        Fixture { dir, env, repo }
+    }
+
+    fn live(&self, relative: &str, contents: &str) -> &Fixture {
+        write(&self.env.home.join(relative), contents);
+        self
+    }
+
+    fn read_live(&self, relative: &str) -> Option<String> {
+        fs::read_to_string(self.env.home.join(relative)).ok()
+    }
+
+    /// Commits a snapshot as another machine's capture would.
+    fn snapshot_from(&self, machine: &str, repo_path: &str, contents: &str) -> &Fixture {
+        write(&self.repo.join(repo_path), contents);
+        git(&self.repo, &["add", "-A"]);
+        let message = format!("Capture from {machine}\n\nMachine: {machine}");
+        git(&self.repo, &["commit", "-q", "-m", &message]);
+        self
+    }
+
+    fn manifest(&self) -> String {
+        fs::read_to_string(self.repo.join("dotlens.toml")).unwrap()
+    }
+
+    fn commits(&self) -> usize {
+        git(&self.repo, &["rev-list", "--count", "HEAD"])
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// Runs without a terminal, as a script would.
+    fn run(&self, args: &[&str]) -> Run {
+        self.run_with(args, None)
+    }
+
+    /// Runs as if on a terminal, answering each question with the next line of `answers`.
+    fn answer(&self, args: &[&str], answers: &str) -> Run {
+        self.run_with(args, Some(answers))
+    }
+
+    fn run_with(&self, args: &[&str], answers: Option<&str>) -> Run {
+        let cli =
+            Cli::try_parse_from(std::iter::once("dotlens").chain(args.iter().copied())).unwrap();
+        let mut out = Vec::new();
+        let mut input = Cursor::new(answers.unwrap_or("").as_bytes().to_vec());
+        let mut terminal = Terminal {
+            out: &mut out,
+            input: &mut input,
+            interactive: answers.is_some(),
+        };
+        let result = run(cli, self.env.clone(), &self.env.home, &mut terminal);
+        let redact = |text: String| text.replace(&self.dir.path().display().to_string(), "[tmp]");
+        Run {
+            out: redact(String::from_utf8(out).unwrap()),
+            err: result.err().map(|err| redact(err.to_string())),
+        }
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let run = self.run(args);
+        assert_eq!(run.err, None, "{}", run.out);
+        run.out
+    }
+}
+
+fn write(path: &Path, contents: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// A fixture where every path under `~/.config/app` is in a different state, captured once so
+/// this machine has bases.
+fn every_state() -> Fixture {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "export A=1\n")
+        .live(".config/app/clean.toml", "same = true\n")
+        .live(".config/app/edited.toml", "a = 1\n")
+        .live(".config/app/theirs.toml", "b = 1\n")
+        .live(".config/app/both.toml", "c = 1\n")
+        .live(".config/app/gone-there.toml", "d = 1\n")
+        .live(".config/app/gone-here.toml", "e = 1\n");
+    // New files in a folder are only captured unasked when named.
+    let mut first = vec!["capture", "--yes", "~/.zshrc"];
+    let names = [
+        "clean",
+        "edited",
+        "theirs",
+        "both",
+        "gone-there",
+        "gone-here",
+    ]
+    .map(|name| format!("~/.config/app/{name}.toml"));
+    first.extend(names.iter().map(String::as_str));
+    fx.ok(&first);
+
+    fx.live(".config/app/edited.toml", "a = 2\n")
+        .live(".config/app/both.toml", "c = mine\n")
+        .live(".config/app/new.toml", "n = 1\n");
+    fs::remove_file(fx.env.home.join(".config/app/gone-here.toml")).unwrap();
+    fx.snapshot_from("laptop", "base/.config/app/theirs.toml", "b = 2\n")
+        .snapshot_from("laptop", "base/.config/app/both.toml", "c = theirs\n")
+        .snapshot_from("laptop", "base/.config/app/only-there.toml", "o = 1\n");
+    fs::remove_file(fx.repo.join("base/.config/app/gone-there.toml")).unwrap();
+    git(
+        &fx.repo,
+        &["commit", "-q", "-am", "Delete\n\nMachine: laptop"],
+    );
+    fx
+}
+
+// Status
+
+#[test]
+fn status_names_every_state_in_words() {
+    let fx = every_state();
+
+    let out = fx.ok(&["status"]);
+
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn status_all_lists_clean_files_too() {
+    let fx = every_state();
+
+    let out = fx.ok(&["status", "--all"]);
+
+    assert!(out.contains("~/.config/app/clean.toml"), "{out}");
+    assert!(out.contains("~/.zshrc"), "{out}");
+}
+
+#[test]
+fn status_with_nothing_tracked_says_how_to_start() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+
+    let out = fx.ok(&["status"]);
+
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn status_offers_a_newer_recipe() {
+    let manifest = r#"version = 1
+
+[profiles.base]
+
+[[entry]]
+profile = "base"
+target = "~/.pi/agent"
+recipe = { name = "pi", version = 0 }
+include = ["settings.json", "old.json"]
+"#;
+    let fx = Fixture::new(manifest, &["base"]);
+    fx.live(".pi/agent/settings.json", "{}\n");
+
+    let out = fx.ok(&["status"]);
+
+    insta::assert_snapshot!(out);
+}
+
+// Track and ignore
+
+#[test]
+fn track_a_recipe_folder_pins_the_recipe_and_warns_about_mixed_files() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/models.json", "{}\n")
+        .live(".pi/agent/sessions/today.jsonl", "{}\n");
+
+    let out = fx.ok(&["track", "~/.pi/agent"]);
+
+    insta::assert_snapshot!(out);
+    assert!(fx.manifest().contains("name = \"pi\""));
+}
+
+#[test]
+fn track_accepts_an_absolute_path_under_home() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".gitconfig", "[user]\n");
+    let absolute = fx.env.home.join(".gitconfig");
+
+    fx.ok(&["track", absolute.to_str().unwrap()]);
+
+    assert!(fx.manifest().contains("target = \"~/.gitconfig\""));
+}
+
+#[test]
+fn track_needs_a_profile_when_the_machine_uses_several() {
+    let fx = Fixture::new(
+        "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",
+        &["base", "work"],
+    );
+    fx.live(".gitconfig", "[user]\n");
+
+    let run = fx.run(&["track", "~/.gitconfig"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+    assert!(!fx.manifest().contains("gitconfig"));
+}
+
+#[test]
+fn track_refuses_a_path_outside_home() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+
+    let run = fx.run(&["track", "/etc/hosts"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+#[test]
+fn track_on_a_tracked_folder_with_a_newer_recipe_accepts_it_after_confirming() {
+    let manifest = r#"version = 1
+
+[profiles.base]
+
+[[entry]]
+profile = "base"
+target = "~/.pi/agent"
+recipe = { name = "pi", version = 0 }
+include = ["settings.json", "old.json"]
+"#;
+    let fx = Fixture::new(manifest, &["base"]);
+    fx.live(".pi/agent/settings.json", "{}\n");
+
+    let declined = fx.answer(&["track", "~/.pi/agent"], "n\n");
+    assert!(fx.manifest().contains("version = 0"));
+    let accepted = fx.answer(&["track", "~/.pi/agent"], "y\n");
+
+    insta::assert_snapshot!(declined.out);
+    assert_eq!(accepted.err, None);
+    assert!(fx.manifest().contains("version = 1"));
+}
+
+#[test]
+fn ignore_leaves_a_new_file_out_of_status() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/settings.toml", "a = 1\n")
+        .live(".config/app/cache.db", "x");
+
+    let out = fx.ok(&["ignore", "~/.config/app/cache.db"]);
+
+    insta::assert_snapshot!(out);
+    assert!(!fx.ok(&["status"]).contains("cache.db"));
+}
+
+// Capture
+
+#[test]
+fn capture_without_a_terminal_or_yes_shows_the_plan_and_refuses() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "export A=1\n");
+    let before = fx.commits();
+
+    let run = fx.run(&["capture", "~/.zshrc"]);
+
+    insta::assert_snapshot!(run.out);
+    insta::assert_snapshot!(run.err.unwrap());
+    assert_eq!(fx.commits(), before);
+}
+
+#[test]
+fn capture_with_yes_commits_and_leaves_status_clean() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "export A=1\n");
+    fx.ok(&["capture", "~/.zshrc", "--yes"]);
+    fx.live(".zshrc", "export A=2\n");
+
+    let out = fx.ok(&["capture", "--yes"]);
+
+    insta::assert_snapshot!(out);
+    let log = git(&fx.repo, &["log", "-1", "--format=%B"]);
+    assert!(log.contains("Machine: mini"), "{log}");
+    assert!(fx.ok(&["status"]).contains("Everything is in sync"));
+}
+
+#[test]
+fn capture_skips_new_files_without_a_terminal_unless_named() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/a.toml", "a = 1\n")
+        .live(".config/app/b.toml", "b = 1\n");
+
+    let unnamed = fx.ok(&["capture", "--yes"]);
+    let named = fx.ok(&["capture", "--yes", "~/.config/app/a.toml"]);
+
+    insta::assert_snapshot!(unnamed);
+    assert!(named.contains("~/.config/app/a.toml"), "{named}");
+    assert!(fx.repo.join("base/.config/app/a.toml").exists());
+    assert!(!fx.repo.join("base/.config/app/b.toml").exists());
+}
+
+#[test]
+fn capture_takes_new_files_in_a_recipe_folder_without_asking() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/extensions/orca/index.ts", "export {}\n");
+    fx.ok(&["track", "~/.pi/agent"]);
+
+    let out = fx.ok(&["capture", "--yes"]);
+
+    assert!(!out.contains("new file"), "{out}");
+    assert!(fx.repo.join("base/.pi/agent/settings.json").exists());
+    assert!(
+        fx.repo
+            .join("base/.pi/agent/extensions/orca/index.ts")
+            .exists()
+    );
+}
+
+#[test]
+fn capture_asks_about_each_new_file_then_confirms_once() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/keep.toml", "k = 1\n")
+        .live(".config/app/scratch.toml", "x\n")
+        .live(".config/app/later.toml", "l = 1\n");
+
+    // keep.toml: track; later.toml: skip; scratch.toml: ignore; then confirm.
+    let run = fx.answer(&["capture"], "t\ns\ni\ny\n");
+
+    insta::assert_snapshot!(run.out);
+    assert_eq!(run.err, None);
+    assert!(fx.repo.join("base/.config/app/keep.toml").exists());
+    assert!(!fx.repo.join("base/.config/app/later.toml").exists());
+    assert!(fx.manifest().contains("/scratch.toml"));
+}
+
+#[test]
+fn capture_declined_changes_nothing() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "export A=1\n")
+        .live(".config/app/scratch.toml", "x\n");
+    let before = fx.commits();
+
+    let run = fx.answer(&["capture"], "i\nn\n");
+
+    assert_eq!(run.err, None);
+    assert!(run.out.ends_with("Nothing changed.\n"), "{}", run.out);
+    assert_eq!(fx.commits(), before);
+    assert!(!fx.manifest().contains("scratch.toml"));
+}
+
+#[test]
+fn capture_leaves_out_a_file_with_a_secret_and_says_how_to_allow_it() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    fx.live(".zshrc", &format!("export GITHUB_TOKEN={secret}\n"))
+        .live(".config/app/ok.toml", "ok = 1\n");
+
+    let out = fx.ok(&["capture", "--yes", "~/.zshrc", "~/.config/app/ok.toml"]);
+
+    assert!(!out.contains(&secret));
+    insta::assert_snapshot!(out);
+    assert!(!fx.repo.join("base/.zshrc").exists());
+    assert!(fx.repo.join("base/.config/app/ok.toml").exists());
+}
+
+#[test]
+fn capture_leaves_conflicts_alone_unless_told_to_keep_live() {
+    let fx = every_state();
+
+    let skipped = fx.ok(&["capture", "--yes"]);
+    let named = fx.run(&["capture", "--yes", "~/.config/app/both.toml"]);
+    let kept = fx.ok(&["capture", "--yes", "--keep-live", "~/.config/app/both.toml"]);
+
+    insta::assert_snapshot!(skipped);
+    insta::assert_snapshot!(named.err.unwrap());
+    assert!(kept.contains("both.toml"), "{kept}");
+    let snapshot = fs::read_to_string(fx.repo.join("base/.config/app/both.toml")).unwrap();
+    assert_eq!(snapshot, "c = mine\n");
+}
+
+#[test]
+fn capture_of_an_untracked_path_is_an_error() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".bashrc", "x\n");
+
+    let run = fx.run(&["capture", "--yes", "~/.bashrc"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+// Restore and undo
+
+#[test]
+fn restore_writes_changes_from_other_machines_with_a_backup() {
+    let fx = every_state();
+
+    let out = fx.ok(&["restore", "--yes"]);
+
+    insta::assert_snapshot!(out);
+    assert_eq!(fx.read_live(".config/app/theirs.toml").unwrap(), "b = 2\n");
+    assert_eq!(
+        fx.read_live(".config/app/only-there.toml").unwrap(),
+        "o = 1\n"
+    );
+    assert_eq!(fx.read_live(".config/app/gone-there.toml"), None);
+    // Conflicts and this machine's own changes are untouched.
+    assert_eq!(fx.read_live(".config/app/both.toml").unwrap(), "c = mine\n");
+    assert_eq!(fx.read_live(".config/app/edited.toml").unwrap(), "a = 2\n");
+}
+
+#[test]
+fn restore_without_a_terminal_or_yes_refuses() {
+    let fx = every_state();
+
+    let run = fx.run(&["restore"]);
+
+    assert!(run.err.unwrap().contains("--yes"));
+    assert_eq!(fx.read_live(".config/app/theirs.toml").unwrap(), "b = 1\n");
+}
+
+#[test]
+fn restore_take_snapshot_resolves_a_conflict() {
+    let fx = every_state();
+
+    let named = fx.run(&["restore", "--yes", "~/.config/app/both.toml"]);
+    fx.ok(&[
+        "restore",
+        "--yes",
+        "--take-snapshot",
+        "~/.config/app/both.toml",
+    ]);
+
+    insta::assert_snapshot!(named.err.unwrap());
+    assert_eq!(
+        fx.read_live(".config/app/both.toml").unwrap(),
+        "c = theirs\n"
+    );
+}
+
+#[test]
+fn restore_merge_writes_a_clean_merge() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
+    fx.ok(&["capture", "--yes"]);
+    fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
+
+    let out = fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+
+    insta::assert_snapshot!(out);
+    assert_eq!(
+        fx.read_live(".zshrc").unwrap(),
+        "ONE\ntwo\nthree\nfour\nFIVE\n"
+    );
+}
+
+#[test]
+fn undo_puts_back_what_the_last_restore_replaced() {
+    let fx = every_state();
+    fx.ok(&["restore", "--yes"]);
+
+    let list = fx.ok(&["undo", "--list"]);
+    let refused = fx.run(&["undo"]);
+    let out = fx.ok(&["undo", "--yes"]);
+
+    assert!(list.contains("3 files"), "{list}");
+    assert!(refused.err.unwrap().contains("--yes"));
+    insta::assert_snapshot!(out);
+    assert_eq!(fx.read_live(".config/app/theirs.toml").unwrap(), "b = 1\n");
+    assert_eq!(
+        fx.read_live(".config/app/gone-there.toml").unwrap(),
+        "d = 1\n"
+    );
+    assert_eq!(fx.read_live(".config/app/only-there.toml"), None);
+}
+
+#[test]
+fn undo_with_no_backups_says_so() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+
+    let run = fx.run(&["undo", "--yes"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+// The binary itself
+
+#[test]
+fn the_binary_reports_errors_on_stderr_with_a_failing_exit_code() {
+    let dir = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dotlens"))
+        .arg("status")
+        .env("HOME", dir.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(output.stdout.is_empty());
+}

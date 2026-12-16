@@ -1,0 +1,117 @@
+//! `dotlens track` and `dotlens ignore`.
+
+use dotlens_core::{Context, HomePath, ProfileName, TrackWarning};
+
+use crate::{CliError, Terminal};
+
+pub(crate) fn track(
+    ctx: &mut Context,
+    term: &mut Terminal,
+    target: &HomePath,
+    profile: Option<String>,
+    yes: bool,
+) -> Result<(), CliError> {
+    let tracked =
+        ctx.manifest().entries.iter().find(|entry| {
+            &entry.target == target && ctx.config().profiles.contains(&entry.profile)
+        });
+    if let Some(entry) = tracked {
+        let profile = entry.profile.clone();
+        return match ctx
+            .recipe_offers()
+            .into_iter()
+            .find(|o| &o.target == target)
+        {
+            Some(offer) => {
+                let out = &mut *term.out;
+                writeln!(
+                    out,
+                    "A newer {} recipe (version {} → {}) for {target}:",
+                    offer.recipe, offer.from, offer.to
+                )?;
+                for (label, list) in [
+                    ("Track too", &offer.add_include),
+                    ("Stop tracking", &offer.remove_include),
+                    ("Ignore too", &offer.add_ignore),
+                    ("Stop ignoring", &offer.remove_ignore),
+                ] {
+                    if !list.is_empty() {
+                        writeln!(out, "  {label}: {}", list.join(", "))?;
+                    }
+                }
+                if term.confirm("Update to the newer recipe?", yes)? {
+                    ctx.accept_recipe_offer(&offer)?;
+                    writeln!(
+                        term.out,
+                        "Updated the {} recipe for {target}.",
+                        offer.recipe
+                    )?;
+                } else {
+                    writeln!(term.out, "Nothing changed.")?;
+                }
+                Ok(())
+            }
+            None => Err(CliError::Message(format!(
+                "{target} is already tracked in {profile}"
+            ))),
+        };
+    }
+
+    let profile = match profile {
+        Some(name) => ProfileName::try_from(name).map_err(CliError::Message)?,
+        None => match ctx.config().profiles.as_slice() {
+            [only] => only.clone(),
+            several => {
+                let names: Vec<&str> = several.iter().map(|p| p.as_str()).collect();
+                return Err(CliError::Message(format!(
+                    "this machine uses profiles {}; choose one with --profile",
+                    names.join(", ")
+                )));
+            }
+        },
+    };
+
+    let outcome = ctx.track(target, &profile)?;
+    let out = &mut *term.out;
+    match &outcome.entry.recipe {
+        Some(recipe) => writeln!(
+            out,
+            "Tracking {target} in {profile} with the {} recipe (version {}).",
+            recipe.name, recipe.version
+        )?,
+        None => writeln!(out, "Tracking {target} in {profile}.")?,
+    }
+    if !outcome.entry.include.is_empty() {
+        writeln!(out, "  Tracks:  {}", outcome.entry.include.join(", "))?;
+    }
+    if !outcome.entry.ignore.is_empty() {
+        writeln!(out, "  Ignores: {}", outcome.entry.ignore.join(", "))?;
+    }
+    for warning in &outcome.warnings {
+        match warning {
+            TrackWarning::MixedFile {
+                path,
+                holds,
+                safe_setup,
+            } => writeln!(out, "Warning: {path} holds {holds}; {safe_setup}.")?,
+            TrackWarning::LinkOutsideHome { path, target } => writeln!(
+                out,
+                "Warning: {path} links to {target}, outside home; it may not mean the same on another machine."
+            )?,
+        }
+    }
+    writeln!(out, "Capture its files with `dotlens capture`.")?;
+    Ok(())
+}
+
+pub(crate) fn ignore(
+    ctx: &mut Context,
+    term: &mut Terminal,
+    paths: &[HomePath],
+) -> Result<(), CliError> {
+    for path in paths {
+        ctx.ignore(path)?;
+        writeln!(term.out, "Ignoring {path} from now on.")?;
+    }
+    Ok(())
+}
