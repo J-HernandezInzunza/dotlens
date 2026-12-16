@@ -247,6 +247,43 @@ fn track_a_recipe_folder_pins_the_recipe_and_warns_about_mixed_files() {
 }
 
 #[test]
+fn track_inside_a_recipe_folder_opts_in_and_ignore_takes_it_back() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/skills/review/SKILL.md", "# Review\n");
+    let tracked = fx.ok(&["track", "~/.pi/agent"]);
+
+    let opted_in = fx.ok(&["track", "~/.pi/agent/skills"]);
+    let status = fx.ok(&["status"]);
+    let undone = fx.ok(&["ignore", "~/.pi/agent/skills"]);
+
+    insta::assert_snapshot!(tracked);
+    insta::assert_snapshot!(opted_in);
+    assert!(
+        status.contains("~/.pi/agent/skills/review/SKILL.md"),
+        "{status}"
+    );
+    assert!(undone.contains("~/.pi/agent/skills"), "{undone}");
+    assert!(!fx.ok(&["status"]).contains("SKILL.md"));
+    assert!(!fx.manifest().contains("added"));
+}
+
+#[test]
+fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
+    let fx = Fixture::new(
+        "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",
+        &["base", "work"],
+    );
+    fx.live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/skills/a.md", "a\n");
+    fx.ok(&["track", "~/.pi/agent", "--profile", "work"]);
+
+    let out = fx.ok(&["track", "~/.pi/agent/skills"]);
+
+    assert!(out.contains("in work"), "{out}");
+}
+
+#[test]
 fn track_accepts_an_absolute_path_under_home() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
     fx.live(".gitconfig", "[user]\n");
