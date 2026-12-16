@@ -214,7 +214,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::git::tests::{git, init_repo};
-    use crate::machine::RepoPath;
+    use crate::machine::{MachineName, RepoPath};
     use crate::paths::Mode;
     use crate::state::{Op, StateLock};
     use crate::{Error, FixedClock};
@@ -255,7 +255,7 @@ target = "~/.gitconfig"
             git(&repo, &["commit", "-q", "-m", "manifest"]);
             MachineConfig {
                 repo: RepoPath::try_from(repo.to_str().unwrap().to_string()).unwrap(),
-                machine: "test-mac".into(),
+                machine: MachineName::try_from("test-mac".to_string()).unwrap(),
                 profiles: profiles
                     .iter()
                     .map(|p| ProfileName::try_from(p.to_string()).unwrap())

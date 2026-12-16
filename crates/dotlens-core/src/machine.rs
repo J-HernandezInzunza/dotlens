@@ -18,8 +18,44 @@ pub struct MachineConfig {
     /// `~/…` or an absolute path.
     pub repo: RepoPath,
     /// Cosmetic; the machine's identity is the id in the sync state.
-    pub machine: String,
+    pub machine: MachineName,
     pub profiles: Vec<ProfileName>,
+}
+
+/// A machine's display name. It ends up in commit trailers (`Machine: <name>`), so it's one
+/// line of printable text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct MachineName(String);
+
+impl TryFrom<String> for MachineName {
+    type Error = String;
+
+    fn try_from(name: String) -> std::result::Result<Self, String> {
+        let printable = name.chars().all(|c| !c.is_control());
+        let length = name.chars().count();
+        if printable && !name.trim().is_empty() && length <= 64 {
+            Ok(MachineName(name))
+        } else {
+            Err(format!(
+                "machine name {name:?} must be 1 to 64 printable characters on one line"
+            ))
+        }
+    }
+}
+
+impl From<MachineName> for String {
+    fn from(name: MachineName) -> String {
+        name.0
+    }
+}
+
+impl std::ops::Deref for MachineName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Where the data repo is: `~/…` (resolved against home) or an absolute path.
@@ -156,7 +192,7 @@ mod tests {
     fn config(profiles: &[&str]) -> MachineConfig {
         MachineConfig {
             repo: RepoPath::try_from("~/dotfiles".to_string()).unwrap(),
-            machine: "work-mac".into(),
+            machine: MachineName::try_from("work-mac".to_string()).unwrap(),
             profiles: profiles
                 .iter()
                 .map(|p| ProfileName::try_from(p.to_string()).unwrap())
@@ -227,6 +263,24 @@ target = "~/.config/git/profile"
         let err = MachineConfig::load(&f.env).unwrap_err();
 
         assert!(matches!(&err, Error::Read { path, .. } if path.ends_with(MACHINE_CONFIG_FILE)));
+    }
+
+    // The name goes into a commit trailer; a newline would add lines to the commit message.
+    #[test]
+    fn machine_names_are_one_printable_line() {
+        for good in ["work-mac", "Jose's MacBook Pro", "café"] {
+            assert!(MachineName::try_from(good.to_string()).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "work\nMachine: other",
+            "tab\there",
+            "x".repeat(65).as_str(),
+        ] {
+            let err = MachineName::try_from(bad.to_string()).unwrap_err();
+            assert!(err.contains("machine name"), "{bad:?}: {err}");
+        }
     }
 
     #[test]
