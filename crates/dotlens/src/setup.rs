@@ -52,7 +52,8 @@ pub(crate) fn init(
             let question = format!("Track {path}{}? [y/N]", parenthesized(label));
             if yes || term.ask_yes(&question)? {
                 let outcome = ctx.track(path, &profile)?;
-                print_tracked(term.out, path, &profile, &outcome)?;
+                let is_dir = path.under(&home).is_dir();
+                print_tracked(term.out, path, &profile, &outcome, is_dir)?;
                 tracked += 1;
             }
         }

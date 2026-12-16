@@ -1,0 +1,15 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: pi
+---
+The pi recipe, version 3, for ~/.pi/agent
+  Tracks:
+    settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md,
+    APPEND_SYSTEM.md, models.json, mcp.json
+  Offered, not tracked (add one with `dotlens track ~/.pi/agent/<folder>`):
+    extensions/, skills/, prompts/, themes/
+  Ignores:
+    none
+  Always left out of this folder, on top of the lists every folder gets (`dotlens rules`):
+    auth.json, mcp-auth.json, sessions/, trust.json, mcp.log*, tmp/, install/, npm/, bin/, cache/,
+    models-store.json, extensions/**/node_modules/

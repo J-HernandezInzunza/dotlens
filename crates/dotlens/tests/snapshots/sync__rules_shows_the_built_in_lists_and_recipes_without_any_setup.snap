@@ -1,0 +1,56 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: all
+---
+Always left out, at any depth in every tracked folder (an entry's lists can't bring these back):
+  Secrets:
+    .env, .env.*, except .env.example, *.pem, *.key, *.p12, *.pfx, *.keystore, *.jks, id_rsa*,
+    id_ed25519*, id_ecdsa*, id_dsa*, *credentials*, auth.json, *-auth.json, .netrc, .pgpass,
+    *secret*
+  A nested repo's own data (its files are tracked as plain files):
+    .git
+  Logs, caches and runtime files:
+    *.log, *.log.[0-9]*, logs/, cache/, .cache/, tmp/, node_modules/, __pycache__/, *.pyc, .DS_Store
+  State databases:
+    *.sqlite, *.sqlite3, *.sqlite-*, *.db, *.db-shm, *.db-wal, *.vscdb*
+  Locks and temp files (bun.lock pins packages, so it stays):
+    *.lock, except bun.lock, *.pid, *.sock, *.tmp, *.tmp.*, *~, *.swp, *.swo, *.bak
+
+Also left out of each app's own folder (paths from its top):
+  Claude Code (~/.claude):
+    .credentials.json, projects/, history.jsonl, file-history/, paste-cache/, image-cache/,
+    uploads/, shell-snapshots/, session-env/, sessions/, todos/, statsig/, logs/, tasks/, plans/,
+    debug/, child-logs/, feedback*/, usage-data/, backups/, cache/, stats-cache.json,
+    remote-settings*.json, policy-limits.json*, jobs/, daemon/, plugins/, skills/.trash/, ide/,
+    telemetry/, state/, transcripts/, teams/, **/*.tmp.*, settings.json.bak*, **/*.heapsnapshot
+  pi (~/.pi/agent):
+    auth.json, mcp-auth.json, sessions/, trust.json, mcp.log*, tmp/, install/, npm/, bin/, cache/,
+    models-store.json, extensions/**/node_modules/
+  VS Code (~/Library/Application Support/Code/User, ~/.config/Code/User):
+    globalStorage/, workspaceStorage/, History/, sync/, profiles/*/globalStorage/,
+    profiles/*/workspaceStorage/
+  shell, git, gh, npm, ssh, gpg (~):
+    .zsh_history, .bash_history, .zsh_sessions/, .zcompdump*, .zshrc.bak*, .git-credentials,
+    .config/git/credentials, .config/gh/hosts.yml, .npm/, .ssh/id_*, .ssh/*_key, .ssh/known_hosts*,
+    .gnupg/*, except .gnupg/gpg.conf, except .gnupg/gpg-agent.conf
+
+Recipes, used when you track exactly their folder (see one with `dotlens rules <name>`):
+  claude  version 2  ~/.claude
+  pi      version 3  ~/.pi/agent
+  vscode  version 2  ~/Library/Application Support/Code/User
+
+Files that hold config and secrets together, which warn when tracked:
+  ~/.claude.json: MCP server env and headers, and the OAuth account; it also churns constantly
+  ~/.claude/settings.json: API keys in its `env` block
+  ~/.pi/agent/models.json: `apiKey` and `headers` values
+  ~/.pi/agent/mcp.json: `apiKey` and `headers` values
+  ~/Library/Application Support/Code/User/mcp.json: `apiKey` values
+  ~/Library/Application Support/Code/User/chatLanguageModels.json: `apiKey` values
+  ~/.npmrc: `_authToken`
+  ~/.gitconfig: tokens in `insteadOf` URLs, or `credential.helper store`
+  ~/.zshrc: `export *_TOKEN=` lines
+  ~/.zshenv: `export *_TOKEN=` lines
+  ~/.docker/config.json: registry `auths`
+  ~/.kube/config: cluster tokens and client keys
+  ~/.aws/: access keys in `credentials`
+  ~/.pypirc: upload passwords and tokens

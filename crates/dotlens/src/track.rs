@@ -79,7 +79,8 @@ pub(crate) fn track(
     };
 
     let outcome = ctx.track(target, &profile)?;
-    print_tracked(term.out, target, &profile, &outcome)?;
+    let is_dir = target.under(&ctx.env().home).is_dir();
+    print_tracked(term.out, target, &profile, &outcome, is_dir)?;
     writeln!(term.out, "Capture its files with `dotlens capture`.")?;
     Ok(())
 }
@@ -90,6 +91,7 @@ pub(crate) fn print_tracked(
     target: &HomePath,
     profile: &ProfileName,
     outcome: &TrackOutcome,
+    is_dir: bool,
 ) -> Result<(), CliError> {
     let entry = &outcome.entry;
     if &entry.target != target {
@@ -113,6 +115,12 @@ pub(crate) fn print_tracked(
         }
         if !entry.ignore.is_empty() {
             writeln!(out, "  Ignores: {}", entry.ignore.join(", "))?;
+        }
+        if is_dir {
+            writeln!(
+                out,
+                "  Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`)."
+            )?;
         }
     }
     for warning in &outcome.warnings {

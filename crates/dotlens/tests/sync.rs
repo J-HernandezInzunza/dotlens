@@ -189,6 +189,22 @@ fn init_on_a_machine_already_set_up_refuses() {
     assert!(!mini.env.home.join("other").exists());
 }
 
+// Rules
+
+#[test]
+fn rules_shows_the_built_in_lists_and_recipes_without_any_setup() {
+    let world = World::new();
+    let fresh = world.machine("fresh");
+
+    let all = fresh.ok(&["rules"]);
+    let pi = fresh.ok(&["rules", "pi"]);
+    let unknown = fresh.run(&["rules", "emacs"]);
+
+    insta::assert_snapshot!(all);
+    insta::assert_snapshot!(pi);
+    insta::assert_snapshot!(unknown.err.unwrap());
+}
+
 // Push
 
 #[test]
