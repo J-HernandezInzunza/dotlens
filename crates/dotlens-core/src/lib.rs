@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod capture;
+mod commit;
 pub mod compare;
 mod content;
 pub mod context;
