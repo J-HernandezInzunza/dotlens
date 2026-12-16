@@ -75,6 +75,21 @@ pub enum Error {
     #[error("{action:?} isn't something capture does (`{repo_path}`)")]
     NotACaptureAction { repo_path: String, action: Action },
 
+    #[error("{action:?} isn't something restore does (`{repo_path}`)")]
+    NotARestoreAction { repo_path: String, action: Action },
+
+    #[error("`{0}` was picked for a merge, but no merge result was given")]
+    MergeMissing(String),
+
+    #[error("no complete backup named `{0}`")]
+    BackupNotFound(String),
+
+    #[error("`{0}` in the backup doesn't match what was recorded; not restoring from it")]
+    BackupCorrupt(PathBuf),
+
+    #[error("changed since the restore, so undo won't overwrite: {}", .0.join(", "))]
+    ChangedSinceRestore(Vec<String>),
+
     #[error("changed since the plan was made; review again: {}", .0.join(", "))]
     ChangedSincePlan(Vec<String>),
 

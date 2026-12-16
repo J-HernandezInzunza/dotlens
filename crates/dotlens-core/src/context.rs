@@ -2,7 +2,7 @@
 //! the sync state, loaded and checked together. `status` is the main screen's data.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::compare::{FileState, State, classify};
 use crate::machine::MachineConfig;
@@ -74,6 +74,12 @@ impl Context {
         })
     }
 
+    /// The sync state as it is on disk now. Apply calls this after taking the lock, so it
+    /// records onto what another dotlens run may have saved since this context loaded.
+    pub(crate) fn reload_state(&self) -> Result<SyncState> {
+        SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)
+    }
+
     /// Compares every path under this machine's entries. Reads only; recording a base that
     /// `Clean { record_base }` asks for is left to the next capture or restore.
     pub fn status(&self) -> Result<Status> {
@@ -86,7 +92,22 @@ impl Context {
         for entry in entries {
             let live = scan(entry, &self.env.home)?;
             // The profile folder stands in for home, so snapshot paths line up with live ones.
-            let snapshot = scan(entry, &self.repo.join(entry.profile.as_str()))?;
+            let snapshot_root = self.repo.join(entry.profile.as_str());
+            let snapshot = scan(entry, &snapshot_root)?;
+            // Unreadable isn't missing: a path at or under one either side couldn't read gets no
+            // state, so nothing offers to delete or restore it.
+            let unreadable: Vec<PathBuf> = live
+                .issues
+                .iter()
+                .filter_map(|issue| issue.path().strip_prefix(&self.env.home).ok())
+                .chain(
+                    snapshot
+                        .issues
+                        .iter()
+                        .filter_map(|issue| issue.path().strip_prefix(&snapshot_root).ok()),
+                )
+                .map(PathBuf::from)
+                .collect();
             status.issues.extend(live.issues);
             status.issues.extend(snapshot.issues);
 
@@ -100,6 +121,12 @@ impl Context {
             }
 
             for (path, Sides { live, snapshot }) in sides {
+                if unreadable
+                    .iter()
+                    .any(|blocked| Path::new(path.relative()).starts_with(blocked))
+                {
+                    continue;
+                }
                 let repo_path = repo_path(entry, &path);
                 let state = classify(
                     live.as_ref(),
@@ -144,7 +171,13 @@ impl Context {
     /// A snapshot file's mode is the `[modes]` exception, or what git keeps: 0755 with the exec
     /// bit, 0644 without. The repo copy's own mode doesn't count.
     fn snapshot_state(&self, repo_path: &str, kind: &ItemKind) -> FileState {
-        match FileState::from(kind) {
+        self.stored_state(repo_path, FileState::from(kind))
+    }
+
+    /// `state` as the data repo stores it: a file's mode is the `[modes]` exception or what git
+    /// keeps, not the mode of the copy in the repo folder.
+    pub(crate) fn stored_state(&self, repo_path: &str, state: FileState) -> FileState {
+        match state {
             FileState::File { sha256, mode } => {
                 let mode = self
                     .manifest
@@ -488,6 +521,30 @@ target = "~/.gitconfig"
         assert_eq!(status.files.len(), 1);
         assert_eq!(status.issues.len(), 1, "{:?}", status.issues);
         let _ = f.dir.path();
+    }
+
+    // Unreadable isn't missing: a path either side can't read gets no state, so nothing offers
+    // to delete or restore it.
+    #[test]
+    fn a_path_either_side_cant_read_gets_no_state() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "A")
+            .snapshot("base/.config/app/a", "A")
+            .base("base/.config/app/a", Some("A"));
+        f.live(".config/app/sub/b", "B")
+            .snapshot("base/.config/app/sub/b", "B")
+            .base("base/.config/app/sub/b", Some("B"));
+        f.live(".config/app/ok", "C");
+        chmod(&f.repo.join("base/.config/app/a"), 0o000);
+        chmod(&f.env.home.join(".config/app/sub"), 0o000);
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+        chmod(&f.repo.join("base/.config/app/a"), 0o644);
+        chmod(&f.env.home.join(".config/app/sub"), 0o755);
+
+        let paths: Vec<_> = status.files.iter().map(|f| f.path.relative()).collect();
+        assert_eq!(paths, [".config/app/ok"]);
+        assert_eq!(status.issues.len(), 2, "{:?}", status.issues);
     }
 
     #[test]

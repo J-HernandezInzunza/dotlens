@@ -3,18 +3,16 @@
 //! apply.
 
 use std::fs;
-use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use crate::compare::{Action, FileState, State};
-use crate::context::Context;
+use crate::content::{Content, read_live, write_content};
+use crate::context::{Context, Status};
 use crate::manifest::{MANIFEST_FILE, Manifest, edit_modes};
 use crate::paths::{HomePath, Mode};
-use crate::scan::sha256_hex;
 use crate::secrets::{Finding, scan_text};
 use crate::state::{Op, StateLock};
-use crate::{Error, Result, fs_util, git};
+use crate::{Error, Result, git};
 
 /// Warn above this; the plan shows the size.
 pub const WARN_BYTES: u64 = 256 * 1024;
@@ -177,15 +175,7 @@ impl Context {
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
-        let adopt = status
-            .files
-            .iter()
-            .filter(|file| file.state == State::Clean { record_base: true })
-            .map(|file| Adopt {
-                repo_path: file.repo_path.clone(),
-                state: file.live.clone(),
-            })
-            .collect();
+        let adopt = adopts(&status);
         let message = commit_message(&items, &self.config.machine);
         Ok(CapturePlan {
             head,
@@ -260,7 +250,7 @@ impl Context {
         })
     }
 
-    fn head(&self) -> Result<String> {
+    pub(crate) fn head(&self) -> Result<String> {
         Ok(git::run(&self.env, &self.repo, &["rev-parse", "HEAD"])?
             .trim()
             .to_string())
@@ -278,7 +268,7 @@ impl Context {
     }
 
     /// Paths among `paths` with uncommitted changes in the repo, untracked files included.
-    fn dirty(&self, paths: &[&str]) -> Result<Vec<String>> {
+    pub(crate) fn dirty(&self, paths: &[&str]) -> Result<Vec<String>> {
         let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
         args.extend(paths);
         let output = git::run(&self.env, &self.repo, &args)?;
@@ -339,6 +329,20 @@ impl Context {
     }
 }
 
+/// Clean paths whose base should be recorded on the next apply: adopt on first sync, or self-heal
+/// when live and snapshot agree but the base is stale.
+pub(crate) fn adopts(status: &Status) -> Vec<Adopt> {
+    status
+        .files
+        .iter()
+        .filter(|file| file.state == State::Clean { record_base: true })
+        .map(|file| Adopt {
+            repo_path: file.repo_path.clone(),
+            state: file.live.clone(),
+        })
+        .collect()
+}
+
 const CAPTURE_ACTIONS: [Action; 5] = [
     Action::Capture,
     Action::CaptureDeletion,
@@ -347,78 +351,14 @@ const CAPTURE_ACTIONS: [Action; 5] = [
     Action::Recapture,
 ];
 
-/// What's at a live path, read once so the hash and the copy can't disagree.
-enum Content {
-    File(Vec<u8>, Mode),
-    Link(String),
-    Absent,
-}
-
-impl Content {
-    fn state(&self) -> Option<FileState> {
-        match self {
-            Content::File(bytes, mode) => Some(FileState::File {
-                sha256: sha256_hex(bytes),
-                mode: *mode,
-            }),
-            Content::Link(target) => Some(FileState::Symlink {
-                sha256: sha256_hex(target.as_bytes()),
-            }),
-            Content::Absent => None,
-        }
-    }
-}
-
-fn read_live(path: &Path) -> Result<Content> {
-    let read_error = |source| Error::Read {
-        path: path.to_path_buf(),
-        source,
-    };
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Content::Absent),
-        Err(err) => return Err(read_error(err)),
-    };
-    if metadata.file_type().is_symlink() {
-        let target = fs::read_link(path).map_err(read_error)?;
-        return Ok(Content::Link(target.to_string_lossy().into_owned()));
-    }
-    let bytes = fs::read(path).map_err(read_error)?;
-    Ok(Content::File(
-        bytes,
-        Mode::from_bits(metadata.permissions().mode()),
-    ))
-}
-
 /// Writes one snapshot path. The repo copy gets the mode git keeps; the real mode lives in
 /// `[modes]`.
 fn write_snapshot(target: &Path, content: &Content) -> Result<()> {
-    let write_error = |source| Error::Write {
-        path: target.to_path_buf(),
-        source,
+    let mode = match content {
+        Content::File(_, mode) => Some(mode.git_implied()),
+        _ => None,
     };
-    match content {
-        Content::File(bytes, mode) => {
-            fs_util::write_atomic_bytes(target, bytes)?;
-            let mode = fs::Permissions::from_mode(mode.git_implied().bits());
-            fs::set_permissions(target, mode).map_err(write_error)
-        }
-        Content::Link(link) => {
-            remove_if_present(target).map_err(write_error)?;
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(write_error)?;
-            }
-            symlink(link, target).map_err(write_error)
-        }
-        Content::Absent => remove_if_present(target).map_err(write_error),
-    }
-}
-
-fn remove_if_present(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+    write_content(target, content, mode)
 }
 
 fn commit_message(items: &[CaptureItem], machine: &str) -> String {
@@ -438,6 +378,8 @@ fn commit_message(items: &[CaptureItem], machine: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use super::LeftOutReason as Reason;
     use super::*;
     use crate::context::tests::{Fixture, chmod, file, write};

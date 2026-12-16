@@ -52,6 +52,21 @@ pub(crate) fn run(env: &Env, repo: &Path, args: &[&str]) -> Result<String> {
     }
 }
 
+/// Runs `git -C <dir> <args>` in the user's terminal (for merge tools), returning whether it
+/// succeeded.
+pub(crate) fn run_interactive(env: &Env, dir: &Path, args: &[&str]) -> Result<bool> {
+    let status = Command::new(&env.git)
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .map_err(|source| Error::GitNotFound {
+            path: env.git.clone(),
+            source,
+        })?;
+    Ok(status.success())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::ffi::OsString;

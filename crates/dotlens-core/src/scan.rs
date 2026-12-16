@@ -57,6 +57,15 @@ pub enum Issue {
     NotAFile(PathBuf),
 }
 
+impl Issue {
+    pub fn path(&self) -> &Path {
+        match self {
+            Issue::NonUtf8Name(path) | Issue::NotAFile(path) => path,
+            Issue::Unreadable { path, .. } => path,
+        }
+    }
+}
+
 /// Scans one entry under `home`. A target that doesn't exist yields an empty scan: that's a
 /// state for the compare, not an error. Errors are only for patterns that don't compile.
 pub fn scan(entry: &Entry, home: &Path) -> Result<Scan> {

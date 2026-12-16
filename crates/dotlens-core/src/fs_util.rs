@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use tempfile::NamedTempFile;
@@ -23,11 +24,25 @@ pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
 
 /// [`write_atomic`] for bytes.
 pub(crate) fn write_atomic_bytes(path: &Path, contents: &[u8]) -> Result<()> {
+    write_atomic_with_mode(path, contents, None)
+}
+
+/// [`write_atomic`] for bytes, with the file's mode set before it takes the place of `path`, so
+/// it never appears with the wrong permissions.
+pub(crate) fn write_atomic_with_mode(
+    path: &Path,
+    contents: &[u8],
+    mode: Option<u32>,
+) -> Result<()> {
     let write = || -> std::io::Result<()> {
         let parent = path.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let mut temp = NamedTempFile::new_in(parent)?;
         temp.write_all(contents)?;
+        if let Some(mode) = mode {
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(mode))?;
+        }
         temp.as_file().sync_all()?;
         temp.persist(path)?;
         File::open(parent)?.sync_all()?;
