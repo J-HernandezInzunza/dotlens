@@ -332,6 +332,20 @@ pub(crate) fn show_lists(table: &mut toml_edit::Table) {
         "ignore",
         toml_edit::Item::Value(ignore.unwrap_or_else(empty)),
     );
+
+    // A recipe's lists say where they came from.
+    if let Some(recipe) = table.get_mut("recipe").and_then(|item| item.as_value_mut()) {
+        let name = recipe
+            .as_inline_table()
+            .and_then(|pin| pin.get("name"))
+            .and_then(|name| name.as_str())
+            .map(String::from);
+        if let Some(name) = name {
+            recipe.decor_mut().set_suffix(format!(
+                " # lists from the {name} recipe; see it with `dotlens rules {name}`"
+            ));
+        }
+    }
 }
 
 /// `(outer, inner)` when one entry's target holds the other's.

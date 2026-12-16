@@ -351,11 +351,11 @@ impl Context {
             let table = entry_table(doc, &offer.profile, &offer.target)?;
             set_list(table, "include", &offer.include);
             set_list(table, "ignore", &offer.ignore);
-            show_lists(table);
             let mut recipe = toml_edit::InlineTable::new();
             recipe.insert("name", offer.recipe.as_str().into());
             recipe.insert("version", i64::from(offer.to).into());
             table["recipe"] = toml_edit::value(recipe);
+            show_lists(table);
             Ok(())
         })?;
         let subject = format!(
@@ -737,6 +737,11 @@ include = ["settings.json", "old.json"]
         assert_eq!(entry.include, ["settings.json", "themes/"]);
         assert_eq!(f.status()[".tool/themes/dark.json"], State::Untracked);
         assert!(ctx(&f).recipe_offers_from(&newer).is_empty());
+        assert!(
+            entry_text(&f, "~/.tool").contains("# lists from the tool recipe"),
+            "{}",
+            manifest_text(&f)
+        );
     }
 
     /// `~/.pi/agent` tracked through its recipe, with a skills folder and a theme on disk.
@@ -807,6 +812,23 @@ include = ["settings.json", "old.json"]
         assert!(
             !file.contains("include") && !file.contains("ignore"),
             "{file}"
+        );
+        assert!(Manifest::load(&f.repo).is_ok());
+    }
+
+    #[test]
+    fn a_recipe_line_says_where_its_lists_come_from() {
+        let f = setup();
+        f.live(".pi/agent/settings.json", "{}");
+
+        ctx(&f)
+            .track(&home("~/.pi/agent"), &profile("base"))
+            .unwrap();
+
+        let pi = entry_text(&f, "~/.pi/agent");
+        assert!(
+            pi.contains("version = 3 } # lists from the pi recipe; see it with `dotlens rules pi`"),
+            "{pi}"
         );
         assert!(Manifest::load(&f.repo).is_ok());
     }
