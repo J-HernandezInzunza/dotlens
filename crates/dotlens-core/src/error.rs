@@ -1,4 +1,7 @@
+use std::io;
 use std::path::PathBuf;
+
+use crate::paths::{HomePath, ProfileName};
 
 /// Every failure the engine reports. Frontends decide how to show them.
 #[derive(Debug, thiserror::Error)]
@@ -8,6 +11,91 @@ pub enum Error {
 
     #[error("HOME must be an absolute path, got `{0}`")]
     HomeNotAbsolute(PathBuf),
+
+    #[error("can't read `{path}`")]
+    Read { path: PathBuf, source: io::Error },
+
+    #[error("can't write `{path}`")]
+    Write { path: PathBuf, source: io::Error },
+
+    #[error("`{path}` isn't valid: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+
+    #[error("can't serialize `{path}`: {source}")]
+    Serialize {
+        path: PathBuf,
+        source: toml::ser::Error,
+    },
+
+    #[error("`{path}` is version {found}; this dotlens reads version {supported}. Upgrade dotlens")]
+    UnsupportedVersion {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
+
+    #[error("`{path}` has problems:{}", bullets(problems))]
+    InvalidManifest {
+        path: PathBuf,
+        problems: Vec<Problem>,
+    },
+
+    #[error("`{path}` has problems:{}", bullets(problems))]
+    InvalidMachineConfig {
+        path: PathBuf,
+        problems: Vec<Problem>,
+    },
+}
+
+/// One thing wrong in an otherwise parseable manifest or machine config.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Problem {
+    #[error("`{target}` uses profile `{profile}`, which isn't under [profiles]")]
+    UndeclaredProfile {
+        profile: ProfileName,
+        target: HomePath,
+    },
+
+    #[error("`{profile}` tracks `{target}` twice")]
+    DuplicateEntry {
+        profile: ProfileName,
+        target: HomePath,
+    },
+
+    #[error("`{profile}` tracks `{inner}` inside `{outer}`; track one or the other")]
+    NestedEntries {
+        profile: ProfileName,
+        outer: HomePath,
+        inner: HomePath,
+    },
+
+    #[error("profile `{0}` isn't in dotlens.toml")]
+    UnknownProfile(ProfileName),
+
+    #[error("profile `{0}` is listed twice")]
+    ProfileListedTwice(ProfileName),
+
+    #[error("`{first}` and `{second}` both hold `{target}`")]
+    SameTarget {
+        first: ProfileName,
+        second: ProfileName,
+        target: HomePath,
+    },
+
+    #[error("`{outer_profile}` holds `{outer}`, which contains `{inner_profile}`'s `{inner}`")]
+    TargetInside {
+        outer_profile: ProfileName,
+        outer: HomePath,
+        inner_profile: ProfileName,
+        inner: HomePath,
+    },
+}
+
+fn bullets(problems: &[Problem]) -> String {
+    problems.iter().map(|p| format!("\n  - {p}")).collect()
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

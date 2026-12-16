@@ -1,0 +1,495 @@
+//! `dotlens.toml` at the data repo root: profiles, tracked entries, mode
+//! exceptions and allowed secret findings.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::fs_util;
+use crate::paths::{HomePath, Mode, ProfileName};
+use crate::{Error, Problem, Result};
+
+pub const MANIFEST_FILE: &str = "dotlens.toml";
+pub const MANIFEST_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u32,
+    #[serde(default)]
+    pub profiles: BTreeMap<ProfileName, Profile>,
+    #[serde(default, rename = "entry", skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<Entry>,
+    /// Keyed by repo path (`base/.ssh/config`), only where the mode differs from what git
+    /// implies (0644, or 0755 with the exec bit).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modes: BTreeMap<String, Mode>,
+    #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+    pub secrets: Secrets,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub profile: ProfileName,
+    pub target: HomePath,
+    /// Reserved for per-OS targets (VS Code's folder differs on Linux): parsed and checked, not
+    /// used yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_linux: Option<HomePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<RecipePin>,
+    /// The recipe's allowlist, pinned at track time, so a newer dotlens never silently changes
+    /// what's captured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+}
+
+impl Entry {
+    /// Where this entry's snapshot lives in the data repo: `<profile>/<target without ~/>`.
+    pub fn snapshot_path(&self) -> String {
+        format!("{}/{}", self.profile, self.target.relative())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipePin {
+    pub name: String,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secrets {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<AllowedSecret>,
+}
+
+impl Secrets {
+    fn is_empty(&self) -> bool {
+        self.allow.is_empty()
+    }
+}
+
+/// One secret-scan finding the user accepted, by fingerprint; never the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedSecret {
+    pub file: String,
+    pub rule: String,
+    pub fingerprint: String,
+}
+
+impl Manifest {
+    pub fn new() -> Manifest {
+        Manifest {
+            version: MANIFEST_VERSION,
+            profiles: BTreeMap::new(),
+            entries: Vec::new(),
+            modes: BTreeMap::new(),
+            secrets: Secrets::default(),
+        }
+    }
+
+    pub fn path(repo: &Path) -> PathBuf {
+        repo.join(MANIFEST_FILE)
+    }
+
+    /// Reads and validates `<repo>/dotlens.toml`.
+    pub fn load(repo: &Path) -> Result<Manifest> {
+        let path = Manifest::path(repo);
+        let text = fs_util::read(&path)?;
+        let parse_error = |source| Error::Parse {
+            path: path.clone(),
+            source,
+        };
+
+        let VersionOnly { version } = toml::from_str(&text).map_err(parse_error)?;
+        if version != MANIFEST_VERSION {
+            return Err(Error::UnsupportedVersion {
+                path,
+                found: version,
+                supported: MANIFEST_VERSION,
+            });
+        }
+
+        let manifest: Manifest = toml::from_str(&text).map_err(parse_error)?;
+        let problems = manifest.problems();
+        if problems.is_empty() {
+            Ok(manifest)
+        } else {
+            Err(Error::InvalidManifest { path, problems })
+        }
+    }
+
+    /// Writes `<repo>/dotlens.toml` atomically. This rewrites the whole file, so comments are lost;
+    /// it's meant for creating the manifest.
+    pub fn save(&self, repo: &Path) -> Result<()> {
+        let path = Manifest::path(repo);
+        let text = toml::to_string(self).map_err(|source| Error::Serialize {
+            path: path.clone(),
+            source,
+        })?;
+        fs_util::write_atomic(&path, &text)
+    }
+
+    /// Checks what parsing can't: every problem at once, so a hand-edited file is fixed in one go.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            if !self.profiles.contains_key(&entry.profile) {
+                problems.push(Problem::UndeclaredProfile {
+                    profile: entry.profile.clone(),
+                    target: entry.target.clone(),
+                });
+            }
+            for earlier in self.entries[..i]
+                .iter()
+                .filter(|e| e.profile == entry.profile)
+            {
+                if earlier.target == entry.target {
+                    problems.push(Problem::DuplicateEntry {
+                        profile: entry.profile.clone(),
+                        target: entry.target.clone(),
+                    });
+                } else if let Some((outer, inner)) = nesting(earlier, entry) {
+                    problems.push(Problem::NestedEntries {
+                        profile: entry.profile.clone(),
+                        outer: outer.target.clone(),
+                        inner: inner.target.clone(),
+                    });
+                }
+            }
+        }
+        problems
+    }
+}
+
+/// `(outer, inner)` when one entry's target holds the other's.
+pub(crate) fn nesting<'a>(a: &'a Entry, b: &'a Entry) -> Option<(&'a Entry, &'a Entry)> {
+    if a.target.contains(&b.target) {
+        Some((a, b))
+    } else if b.target.contains(&a.target) {
+        Some((b, a))
+    } else {
+        None
+    }
+}
+
+/// Read first, so a newer manifest is refused before its unknown fields are.
+#[derive(Deserialize)]
+struct VersionOnly {
+    version: u32,
+}
+
+impl Default for Manifest {
+    fn default() -> Self {
+        Manifest::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const FULL: &str = r#"
+version = 1
+
+[profiles.base]
+description = "Every machine"
+
+[profiles.pi]
+
+# A single file.
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+
+[[entry]]
+profile = "pi"
+target = "~/.pi/agent"
+recipe = { name = "pi", version = 1 }
+include = ["settings.json", "extensions/"]
+ignore = ["extensions/**/node_modules/"]
+
+[[entry]]
+profile = "base"
+target = "~/Library/Application Support/Code/User"
+target_linux = "~/.config/Code/User"
+
+[modes]
+"base/.ssh/config" = "0600"
+
+[[secrets.allow]]
+file = "base/.zshrc"
+rule = "generic-api-key"
+fingerprint = "sha256:9f2c"
+"#;
+
+    fn repo_with(manifest: &str) -> TempDir {
+        let repo = TempDir::new().unwrap();
+        fs::write(repo.path().join(MANIFEST_FILE), manifest).unwrap();
+        repo
+    }
+
+    fn load(manifest: &str) -> Result<Manifest> {
+        Manifest::load(repo_with(manifest).path())
+    }
+
+    fn problems_of(manifest: &str) -> Vec<String> {
+        match load(manifest) {
+            Err(Error::InvalidManifest { problems, .. }) => {
+                problems.iter().map(ToString::to_string).collect()
+            }
+            other => panic!("expected InvalidManifest, got {other:?}"),
+        }
+    }
+
+    fn parse_error_of(manifest: &str) -> String {
+        match load(manifest) {
+            Err(err @ Error::Parse { .. }) => err.to_string(),
+            other => panic!("expected Parse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loads_a_full_manifest() {
+        let manifest = load(FULL).unwrap();
+
+        assert_eq!(manifest.profiles.len(), 2);
+        assert_eq!(manifest.entries.len(), 3);
+        let pi = &manifest.entries[1];
+        assert_eq!(pi.snapshot_path(), "pi/.pi/agent");
+        assert_eq!(
+            pi.recipe,
+            Some(RecipePin {
+                name: "pi".into(),
+                version: 1
+            })
+        );
+        assert_eq!(pi.include, ["settings.json", "extensions/"]);
+        assert_eq!(manifest.modes["base/.ssh/config"].bits(), 0o600);
+        assert_eq!(manifest.secrets.allow[0].rule, "generic-api-key");
+        assert_eq!(
+            manifest.entries[2]
+                .target_linux
+                .as_ref()
+                .unwrap()
+                .relative(),
+            ".config/Code/User"
+        );
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let manifest = load(FULL).unwrap();
+        let repo = TempDir::new().unwrap();
+
+        manifest.save(repo.path()).unwrap();
+
+        assert_eq!(Manifest::load(repo.path()).unwrap(), manifest);
+    }
+
+    #[test]
+    fn an_empty_manifest_round_trips() {
+        let repo = TempDir::new().unwrap();
+
+        Manifest::new().save(repo.path()).unwrap();
+
+        assert_eq!(Manifest::load(repo.path()).unwrap(), Manifest::new());
+    }
+
+    #[test]
+    fn save_replaces_an_existing_manifest() {
+        let repo = repo_with(FULL);
+
+        Manifest::new().save(repo.path()).unwrap();
+
+        assert_eq!(Manifest::load(repo.path()).unwrap(), Manifest::new());
+    }
+
+    #[test]
+    fn missing_manifest_is_a_read_error_naming_the_path() {
+        let repo = TempDir::new().unwrap();
+
+        let err = Manifest::load(repo.path()).unwrap_err();
+
+        assert!(matches!(&err, Error::Read { path, .. } if path.ends_with(MANIFEST_FILE)));
+    }
+
+    #[test]
+    fn unknown_profile_is_named() {
+        let problems = problems_of(
+            r#"
+version = 1
+[profiles.base]
+[[entry]]
+profile = "work"
+target = "~/.gitconfig"
+"#,
+        );
+
+        assert_eq!(
+            problems,
+            ["`~/.gitconfig` uses profile `work`, which isn't under [profiles]"]
+        );
+    }
+
+    #[test]
+    fn duplicate_entry_is_named() {
+        let problems = problems_of(
+            r#"
+version = 1
+[profiles.base]
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+"#,
+        );
+
+        assert_eq!(problems, ["`base` tracks `~/.zshrc` twice"]);
+    }
+
+    #[test]
+    fn same_target_in_two_profiles_is_allowed() {
+        let manifest = load(
+            r#"
+version = 1
+[profiles.work]
+[profiles.personal]
+[[entry]]
+profile = "work"
+target = "~/.gitconfig"
+[[entry]]
+profile = "personal"
+target = "~/.gitconfig"
+"#,
+        );
+
+        assert!(manifest.is_ok(), "{manifest:?}");
+    }
+
+    #[test]
+    fn nested_entries_in_one_profile_are_named() {
+        let problems = problems_of(
+            r#"
+version = 1
+[profiles.pi]
+[[entry]]
+profile = "pi"
+target = "~/.pi/agent"
+[[entry]]
+profile = "pi"
+target = "~/.pi"
+"#,
+        );
+
+        assert_eq!(
+            problems,
+            ["`pi` tracks `~/.pi/agent` inside `~/.pi`; track one or the other"]
+        );
+    }
+
+    #[test]
+    fn every_problem_is_reported_at_once() {
+        let problems = problems_of(
+            r#"
+version = 1
+[profiles.base]
+[[entry]]
+profile = "work"
+target = "~/.gitconfig"
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+"#,
+        );
+
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    // Checked before the rest, so a newer manifest says "upgrade" rather than listing fields
+    // this version doesn't know.
+    #[test]
+    fn newer_version_is_refused_before_its_fields() {
+        let err = load("version = 2\n[future]\nthing = true\n").unwrap_err();
+
+        assert!(
+            matches!(err, Error::UnsupportedVersion { found: 2, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn target_outside_home_fails_with_its_line() {
+        let err = parse_error_of(
+            r#"
+version = 1
+[profiles.base]
+[[entry]]
+profile = "base"
+target = "/etc/hosts"
+"#,
+        );
+
+        assert!(err.contains("/etc/hosts"), "{err}");
+        assert!(err.contains("line 6"), "{err}");
+    }
+
+    #[test]
+    fn bad_mode_fails_with_its_line() {
+        let err = parse_error_of(
+            r#"
+version = 1
+[modes]
+"base/.ssh/config" = "rw-------"
+"#,
+        );
+
+        assert!(err.contains("rw-------"), "{err}");
+        assert!(err.contains("line 4"), "{err}");
+    }
+
+    #[test]
+    fn unsafe_profile_name_fails_to_parse() {
+        let err = parse_error_of("version = 1\n[profiles.\"..\"]\n");
+
+        assert!(err.contains(".."), "{err}");
+    }
+
+    #[test]
+    fn unknown_fields_fail_so_typos_surface() {
+        let err = parse_error_of(
+            r#"
+version = 1
+[profiles.base]
+[[entry]]
+profile = "base"
+taget = "~/.zshrc"
+"#,
+        );
+
+        assert!(err.contains("taget"), "{err}");
+    }
+}
