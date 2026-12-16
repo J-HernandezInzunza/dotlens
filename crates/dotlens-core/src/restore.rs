@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::backup::{self, BackupEntry};
-use crate::capture::{Adopt, Pick, adopts};
+use crate::capture::{Adopt, Pick, adopts, record_adopts};
 use crate::compare::{Action, FileState};
 use crate::content::{Content, read_live, write_content};
 use crate::context::Context;
@@ -251,9 +251,7 @@ impl Context {
                 at,
             );
         }
-        for adopt in &plan.adopt {
-            state.record(&adopt.repo_path, adopt.state.clone(), &now, Op::Adopt, at);
-        }
+        record_adopts(&mut state, &plan.adopt, &now, at);
         state.save(&self.env, &lock)?;
         self.state = state;
         backup::prune(&self.env)?;

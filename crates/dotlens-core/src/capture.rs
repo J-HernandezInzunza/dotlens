@@ -5,13 +5,15 @@
 use std::fs;
 use std::path::Path;
 
-use crate::compare::{Action, FileState, State};
+use std::time::SystemTime;
+
+use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live, write_content};
 use crate::context::{Context, Status};
 use crate::manifest::{MANIFEST_FILE, Manifest, edit_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
-use crate::state::{Op, StateLock};
+use crate::state::{Op, StateLock, SyncState};
 use crate::{Error, Result, git};
 
 /// Warn above this; the plan shows the size.
@@ -229,19 +231,22 @@ impl Context {
             commit = Some(self.head()?);
         }
 
+        // Onto the state as saved now, under the lock, not the one this context loaded.
+        let mut state = self.reload_state()?;
         let at = self.env.clock.now();
         let recorded_at = commit.as_deref().unwrap_or(&plan.head);
         for item in &plan.items {
-            let op = Op::Capture;
-            self.state
-                .record(&item.repo_path, item.live.clone(), recorded_at, op, at);
+            state.record(
+                &item.repo_path,
+                item.live.clone(),
+                recorded_at,
+                Op::Capture,
+                at,
+            );
         }
-        for adopt in &plan.adopt {
-            let op = Op::Adopt;
-            self.state
-                .record(&adopt.repo_path, adopt.state.clone(), recorded_at, op, at);
-        }
-        self.state.save(&self.env, &lock)?;
+        record_adopts(&mut state, &plan.adopt, recorded_at, at);
+        state.save(&self.env, &lock)?;
+        self.state = state;
         self.manifest = Manifest::load(&self.repo)?;
 
         Ok(CaptureOutcome {
@@ -341,6 +346,21 @@ pub(crate) fn adopts(status: &Status) -> Vec<Adopt> {
             state: file.live.clone(),
         })
         .collect()
+}
+
+/// Records each adopt whose base isn't already what it would record. Another run may have
+/// recorded a capture or restore of the same content since the plan; that record stays.
+pub(crate) fn record_adopts(state: &mut SyncState, adopts: &[Adopt], commit: &str, at: SystemTime) {
+    for adopt in adopts {
+        let already = match (state.base(&adopt.repo_path), &adopt.state) {
+            (Base::Present(base), Some(adopt)) => base == adopt,
+            (Base::Missing, None) => true,
+            _ => false,
+        };
+        if !already {
+            state.record(&adopt.repo_path, adopt.state.clone(), commit, Op::Adopt, at);
+        }
+    }
 }
 
 const CAPTURE_ACTIONS: [Action; 5] = [
@@ -793,6 +813,33 @@ target = "~/.config/app"
 
         assert!(plan.left_out.is_empty());
         assert_eq!(plan.items.len(), 1);
+    }
+
+    // Two dotlens runs: one loads, another restores, then the first captures. The restore's
+    // records must survive.
+    #[test]
+    fn a_capture_keeps_records_saved_by_another_run_since_it_loaded() {
+        let f = setup();
+        commit_snapshot(&f, "restored", "theirs");
+        f.live(".config/app/captured", "mine");
+        let mut early = ctx(&f);
+
+        let mut other = ctx(&f);
+        let plan = other
+            .plan_restore(&[pick("restored", Action::Restore)], &[])
+            .unwrap();
+        other.apply_restore(plan).unwrap();
+        // Edited after the restore, so the early run's stale view has nothing to adopt there.
+        f.live(".config/app/restored", "edited");
+        let plan = early
+            .plan_capture(&[pick("captured", Action::Track)])
+            .unwrap();
+        early.apply_capture(plan).unwrap();
+
+        let entries = &ctx(&f).state.entries;
+        let restored = entries.get("base/.config/app/restored");
+        assert_eq!(restored.map(|r| r.op), Some(Op::Restore), "{entries:?}");
+        assert!(entries.contains_key("base/.config/app/captured"));
     }
 
     #[test]
