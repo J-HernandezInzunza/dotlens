@@ -6,6 +6,7 @@ mod commit;
 pub mod compare;
 mod content;
 pub mod context;
+pub mod diff;
 pub mod env;
 pub mod error;
 mod fs_util;
@@ -27,6 +28,7 @@ pub use capture::{
 };
 pub use compare::{Action, Base, FileState, State, classify};
 pub use context::{Context, FileStatus, Status};
+pub use diff::{Direction, FileDiff, Hunk, Line, LineKind, Side};
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
