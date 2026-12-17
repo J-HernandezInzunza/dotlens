@@ -6,6 +6,8 @@ use std::fs;
 
 use std::time::SystemTime;
 
+use serde::Serialize;
+
 use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live};
@@ -75,7 +77,8 @@ pub struct CaptureItem {
     pub warnings: Vec<Warning>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Warning {
     Large {
         bytes: u64,
@@ -90,7 +93,8 @@ pub struct LeftOut {
     pub reason: LeftOutReason,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LeftOutReason {
     /// Findings not allowed in `[[secrets.allow]]`.
     Secrets(Vec<Finding>),

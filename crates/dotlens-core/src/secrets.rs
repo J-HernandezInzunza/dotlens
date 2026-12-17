@@ -5,12 +5,13 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::manifest::AllowedSecret;
 
 /// One line that looks like it holds a secret. Never holds the value itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
     pub rule: &'static str,
     /// 1-based.

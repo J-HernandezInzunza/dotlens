@@ -2,6 +2,9 @@
 //! this machine, and pull only fast-forwards, so a pull never makes a merge for the user to sort
 //! out inside their config.
 
+use jiff::Timestamp;
+use serde::Serialize;
+
 use crate::context::Context;
 use crate::git::RepoState;
 use crate::secrets::{Finding, scan_text};
@@ -53,15 +56,19 @@ impl PushPlan {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommitInfo {
     pub id: String,
     pub subject: String,
     /// The `Machine:` trailer, when the commit has one.
     pub machine: Option<String>,
+    /// When the change was made (the author date).
+    pub time: Timestamp,
+    /// Paths in the data repo the commit changes; a merge's against its first parent.
+    pub files: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushFinding {
     pub commit: String,
     /// The path in the data repo.
@@ -234,25 +241,49 @@ impl Context {
 
     /// Commits selected by `range` (rev-list arguments), oldest first.
     fn commits(&self, range: &[&str]) -> Result<Vec<CommitInfo>> {
-        let format = "--format=%H%x1f%s%x1f%(trailers:key=Machine,valueonly,separator=%x2C)%x1e";
-        let mut args = vec!["log", "--reverse", format];
+        // Each record: a separator, the fields, then the changed paths one per line.
+        let format =
+            "--format=%x1e%H%x1f%at%x1f%s%x1f%(trailers:key=Machine,valueonly,separator=%x2C)%x1f";
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "--reverse",
+            "--name-only",
+            "--diff-merges=first-parent",
+            format,
+        ];
         args.extend(range);
         let output = git::run(&self.env, &self.repo, &args)?;
         Ok(output
             .split('\x1e')
             .filter_map(|record| {
-                let mut fields = record.trim_start_matches('\n').split('\x1f');
+                let mut fields = record.split('\x1f');
                 let id = fields.next().filter(|id| !id.is_empty())?.to_string();
+                let time = fields
+                    .next()
+                    .and_then(|seconds| seconds.parse().ok())
+                    .and_then(|seconds| Timestamp::from_second(seconds).ok())
+                    .unwrap_or(Timestamp::UNIX_EPOCH);
                 let subject = fields.next().unwrap_or_default().to_string();
                 let machine = fields
                     .next()
                     .map(str::trim)
                     .filter(|machine| !machine.is_empty())
                     .map(String::from);
+                let files = fields
+                    .next()
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| !line.is_empty())
+                    .map(String::from)
+                    .collect();
                 Some(CommitInfo {
                     id,
                     subject,
                     machine,
+                    time,
+                    files,
                 })
             })
             .collect())
