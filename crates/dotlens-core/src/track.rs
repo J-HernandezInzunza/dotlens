@@ -14,7 +14,7 @@ use crate::manifest::{
     show_lists,
 };
 use crate::paths::{HomePath, ProfileName};
-use crate::recipes::{Recipe, mixed_files, recipe_for};
+use crate::recipes::{Recipe, mixed_files, recipe_for, recipes};
 use crate::rules::Rules;
 use crate::scan::{ItemKind, scan};
 use crate::{Error, Result, git};
@@ -73,6 +73,15 @@ pub struct RecipeOffer {
     ignore: Vec<String>,
 }
 
+/// Folders many tools share, and the folders holding them: like home, never tracked as a whole
+/// for one path inside.
+const SHARED_PLACES: &[&str] = &[
+    ".config",
+    ".local/share",
+    ".local/state",
+    "Library/Application Support",
+];
+
 impl Context {
     /// Adds `target` to `profile` in the manifest and commits it. A folder with a built-in
     /// recipe gets the recipe's lists pinned. Refuses, changing nothing, when the built-in
@@ -108,6 +117,9 @@ impl Context {
             Err(source) => return Err(Error::Read { path: live, source }),
         };
         let is_dir = metadata.is_dir();
+        if let Some(folder) = self.allowlist_folder(target) {
+            return self.track_in_folder(&folder, target, is_dir, profile);
+        }
         let recipe = recipe_for(target).filter(|_| is_dir);
         let entry = Entry {
             profile: profile.clone(),
@@ -148,6 +160,99 @@ impl Context {
             commit,
             warnings,
             added: None,
+            available,
+        })
+    }
+
+    /// The folder that becomes an entry when `path`, outside every tracked folder, is tracked:
+    /// the first folder below home that isn't a shared config place, holds no entry (of any
+    /// profile) and holds no recipe's folder. A recipe's folder is always its own entry. `None`
+    /// when there's no such folder above `path`: it gets an entry of its own.
+    fn allowlist_folder(&self, path: &HomePath) -> Option<HomePath> {
+        let recipe_folders: Vec<&str> = recipes()
+            .iter()
+            .flat_map(|recipe| std::iter::once(&recipe.target).chain(&recipe.target_linux))
+            .map(String::as_str)
+            .collect();
+        let holds = |folder: &str, inner: &str| inner.starts_with(&format!("{folder}/"));
+        let parts: Vec<&str> = path.relative().split('/').collect();
+        (1..parts.len())
+            .map(|depth| parts[..depth].join("/"))
+            .find(|folder| {
+                let shared = SHARED_PLACES
+                    .iter()
+                    .any(|place| place == folder || holds(folder, place));
+                let holds_entries = self.manifest.entries.iter().any(|entry| {
+                    let target = entry.target.relative();
+                    target == folder || holds(folder, target)
+                });
+                let holds_recipe = recipe_folders.iter().any(|inner| holds(folder, inner));
+                !shared && !holds_entries && !holds_recipe
+            })
+            .and_then(|folder| HomePath::try_from(format!("~/{folder}")).ok())
+    }
+
+    /// Tracks `path` by writing an entry for `folder` around it that takes only `path`: an
+    /// allowlist, or the folder's recipe with `path` added when the recipe's list doesn't cover
+    /// it. One commit, named for `path`.
+    fn track_in_folder(
+        &mut self,
+        folder: &HomePath,
+        path: &HomePath,
+        is_dir: bool,
+        profile: &ProfileName,
+    ) -> Result<TrackOutcome> {
+        let home = &self.env.home;
+        let live = path.under(home);
+        let inside = &path.relative()[folder.relative().len() + 1..];
+        let pattern = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let recipe = recipe_for(folder);
+        let mut entry = Entry {
+            profile: profile.clone(),
+            target: folder.clone(),
+            target_linux: recipe
+                .and_then(|r| r.target_linux.as_ref())
+                .and_then(|linux| HomePath::try_from(format!("~/{linux}")).ok()),
+            recipe: recipe.map(|r| RecipePin {
+                name: r.name.clone(),
+                version: r.version,
+            }),
+            include: recipe
+                .map(|r| r.include.clone())
+                .unwrap_or_else(|| vec![pattern.clone()]),
+            added: Vec::new(),
+            ignore: recipe.map(|r| r.ignore.clone()).unwrap_or_default(),
+        };
+        if Rules::for_entry(&entry, home, true)?.excludes(&live, is_dir) {
+            return Err(Error::TargetDenied(path.clone()));
+        }
+        let mut added = None;
+        if !Rules::for_entry(&entry, home, true)?.includes_path(&live, is_dir) {
+            entry.added.push(pattern.clone());
+            added = Some(pattern);
+        }
+
+        let mut manifest = self.manifest.clone();
+        manifest.entries.push(entry.clone());
+        let problems = manifest.problems();
+        if !problems.is_empty() {
+            return Err(Error::InvalidManifest {
+                path: Manifest::path(&self.repo),
+                problems,
+            });
+        }
+        self.config.check_profiles(&manifest, &self.env)?;
+
+        let rules = Rules::for_entry(&entry, home, true)?;
+        let warnings = self.track_warnings(&entry, &rules)?;
+        let text = edited(&self.repo, |doc| push_entry(doc, &entry, true))?;
+        let commit = self.commit_manifest(&text, &format!("Track {path} in {profile}"))?;
+        let available = self.available(&entry);
+        Ok(TrackOutcome {
+            entry,
+            commit,
+            warnings,
+            added,
             available,
         })
     }
@@ -204,9 +309,15 @@ impl Context {
         if Rules::for_entry(&updated, home, true)?.ignored_by_entry(&live, is_dir) {
             updated.ignore.push(format!("!/{pattern}"));
         }
+        // An allowlist takes the path: a recipe's in `added`, beside the recipe's list; a plain
+        // allowlist in its own `include`.
         let added = (!entry.include.is_empty() && !included).then(|| pattern.clone());
         if let Some(pattern) = &added {
-            updated.added.push(pattern.clone());
+            if entry.recipe.is_some() {
+                updated.added.push(pattern.clone());
+            } else {
+                updated.include.push(pattern.clone());
+            }
         }
         if has_files(&live) && !self.tracks_under(&updated, path)? {
             return Err(Error::StillIgnored {
@@ -229,6 +340,7 @@ impl Context {
             .collect();
         let text = edited(&self.repo, |doc| {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
+            set_list(table, "include", &updated.include);
             set_list(table, "added", &updated.added);
             set_list(table, "ignore", &updated.ignore);
             show_lists(table);
@@ -1206,6 +1318,182 @@ include = ["settings.json", "old.json"]
         assert!(
             !f.status()
                 .contains_key(".config/app/skills/review/SKILL.md")
+        );
+    }
+
+    fn last_entry(f: &Fixture) -> Entry {
+        Manifest::load(&f.repo).unwrap().entries.pop().unwrap()
+    }
+
+    #[test]
+    fn a_file_in_an_untracked_folder_tracks_the_folder_with_an_allowlist() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13")
+            .live(".config/ghostty/themes/dusk", "bg = 0");
+
+        ctx(&f)
+            .track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.config/ghostty"));
+        assert_eq!(entry.include, ["config"]);
+        assert!(
+            entry.ignore.is_empty() && entry.recipe.is_none(),
+            "{entry:?}"
+        );
+        let text = manifest_text(&f);
+        assert!(
+            text.contains("target = \"~/.config/ghostty\"\ninclude = [\"config\"]\nignore = []"),
+            "{text}"
+        );
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(message.trim(), "Track ~/.config/ghostty/config in base");
+        let status = f.status();
+        assert_eq!(status[".config/ghostty/config"], State::Untracked);
+        assert!(!status.contains_key(".config/ghostty/themes/dusk"));
+    }
+
+    #[test]
+    fn tracking_more_in_an_allowlist_folder_adds_to_its_include() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13")
+            .live(".config/ghostty/themes/dusk", "bg = 0")
+            .live(".config/ghostty/notes.txt", "x");
+        ctx(&f)
+            .track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+
+        ctx(&f)
+            .track(&home("~/.config/ghostty/themes"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.include, ["config", "themes/"]);
+        assert!(entry.added.is_empty(), "{entry:?}");
+        let status = f.status();
+        assert!(status.contains_key(".config/ghostty/themes/dusk"));
+        assert!(!status.contains_key(".config/ghostty/notes.txt"));
+    }
+
+    #[test]
+    fn the_allowlist_folder_is_the_first_below_home_shared_places_and_folders_with_entries() {
+        let manifest =
+            format!("{MANIFEST}\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool/inner/cfg\"\n");
+        for (path, target, include) in [
+            (
+                ".config/tool/sub/deep/file",
+                "~/.config/tool",
+                "sub/deep/file",
+            ),
+            (
+                ".local/share/app/state.toml",
+                "~/.local/share/app",
+                "state.toml",
+            ),
+            (
+                "Library/Application Support/App/prefs.json",
+                "~/Library/Application Support/App",
+                "prefs.json",
+            ),
+            (".tool/other/x.toml", "~/.tool/other", "x.toml"),
+            (".dots/a/b.toml", "~/.dots", "a/b.toml"),
+        ] {
+            let f = Fixture::new(&manifest, &["base"]);
+            f.live(".tool/inner/cfg", "x").live(path, "x");
+
+            ctx(&f)
+                .track(&home(&format!("~/{path}")), &profile("base"))
+                .unwrap();
+
+            let entry = last_entry(&f);
+            assert_eq!(entry.target, home(target), "{path}");
+            assert_eq!(entry.include, [include], "{path}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_home_a_shared_place_or_a_folder_with_entries_stays_a_file_entry() {
+        let manifest =
+            format!("{MANIFEST}\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool/inner/cfg\"\n");
+        for path in [
+            ".zshrc",
+            ".config/starship.toml",
+            ".tool/top.toml",
+            ".local/bin-config",
+            // ~/.pi holds the pi recipe's folder, which stays an entry of its own.
+            ".pi/other.toml",
+        ] {
+            let f = Fixture::new(&manifest, &["base"]);
+            f.live(".tool/inner/cfg", "x").live(path, "x");
+
+            ctx(&f)
+                .track(&home(&format!("~/{path}")), &profile("base"))
+                .unwrap();
+
+            let entry = last_entry(&f);
+            assert_eq!(entry.target, home(&format!("~/{path}")), "{path}");
+            assert!(entry.include.is_empty(), "{path}: {entry:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_an_untracked_folder_is_added_with_a_trailing_slash() {
+        let f = setup();
+        f.live(".dots/nvim/init.lua", "x").live(".dots/zsh/rc", "x");
+
+        ctx(&f)
+            .track(&home("~/.dots/nvim"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.dots"));
+        assert_eq!(entry.include, ["nvim/"]);
+        let status = f.status();
+        assert!(status.contains_key(".dots/nvim/init.lua"));
+        assert!(!status.contains_key(".dots/zsh/rc"));
+    }
+
+    #[test]
+    fn an_allowlist_folder_never_holds_another_chosen_profiles_entry() {
+        let manifest = format!(
+            "{MANIFEST}\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.config/ghostty/config\"\n"
+        );
+        let f = Fixture::new(&manifest, &["base", "work"]);
+        f.live(".config/ghostty/config", "x")
+            .live(".config/ghostty/themes/dusk", "x");
+
+        ctx(&f)
+            .track(&home("~/.config/ghostty/themes/dusk"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.config/ghostty/themes"));
+        assert_eq!(entry.include, ["dusk"]);
+        // The two profiles still load together: no entry holds another.
+        Context::load(f.env.clone()).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_an_untracked_recipe_folder_tracks_the_folder_with_its_recipe() {
+        let f = setup();
+        f.live(".pi/agent/settings.json", "{}")
+            .live(".pi/agent/prompts/review.md", "x");
+
+        ctx(&f)
+            .track(&home("~/.pi/agent/prompts/review.md"), &profile("base"))
+            .unwrap();
+
+        let pi = crate::recipes::recipe_for(&home("~/.pi/agent")).unwrap();
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.pi/agent"));
+        assert_eq!(entry.recipe.as_ref().map(|r| r.name.as_str()), Some("pi"));
+        assert_eq!(entry.include, pi.include);
+        assert_eq!(entry.added, ["prompts/review.md"]);
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            message.trim(),
+            "Track ~/.pi/agent/prompts/review.md in base"
         );
     }
 

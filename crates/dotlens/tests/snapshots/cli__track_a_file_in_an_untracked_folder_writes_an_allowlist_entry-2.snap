@@ -1,0 +1,6 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: more
+---
+Tracking ~/.config/ghostty/themes in base, as part of ~/.config/ghostty.
+Capture its files with `dotlens capture`.

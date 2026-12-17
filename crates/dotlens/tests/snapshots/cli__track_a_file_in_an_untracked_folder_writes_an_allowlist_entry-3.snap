@@ -1,0 +1,13 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: fx.manifest()
+---
+version = 1
+
+[profiles.base]
+
+[[entry]]
+profile = "base"
+target = "~/.config/ghostty"
+include = ["config", "themes/"]
+ignore = []

@@ -270,6 +270,46 @@ fn track_inside_a_recipe_folder_opts_in_and_ignore_takes_it_back() {
 }
 
 #[test]
+fn track_a_file_in_an_untracked_folder_writes_an_allowlist_entry() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".config/ghostty/config", "font-size = 13\n")
+        .live(".config/ghostty/themes/dusk", "bg = 0\n");
+
+    let tracked = fx.ok(&["track", "~/.config/ghostty/config"]);
+    let more = fx.ok(&["track", "~/.config/ghostty/themes"]);
+
+    insta::assert_snapshot!(tracked);
+    insta::assert_snapshot!(more);
+    insta::assert_snapshot!(fx.manifest());
+}
+
+#[test]
+fn track_inside_an_ignored_folder_adds_an_exception() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".config/app/a.toml", "a\n")
+        .live(".config/app/skills/review/SKILL.md", "# Review\n")
+        .live(".config/app/skills/other/SKILL.md", "# Other\n");
+    fx.ok(&["track", "~/.config/app"]);
+    fx.ok(&["ignore", "~/.config/app/skills"]);
+
+    let out = fx.ok(&["track", "~/.config/app/skills/review"]);
+    let status = fx.ok(&["status"]);
+
+    insta::assert_snapshot!(out);
+    assert!(
+        fx.manifest()
+            .contains("ignore = [\"/skills/\", \"!/skills/review/\"]"),
+        "{}",
+        fx.manifest()
+    );
+    assert!(
+        status.contains("~/.config/app/skills/review/SKILL.md"),
+        "{status}"
+    );
+    assert!(!status.contains("other"), "{status}");
+}
+
+#[test]
 fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
     let fx = Fixture::new(
         "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",

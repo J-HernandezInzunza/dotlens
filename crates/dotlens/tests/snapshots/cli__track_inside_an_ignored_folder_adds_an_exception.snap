@@ -1,0 +1,6 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Tracking ~/.config/app/skills/review in base, as part of ~/.config/app.
+Capture its files with `dotlens capture`.

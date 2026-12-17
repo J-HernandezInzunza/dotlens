@@ -321,7 +321,9 @@ pub(crate) fn show_lists(table: &mut toml_edit::Table) {
             .set_suffix(" # empty: everything in the folder");
     }
     table.insert("include", toml_edit::Item::Value(include));
-    if allowlist
+    // Opt-ins beyond a recipe's list go in `added`; a plain allowlist grows its own `include`.
+    let recipe = table.contains_key("recipe");
+    if allowlist && recipe
         || added
             .as_ref()
             .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
