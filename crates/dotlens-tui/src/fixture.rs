@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use dotlens_core::secrets::Finding;
 use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
 use dotlens_core::{
-    FileDiff, FileState, FileStatus, HomePath, Hunk, Line, LineKind, Mode, Overview, Row, Side,
-    State,
+    AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, HomePath, Hunk,
+    LeftOutEntry, LeftOutReason, Line, LineKind, Mode, Overview, RepoState, Row, Side, State,
 };
 
 use crate::app::Data;
@@ -230,6 +231,64 @@ pub(crate) fn scenario() -> Data {
             &["+[keys]", "+next_tab = \"ctrl-tab\""],
         ),
     );
+    for name in ["dawn", "dusk"] {
+        diffs.insert(
+            path(&format!("~/.config/herdr/themes/{name}.toml")),
+            Ok(diff(
+                &format!("base/.config/herdr/themes/{name}.toml"),
+                (0, 1),
+                &[&format!("+name = \"{name}\"")],
+            )),
+        );
+    }
+    let mut conflicts = BTreeMap::new();
+    conflicts.insert(
+        path("~/.zshrc"),
+        Ok(ConflictDiff {
+            here: diff(
+                "base/.zshrc",
+                (1, 1),
+                &[
+                    "-export EDITOR=nvim",
+                    "+export EDITOR=hx",
+                    " alias gs=\"git status\"",
+                ],
+            ),
+            there: diff(
+                "base/.zshrc",
+                (1, 1),
+                &[
+                    "-export EDITOR=nvim",
+                    "+export EDITOR=code",
+                    " alias gs=\"git status\"",
+                    "+alias gl=\"git log --oneline\"",
+                ],
+            ),
+            base: BaseKind::Recorded,
+        }),
+    );
+    let gh = overview.capture[0].file.clone();
+    let fingerprint = "sha256:4be1c0".to_string();
+    let mut held = BTreeMap::new();
+    held.insert(
+        gh.path.clone(),
+        LeftOutEntry {
+            reason: LeftOutReason::Secrets {
+                findings: vec![Finding {
+                    rule: "github-token",
+                    line: 4,
+                    fingerprint: fingerprint.clone(),
+                    masked: "    oauth_token: ****".into(),
+                }],
+            },
+            allow: vec![AllowedSecret {
+                file: gh.repo_path.clone(),
+                rule: "github-token".into(),
+                fingerprint,
+            }],
+            file: gh,
+        },
+    );
     Data {
         overview,
         upstream: Some(Upstream {
@@ -238,6 +297,9 @@ pub(crate) fn scenario() -> Data {
         }),
         suggested,
         diffs,
+        conflicts,
+        held,
+        repo_state: RepoState::Ready,
     }
 }
 

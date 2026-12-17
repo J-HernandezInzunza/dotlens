@@ -97,3 +97,13 @@ pub(crate) fn inner(rect: Rect) -> Rect {
         height: rect.height.saturating_sub(2),
     }
 }
+
+/// Where the pane's lines go: inside its border, a cell of margin on each side.
+pub(crate) fn pane_text(pane: Rect) -> Rect {
+    let inner = inner(pane);
+    Rect {
+        x: inner.x + 1,
+        width: inner.width.saturating_sub(2),
+        ..inner
+    }
+}

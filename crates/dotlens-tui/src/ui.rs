@@ -132,7 +132,7 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
         let visible = inner.height as usize;
         let offset = app.offset[panel.index()];
         let selected = app.selected[panel.index()];
-        let mut block = framed(p, focused, title);
+        let mut block = framed(p, focused, title, rect.width);
         if len > visible {
             block = block.title_bottom(
                 Line::styled(
@@ -180,8 +180,16 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
     }
 }
 
-/// A rounded box, its border and title in the focus color when focused.
-fn framed(p: &Palette, focused: bool, title: String) -> Block<'static> {
+/// A rounded box, its border and title in the focus color when focused. A title too long for
+/// the box is cut, ending in "…".
+fn framed(p: &Palette, focused: bool, title: String, width: u16) -> Block<'static> {
+    let room = width.saturating_sub(2) as usize;
+    let title = if title.chars().count() > room && room >= 2 {
+        let kept: String = title.chars().take(room - 2).collect();
+        format!("{kept}… ")
+    } else {
+        title
+    };
     let (border, title_style) = if focused {
         (bold().fg(p.focus), bold().fg(p.focus))
     } else {
@@ -201,6 +209,8 @@ pub(crate) struct RowText {
     prefix: &'static str,
     label: String,
     pub note: String,
+    /// The note without its detail, for a tight row.
+    short: String,
     note_color: Color,
 }
 
@@ -215,24 +225,33 @@ fn there(row: &Row) -> String {
 
 pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
     let mode = |mode_only: bool| if mode_only { "mode " } else { "" };
-    let (note, note_color) = match row.file.state {
-        State::ChangedHere { mode_only } => (format!("{}changed here", mode(mode_only)), p.capture),
-        State::DeletedHere => ("deleted here".into(), p.gone),
-        State::Untracked => ("new".into(), p.fresh),
+    let (note, short, note_color) = match row.file.state {
+        State::ChangedHere { mode_only } => {
+            let note = format!("{}changed here", mode(mode_only));
+            (note.clone(), note, p.capture)
+        }
+        State::DeletedHere => ("deleted here".into(), "deleted".into(), p.gone),
+        State::Untracked => ("new".into(), "new".into(), p.fresh),
         State::ChangedThere { mode_only } => (
             format!("{}changed {}", mode(mode_only), there(row)),
+            format!("{}changed", mode(mode_only)),
             p.restore,
         ),
-        State::DeletedThere => (format!("deleted {}", there(row)), p.gone),
-        State::MissingHere => ("not here yet".into(), p.restore),
+        State::DeletedThere => (format!("deleted {}", there(row)), "deleted".into(), p.gone),
+        State::MissingHere => ("not here yet".into(), "new".into(), p.restore),
         State::Conflict {
             first_sync: true, ..
-        } => ("differs · first sync here".into(), p.conflict),
-        State::Conflict { mode_only, .. } => (
-            format!("{}changed here and {}", mode(mode_only), there(row)),
+        } => (
+            "differs · first sync here".into(),
+            "differs".into(),
             p.conflict,
         ),
-        State::Clean { .. } => ("in sync".into(), p.muted),
+        State::Conflict { mode_only, .. } => (
+            format!("{}changed here and {}", mode(mode_only), there(row)),
+            "both sides".into(),
+            p.conflict,
+        ),
+        State::Clean { .. } => ("in sync".into(), "in sync".into(), p.muted),
     };
     RowText {
         lead: "  ",
@@ -240,6 +259,7 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
         prefix: "",
         label: row.file.path.to_string(),
         note,
+        short,
         note_color,
     }
 }
@@ -252,20 +272,30 @@ fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
         path.rsplit('/').next().unwrap_or(&path).to_string()
     };
     const INSIDE: &str = "    ";
-    let (prefix, label, note, note_color) = match *row {
-        UndecidedRow::File { row, inside: true } => {
-            (INSIDE, name(&row.file.path), "new".to_string(), p.muted)
-        }
-        UndecidedRow::File { row, inside: false } => {
-            ("", row.file.path.to_string(), "new".to_string(), p.muted)
-        }
+    let (prefix, label, note, short, note_color) = match *row {
+        UndecidedRow::File { row, inside: true } => (
+            INSIDE,
+            name(&row.file.path),
+            "new".into(),
+            "new".into(),
+            p.muted,
+        ),
+        UndecidedRow::File { row, inside: false } => (
+            "",
+            row.file.path.to_string(),
+            "new".into(),
+            "new".into(),
+            p.muted,
+        ),
         UndecidedRow::Folder { group, open } => {
             let group = &app.data.overview.undecided[group];
             let folder = group.folder.as_ref().expect("a folder group");
+            let note = format!("{} new", group.files.len());
             (
                 fold(open),
                 format!("{folder}/"),
-                format!("{} new", group.files.len()),
+                note.clone(),
+                note,
                 p.fresh,
             )
         }
@@ -275,12 +305,17 @@ fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
                 fold(open),
                 format!("{}/", suggested.folder),
                 format!("{} files · suggested", suggested.files.len()),
+                "suggested".into(),
                 p.muted,
             )
         }
-        UndecidedRow::SuggestedFile { path } => {
-            (INSIDE, name(path), "suggested".to_string(), p.muted)
-        }
+        UndecidedRow::SuggestedFile { path } => (
+            INSIDE,
+            name(path),
+            "suggested".into(),
+            "suggested".into(),
+            p.muted,
+        ),
     };
     RowText {
         lead: "  ",
@@ -288,6 +323,7 @@ fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
         prefix,
         label,
         note,
+        short,
         note_color,
     }
 }
@@ -312,18 +348,32 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
     buf.set_stringn(at.x, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
     buf.set_string(at.x + 2, at.y, row.prefix, label_style);
     let x = at.x + 2 + row.prefix.chars().count() as u16;
-    let note_len = row.note.chars().count() as u16;
-    let note_x = at.right().saturating_sub(1 + note_len);
-    let room = note_x.saturating_sub(1 + x) as usize;
     let label_len = row.label.chars().count();
-    // The note sits one cell in from the right edge; the label gets the rest, at least 12
-    // cells. When both don't fit, the note goes and the label takes the line.
-    if note_len > 0 && room >= label_len.min(12) {
-        buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
-        buf.set_string(note_x, at.y, &row.note, over(fg(row.note_color)));
+    // The note sits one cell in from the right edge; the path gets the rest. When the whole
+    // path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,
+    // then the note goes and the path takes the line.
+    let place = |note: &str| {
+        let note_x = at.right().saturating_sub(1 + note.chars().count() as u16);
+        (note_x, note_x.saturating_sub(1 + x) as usize)
+    };
+    let (long_x, long_room) = place(&row.note);
+    let (short_x, short_room) = place(&row.short);
+    let chosen = if long_room >= label_len {
+        Some((long_x, long_room, &row.note))
+    } else if short_room >= label_len.min(12) {
+        Some((short_x, short_room, &row.short))
     } else {
-        let room = at.right().saturating_sub(1 + x) as usize;
-        buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
+        None
+    };
+    match chosen {
+        Some((note_x, room, note)) => {
+            buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
+            buf.set_string(note_x, at.y, note, over(fg(row.note_color)));
+        }
+        None => {
+            let room = at.right().saturating_sub(1 + x) as usize;
+            buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
+        }
     }
 }
 
@@ -347,9 +397,10 @@ pub(crate) fn fit_path(path: &str, max: usize) -> String {
 /// The selected row's diff or description, scrolled; framed in the focus color when focused.
 fn pane(app: &App, buf: &mut Buffer, area: Rect) {
     let p = &app.palette;
-    let (title, lines) = pane::content(app);
-    let visible = layout::inner(area).height as usize;
-    let mut block = framed(p, app.diff, title);
+    let text = layout::pane_text(area);
+    let (title, lines) = pane::lines(app, text.width);
+    let visible = text.height as usize;
+    let mut block = framed(p, app.diff, title, area.width);
     if lines.len() > visible {
         block = block.title_bottom(
             Line::styled(
@@ -364,13 +415,7 @@ fn pane(app: &App, buf: &mut Buffer, area: Rect) {
             .right_aligned(),
         );
     }
-    let inner = layout::inner(area);
     block.render(area, buf);
-    let text = Rect {
-        x: inner.x + 1,
-        width: inner.width.saturating_sub(1),
-        ..inner
-    };
     for (k, line) in lines
         .into_iter()
         .skip(app.diff_scroll)

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
-use dotlens_core::{Context, Direction, Overview, State, view};
+use dotlens_core::{CaptureView, Context, Direction, Overview, Pick, RepoState, State, git, view};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
 };
@@ -126,11 +126,13 @@ impl Drop for MouseCapture {
     }
 }
 
-/// Status, the panels, commits to push and pull, suggestions, and every listed file's diff.
+/// Status, the panels, commits to push and pull, suggestions, every listed file's diff (both
+/// sides for a conflict), and what a capture of everything would leave out.
 fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
     let status = ctx.status()?;
     let overview = Overview::new(ctx, &status);
     let mut diffs = BTreeMap::new();
+    let mut conflicts = BTreeMap::new();
     let listed = overview
         .capture
         .iter()
@@ -138,7 +140,13 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
         .chain(&overview.conflicts)
         .chain(overview.undecided.iter().flat_map(|group| &group.files));
     for row in listed {
+        let path = row.file.path.clone();
         let direction = match row.file.state {
+            State::Conflict { .. } => {
+                let diff = ctx.diff_conflict(&row.file).map_err(|err| err.to_string());
+                conflicts.insert(path, diff);
+                continue;
+            }
             State::ChangedThere { .. } | State::DeletedThere | State::MissingHere => {
                 Direction::ToHome
             }
@@ -147,12 +155,34 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
         let diff = ctx
             .diff(&row.file, direction)
             .map_err(|err| err.to_string());
-        diffs.insert(row.file.path.clone(), diff);
+        diffs.insert(path, diff);
+    }
+    let repo_state = git::repo_state(ctx.env(), ctx.repo())?;
+    // A capture can't be planned mid-merge or mid-rebase; the screen says so instead.
+    let picks: Vec<Pick> = overview
+        .capture
+        .iter()
+        .filter_map(|row| {
+            row.capture.map(|action| Pick {
+                repo_path: row.file.repo_path.clone(),
+                action,
+            })
+        })
+        .collect();
+    let mut held = BTreeMap::new();
+    if repo_state == RepoState::Ready && !picks.is_empty() {
+        let plan = ctx.plan_capture(&picks)?;
+        for entry in CaptureView::new(ctx, &plan, &status)?.left_out {
+            held.insert(entry.file.path.clone(), entry);
+        }
     }
     Ok(Data {
         upstream: view::upstream(ctx)?,
         suggested: view::suggested(ctx)?,
         overview,
         diffs,
+        conflicts,
+        held,
+        repo_state,
     })
 }

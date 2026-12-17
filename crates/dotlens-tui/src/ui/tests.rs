@@ -55,3 +55,29 @@ fn a_notice_above_the_hints() {
         .collect();
     assert_eq!(row.trim_end(), " ✓ Captured 2 files · 1 left out (secret)");
 }
+
+#[test]
+fn notes_drop_their_detail_before_a_path_is_cut() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let terminal = screen(&app, 80, 24);
+    let row = |y: u16| -> String {
+        (0..32)
+            .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+            .collect()
+    };
+    // At 80 columns the conflict row can't hold "changed here and on laptop" beside ~/.zshrc.
+    let conflict = (0..24).map(row).find(|r| r.contains("~/.zshrc")).unwrap();
+    assert!(conflict.contains("both sides"), "{conflict}");
+}
+
+#[test]
+fn a_title_too_long_for_its_box_ends_in_an_ellipsis() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let terminal = screen(&app, 80, 24);
+    // Undecided's box is 33 columns wide here.
+    let top: String = (0..33)
+        .map(|x| terminal.backend().buffer()[(x, 14)].symbol().to_string())
+        .collect();
+    assert!(top.starts_with("╭ 4 Undecided (3 new"), "{top}");
+    assert!(top.ends_with("… ╮"), "{top}");
+}

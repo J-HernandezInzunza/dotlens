@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Suggested, Upstream};
-use dotlens_core::{FileDiff, HomePath, Overview, Row, Theme};
+use dotlens_core::{
+    ConflictDiff, FileDiff, HomePath, LeftOutEntry, Overview, RepoState, Row, Theme,
+};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
@@ -28,6 +30,12 @@ pub(crate) struct Data {
     pub suggested: Vec<Suggested>,
     /// Each listed file's diff, or why it couldn't be read.
     pub diffs: BTreeMap<HomePath, Result<FileDiff, String>>,
+    /// Each conflict's two sides since the last sync.
+    pub conflicts: BTreeMap<HomePath, Result<ConflictDiff, String>>,
+    /// Files a capture of everything would leave out, and why.
+    pub held: BTreeMap<HomePath, LeftOutEntry>,
+    /// A merge, rebase or other git operation in the data repo stops captures and restores.
+    pub repo_state: RepoState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +166,21 @@ impl App {
         if let Some(panel) = Panel::ALL.into_iter().find(|p| app.len(*p) > 0) {
             app.focus = panel;
         }
+        let busy = match app.data.repo_state {
+            RepoState::Ready => None,
+            RepoState::Merging => Some("in the middle of a merge"),
+            RepoState::Rebasing => Some("in the middle of a rebase"),
+            RepoState::CherryPicking => Some("in the middle of a cherry-pick"),
+            RepoState::Reverting => Some("in the middle of a revert"),
+            RepoState::Detached => Some("not on a branch (detached HEAD)"),
+        };
+        app.notice = busy.map(|busy| Notice {
+            kind: NoticeKind::Info,
+            text: format!(
+                "The data repo is {busy}; finish or abort that with git before capturing or restoring."
+            ),
+            warning: None,
+        });
         app
     }
 
@@ -318,9 +341,10 @@ impl App {
             }
             self.offset[i] = self.offset[i].min(self.len(panel).saturating_sub(visible));
         }
-        let lines = pane::content(self).1.len();
-        let visible = layout::areas(self, self.area)
-            .map_or(0, |areas| layout::inner(areas.pane).height as usize);
+        let pane = layout::areas(self, self.area)
+            .map_or(Rect::default(), |areas| layout::pane_text(areas.pane));
+        let lines = pane::lines(self, pane.width).1.len();
+        let visible = pane.height as usize;
         self.diff_scroll = self.diff_scroll.min(lines.saturating_sub(visible));
     }
 

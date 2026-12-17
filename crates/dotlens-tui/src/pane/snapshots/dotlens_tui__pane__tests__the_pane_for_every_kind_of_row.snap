@@ -1,0 +1,98 @@
+---
+source: crates/dotlens-tui/src/pane/tests.rs
+assertion_line: 38
+expression: "panes.join(\"\\n\\n\")"
+---
+[ ~/.config/gh/config.yml · changed here ]
+@@ -1,2 +1,4 @@
+ git_protocol: ssh
+-editor: nvim
++editor: hx
++hosts:
++    oauth_token: ****
+
+Line 4 looks like a secret (github-token); capture
+leaves this file out.
+
+Ways forward:
+  move the secret out of the file
+  or, if it isn't a secret, allow it: capture shows
+  the [[secrets.allow]] lines to add
+  or stop tracking the file
+
+[ ~/.gitconfig · changed here ]
+@@ -1,2 +1,4 @@
+ [core]
+     pager = delta
++[pull]
++    rebase = true
+
+[ ~/.claude/settings.json · changed on laptop ]
+@@ -1,4 +1,4 @@
+ {
+-  "model": "sonnet",
++  "model": "opus",
+   "theme": "dark"
+ }
+
+[ ~/.config/herdr/config.toml · not here yet ]
+New on laptop. Restore writes it here; there's nothing
+here to back up.
+
+@@ -0,0 +1,3 @@
++[ui]
++theme = "dusk"
++sidebar = "right"
+
+[ ~/.npmrc · deleted on laptop ]
+Deleted on laptop. Restore deletes it here, after a
+backup.
+
+@@ -1,2 +0,0 @@
+-registry=https://registry.npmjs.org/
+-save-exact=true
+
+[ ~/.zshrc · changed here and on laptop ]
+This machine (mini), since the last sync
+@@ -1,2 +1,2 @@
+-export EDITOR=nvim
++export EDITOR=hx
+ alias gs="git status"
+
+laptop's version, in the data repo
+@@ -1,2 +1,3 @@
+-export EDITOR=nvim
++export EDITOR=code
+ alias gs="git status"
++alias gl="git log --oneline"
+
+[ ~/.config/herdr/keys.toml · new ]
+@@ -0,0 +1,2 @@
++[keys]
++next_tab = "ctrl-tab"
+
+[ ~/.config/herdr/themes/ · 2 new ]
+New files in a tracked folder, waiting for a track or
+ignore decision:
+  ~/.config/herdr/themes/dawn.toml
+  ~/.config/herdr/themes/dusk.toml
+
+[ ~/.config/herdr/themes/dawn.toml · new ]
+@@ -0,0 +1 @@
++name = "dawn"
+
+[ ~/.config/herdr/themes/dusk.toml · new ]
+@@ -0,0 +1 @@
++name = "dusk"
+
+[ ~/.claude/commands/ · suggested by the claude recipe ]
+The claude recipe suggests this folder: it holds plain
+config. Nothing in it is tracked until you choose.
+
+Its files here:
+  review.md
+  ship.md
+
+[ ~/.claude/commands/review.md · suggested ]
+Not tracked. Tracking its folder, or just this file,
+captures it.

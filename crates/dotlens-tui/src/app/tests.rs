@@ -177,12 +177,12 @@ fn enter_on_an_undecided_folder_folds_it_and_stays() {
 #[test]
 fn the_diff_scrolls_within_its_lines() {
     let mut app = app();
-    // A pane 4 lines high for a diff of 6 lines.
+    // A pane 4 lines high for a diff of 6 lines: Restore's first file.
     app.update(Msg::Resize {
         width: 100,
         height: 10,
     });
-    press(&mut app, "J");
+    press(&mut app, "2J");
     assert_eq!(app.diff_scroll, 1);
     for _ in 0..5 {
         press(&mut app, "J");
@@ -200,6 +200,9 @@ fn the_diff_scrolls_within_its_lines() {
     // Choosing another row starts its diff at the top.
     app.update(key(KeyCode::Esc));
     press(&mut app, "j");
+    assert_eq!(app.diff_scroll, 0);
+    // So does going to another panel.
+    press(&mut app, "kJ1");
     assert_eq!(app.diff_scroll, 0);
 }
 
@@ -276,6 +279,7 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
         width: 100,
         height: 10,
     });
+    press(&mut app, "2g");
     app.update(Msg::Wheel {
         column: 60,
         row: 5,

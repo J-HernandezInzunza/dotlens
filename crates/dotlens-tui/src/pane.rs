@@ -1,103 +1,343 @@
-//! What the right pane says about the selected row: its diff, or for a folder, what's in it.
+//! What the right pane says about the selected row: its diff, both sides of a conflict, why a
+//! file is held back, or for a folder, what's in it. Prose wraps to the pane; diffs never do.
 
-use dotlens_core::{FileDiff, LineKind, Row, Side};
+use dotlens_core::{
+    BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Row, Side, State, mixed_files,
+};
 use ratatui::style::Style;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use crate::app::{App, Panel, UndecidedRow};
 use crate::theme::Palette;
-use crate::ui::{fg, row_text};
+use crate::ui::{bold, fg, row_text};
 
-/// The pane's title and lines for the focused panel's selection.
-pub(crate) fn content(app: &App) -> (String, Vec<Line<'static>>) {
+/// One line of the pane: prose wraps, a diff line is cut at the edge.
+struct PaneLine {
+    line: Line<'static>,
+    wraps: bool,
+}
+
+fn prose(line: impl Into<Line<'static>>) -> PaneLine {
+    PaneLine {
+        line: line.into(),
+        wraps: true,
+    }
+}
+
+fn blank() -> PaneLine {
+    prose("")
+}
+
+/// The pane's title and its lines at `width` cells, prose wrapped.
+pub(crate) fn lines(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
+    let (title, lines) = content(app);
+    let lines = lines
+        .into_iter()
+        .flat_map(|line| {
+            if line.wraps {
+                wrap(line.line, width as usize)
+            } else {
+                vec![line.line]
+            }
+        })
+        .collect();
+    (title, lines)
+}
+
+/// Wraps a line at spaces to `width` cells, keeping each word's style. A line that starts with
+/// spaces (a list item) keeps that indent on every line it wraps to.
+pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    if line.width() <= width || width == 0 {
+        return vec![line];
+    }
+    let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let indent = plain.len() - plain.trim_start_matches(' ').len();
+    let mut words: Vec<(String, Style)> = Vec::new();
+    for span in &line.spans {
+        for word in span.content.split_inclusive(' ') {
+            words.push((word.to_string(), span.style));
+        }
+    }
+    let mut out = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for (word, style) in words {
+        let len = word.chars().count();
+        let fits = used + word.trim_end().chars().count() <= width;
+        if !fits && used > indent {
+            out.push(Line::from(std::mem::take(&mut current)));
+            current.push(Span::raw(" ".repeat(indent)));
+            used = indent;
+            if word.trim().is_empty() {
+                continue;
+            }
+        }
+        current.push(Span::styled(word, style));
+        used += len;
+    }
+    if !current.is_empty() {
+        out.push(Line::from(current));
+    }
+    // Spaces a line broke after are trailing; drop them.
+    for line in &mut out {
+        if let Some(last) = line.spans.last_mut() {
+            last.content = last.content.trim_end().to_string().into();
+        }
+    }
+    out
+}
+
+fn content(app: &App) -> (String, Vec<PaneLine>) {
     let p = &app.palette;
     let selected = app.selected[app.focus.index()];
-    let file_pane = |row: &Row| {
-        let note = row_text(p, row).note;
-        let title = format!(" {} · {note} ", row.file.path);
-        let lines = match app.data.diffs.get(&row.file.path) {
-            Some(Ok(diff)) => diff_lines(p, diff),
-            Some(Err(err)) => vec![Line::styled(
-                format!("Couldn't read it: {err}"),
-                fg(p.error),
-            )],
-            None => Vec::new(),
+    let nothing = || {
+        let empty = match app.focus {
+            Panel::Capture => "Nothing to capture.",
+            Panel::Restore => "Nothing to restore.",
+            Panel::Conflicts => "No conflicts.",
+            Panel::Undecided => "Nothing new to track.",
         };
-        (title, lines)
+        (
+            " Diff ".to_string(),
+            vec![prose(Line::styled(empty, fg(p.muted)))],
+        )
     };
     match app.focus {
-        Panel::Undecided => match app.undecided_rows().get(selected) {
-            Some(UndecidedRow::File { row, .. }) => file_pane(row),
-            Some(UndecidedRow::Folder { group, .. }) => {
-                let group = &app.data.overview.undecided[*group];
-                let folder = group.folder.as_ref().expect("a folder group");
-                let mut lines = vec![Line::styled("New files in a tracked folder:", fg(p.muted))];
-                lines.extend(
-                    group
-                        .files
-                        .iter()
-                        .map(|row| Line::styled(format!("  {}", row.file.path), fg(p.fresh))),
-                );
-                (
-                    format!(" {folder}/ · {} new files ", group.files.len()),
-                    lines,
-                )
-            }
-            Some(UndecidedRow::Suggested { index, .. }) => {
-                let suggested = &app.data.suggested[*index];
-                let mut lines = vec![
-                    Line::styled(
-                        format!(
-                            "The {} recipe suggests this folder. Nothing in it is tracked until you choose.",
-                            suggested.recipe
-                        ),
+        Panel::Undecided => {
+            match app.undecided_rows().get(selected) {
+                Some(UndecidedRow::File { row, .. }) => file_pane(app, row),
+                Some(UndecidedRow::Folder { group, .. }) => {
+                    let group = &app.data.overview.undecided[*group];
+                    let folder = group.folder.as_ref().expect("a folder group");
+                    let mut lines = vec![prose(Line::styled(
+                        "New files in a tracked folder, waiting for a track or ignore decision:",
                         fg(p.muted),
-                    ),
-                    Line::styled("Its files here:", fg(p.muted)),
-                ];
-                lines.extend(suggested.files.iter().map(|path| {
-                    let path = path.to_string();
-                    Line::raw(format!("  {}", path.rsplit('/').next().unwrap_or(&path)))
-                }));
-                (
-                    format!(
-                        " {}/ · suggested by the {} recipe ",
-                        suggested.folder, suggested.recipe
-                    ),
-                    lines,
-                )
+                    ))];
+                    lines.extend(group.files.iter().map(|row| {
+                        prose(Line::styled(format!("  {}", row.file.path), fg(p.fresh)))
+                    }));
+                    (format!(" {folder}/ · {} new ", group.files.len()), lines)
+                }
+                Some(UndecidedRow::Suggested { index, .. }) => {
+                    let suggested = &app.data.suggested[*index];
+                    let mut lines = vec![
+                        prose(Line::styled(
+                            format!(
+                                "The {} recipe suggests this folder: it holds plain config. Nothing in it is tracked until you choose.",
+                                suggested.recipe
+                            ),
+                            fg(p.muted),
+                        )),
+                        blank(),
+                        prose(Line::styled("Its files here:", fg(p.muted))),
+                    ];
+                    lines.extend(suggested.files.iter().map(|path| {
+                        let path = path.to_string();
+                        prose(format!("  {}", path.rsplit('/').next().unwrap_or(&path)))
+                    }));
+                    (
+                        format!(
+                            " {}/ · suggested by the {} recipe ",
+                            suggested.folder, suggested.recipe
+                        ),
+                        lines,
+                    )
+                }
+                Some(UndecidedRow::SuggestedFile { path }) => (
+                    format!(" {path} · suggested "),
+                    vec![prose(Line::styled(
+                        "Not tracked. Tracking its folder, or just this file, captures it.",
+                        fg(p.muted),
+                    ))],
+                ),
+                None => nothing(),
             }
-            Some(UndecidedRow::SuggestedFile { path }) => {
-                (format!(" {path} · suggested "), Vec::new())
-            }
-            None => (
-                " Diff ".into(),
-                vec![Line::styled("Nothing selected.", fg(p.muted))],
-            ),
-        },
+        }
         panel => match app.rows(panel).get(selected) {
-            Some(row) => file_pane(row),
-            None => (
-                " Diff ".into(),
-                vec![Line::styled("Nothing selected.", fg(p.muted))],
-            ),
+            Some(row) => file_pane(app, row),
+            None => nothing(),
         },
     }
 }
 
-fn diff_lines(p: &Palette, diff: &FileDiff) -> Vec<Line<'static>> {
+/// A file row: prose for what the change means where it isn't plain, then its diff.
+fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
+    let p = &app.palette;
+    let title = format!(" {} · {} ", row.file.path, row_text(p, row).note);
+    let machine = app.data.overview.header.machine.to_string();
+    let there = row.file.changed_by.clone();
+    if let State::Conflict { .. } = row.file.state {
+        return (title, conflict_pane(app, row, &machine));
+    }
     let mut lines = Vec::new();
+    let said = |text: String, color| prose(Line::styled(text, fg(color)));
+    match row.file.state {
+        State::DeletedHere => lines.extend([
+            said(
+                "Deleted here. Capture removes it from the data repo; other machines delete it on their next restore.".into(),
+                p.gone,
+            ),
+            blank(),
+        ]),
+        State::DeletedThere => lines.extend([
+            said(
+                format!(
+                    "Deleted {}. Restore deletes it here, after a backup.",
+                    there.as_deref().map_or("in the data repo".into(), |m| format!("on {m}"))
+                ),
+                p.gone,
+            ),
+            blank(),
+        ]),
+        State::MissingHere => lines.extend([
+            said(
+                format!(
+                    "{} Restore writes it here; there's nothing here to back up.",
+                    there
+                        .as_deref()
+                        .map_or("In the data repo, not on this machine yet.".into(), |m| format!(
+                            "New on {m}."
+                        ))
+                ),
+                p.restore,
+            ),
+            blank(),
+        ]),
+        _ => {}
+    }
+    lines.extend(diff_of(app, &row.file.path));
+    if let Some(held) = app.data.held.get(&row.file.path) {
+        lines.push(blank());
+        lines.extend(held_back(p, held));
+    }
+    (title, lines)
+}
+
+fn diff_of(app: &App, path: &dotlens_core::HomePath) -> Vec<PaneLine> {
+    let p = &app.palette;
+    match app.data.diffs.get(path) {
+        Some(Ok(diff)) => diff_lines(p, diff, ""),
+        Some(Err(err)) => vec![prose(Line::styled(
+            format!("Couldn't read it: {err}"),
+            fg(p.error),
+        ))],
+        None => Vec::new(),
+    }
+}
+
+/// Both sides since the last sync, each under the machine it's from.
+fn conflict_pane(app: &App, row: &Row, machine: &str) -> Vec<PaneLine> {
+    let p = &app.palette;
+    let other = row.file.changed_by.as_deref();
+    let diff = match app.data.conflicts.get(&row.file.path) {
+        Some(Ok(diff)) => diff,
+        Some(Err(err)) => {
+            return vec![prose(Line::styled(
+                format!("Couldn't read it: {err}"),
+                fg(p.error),
+            ))];
+        }
+        None => return Vec::new(),
+    };
+    let mut lines = Vec::new();
+    let whole = match &diff.base {
+        BaseKind::Recorded => None,
+        BaseKind::FirstSync => Some(format!(
+            "{machine} hasn't synced this file before, so there's no version both last agreed on: each side shows whole."
+        )),
+        BaseKind::Lost { .. } => Some(
+            "The last sync's commit is gone from git (the history was rewritten), so each side shows whole."
+                .to_string(),
+        ),
+    };
+    if let Some(whole) = whole {
+        lines.extend([prose(Line::styled(whole, fg(p.muted))), blank()]);
+    }
+    let since = if diff.base == BaseKind::Recorded {
+        ", since the last sync"
+    } else {
+        ""
+    };
+    lines.push(prose(Line::styled(
+        format!("This machine ({machine}){since}"),
+        bold().fg(p.capture),
+    )));
+    lines.extend(diff_lines(p, &diff.here, ""));
+    lines.push(blank());
+    lines.push(prose(Line::styled(
+        match other {
+            Some(other) => format!("{other}'s version, in the data repo"),
+            None => "The data repo's version".to_string(),
+        },
+        bold().fg(p.restore),
+    )));
+    lines.extend(diff_lines(p, &diff.there, ""));
+    lines
+}
+
+/// Why capture leaves the file out, and the ways forward.
+fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
+    let mut lines = Vec::new();
+    let muted = |text: String| prose(Line::styled(text, fg(p.muted)));
+    match &held.reason {
+        LeftOutReason::Secrets { findings } => {
+            for finding in findings {
+                lines.push(prose(Line::styled(
+                    format!(
+                        "Line {} looks like a secret ({}); capture leaves this file out.",
+                        finding.line, finding.rule
+                    ),
+                    fg(p.gone),
+                )));
+            }
+            lines.push(blank());
+            lines.push(prose(Line::styled("Ways forward:", bold().fg(p.muted))));
+            let relative = held.file.path.relative();
+            let advice = mixed_files()
+                .iter()
+                .find(|mixed| mixed.path == relative)
+                .map_or("move the secret out of the file".to_string(), |mixed| {
+                    format!("move the secret out: {}", mixed.safe_setup)
+                });
+            lines.push(muted(format!("  {advice}")));
+            lines.push(muted(
+                "  or, if it isn't a secret, allow it: capture shows the [[secrets.allow]] lines to add"
+                    .into(),
+            ));
+            lines.push(muted("  or stop tracking the file".into()));
+        }
+        LeftOutReason::TooLarge { bytes, limit } => lines.push(prose(Line::styled(
+            format!(
+                "It's {} KiB, over the {} KiB limit; capture leaves it out.",
+                bytes.div_ceil(1024),
+                limit / 1024
+            ),
+            fg(p.gone),
+        ))),
+    }
+    lines
+}
+
+fn diff_lines(p: &Palette, diff: &FileDiff, indent: &str) -> Vec<PaneLine> {
+    let mut lines = Vec::new();
+    let cut = |line: Line<'static>| PaneLine { line, wraps: false };
     match (&diff.old, &diff.new) {
         (Side::Text { mode: old }, Side::Text { mode: new }) if old != new => {
-            lines.push(Line::styled(
+            lines.push(prose(Line::styled(
                 format!("mode {} → {}", String::from(*old), String::from(*new)),
                 fg(p.muted),
-            ));
+            )));
         }
         (Side::Text { .. } | Side::Absent, Side::Text { .. } | Side::Absent) => {}
         (old, new) => {
-            lines.push(Line::styled(format!("before: {}", side(old)), fg(p.muted)));
-            lines.push(Line::styled(format!("after:  {}", side(new)), fg(p.muted)));
+            lines.push(prose(Line::styled(
+                format!("before: {}", side(old)),
+                fg(p.muted),
+            )));
+            lines.push(prose(Line::styled(
+                format!("after:  {}", side(new)),
+                fg(p.muted),
+            )));
         }
     }
     for hunk in &diff.hunks {
@@ -108,21 +348,24 @@ fn diff_lines(p: &Palette, diff: &FileDiff) -> Vec<Line<'static>> {
                 format!("{start},{len}")
             }
         };
-        lines.push(Line::styled(
+        lines.push(cut(Line::styled(
             format!(
-                "@@ -{} +{} @@",
+                "{indent}@@ -{} +{} @@",
                 range(hunk.old_start, hunk.old_len),
                 range(hunk.new_start, hunk.new_len)
             ),
             fg(p.hunk),
-        ));
+        )));
         for line in &hunk.lines {
             let (mark, style) = match line.kind {
                 LineKind::Context => (' ', Style::new()),
                 LineKind::Removed => ('-', fg(p.removed)),
                 LineKind::Added => ('+', fg(p.added)),
             };
-            lines.push(Line::styled(format!("{mark}{}", line.text), style));
+            lines.push(cut(Line::styled(
+                format!("{indent}{mark}{}", line.text),
+                style,
+            )));
         }
     }
     lines
@@ -139,3 +382,6 @@ fn side(side: &Side) -> String {
         Side::Link { target } => format!("a link to {target}"),
     }
 }
+
+#[cfg(test)]
+mod tests;
