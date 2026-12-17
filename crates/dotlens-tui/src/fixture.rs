@@ -8,7 +8,8 @@ use dotlens_core::secrets::Finding;
 use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
 use dotlens_core::{
     AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, HomePath, Hunk,
-    LeftOutEntry, LeftOutReason, Line, LineKind, Mode, Overview, RepoState, Row, Side, State,
+    LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Mode, Node, NodeKind, NodeStatus,
+    Overview, RepoState, Row, Side, State,
 };
 
 use crate::app::{Data, Settings};
@@ -319,4 +320,99 @@ pub(crate) fn quiet() -> Data {
     data.suggested.clear();
     data.upstream = None;
     data
+}
+
+fn node(
+    path_: &str,
+    kind: NodeKind,
+    status: NodeStatus,
+    entry: Option<&str>,
+    recipe: Option<&str>,
+) -> Node {
+    Node {
+        path: path(path_),
+        kind,
+        status,
+        entry: entry.map(path),
+        recipe: recipe.map(str::to_string),
+        hidden: false,
+        script: false,
+    }
+}
+
+fn left_out(reason: &str) -> NodeStatus {
+    NodeStatus::LeftOut {
+        reason: reason.to_string(),
+    }
+}
+
+/// Home's top, as the engine lists it for the scenario.
+pub(crate) fn home() -> Listing {
+    use NodeKind::{File, Folder};
+    use NodeStatus::*;
+    let mut nodes = vec![
+        node("~/.cargo", Folder, NotTracked, None, None),
+        node("~/.claude", Folder, Tracked, None, Some("claude")),
+        node("~/.config", Folder, HoldsTracked, None, None),
+        node("~/.gitconfig", File, Tracked, None, None),
+        node("~/.npmrc", File, Tracked, None, None),
+        node("~/.ssh", Folder, left_out("SSH keys"), None, None),
+        node("~/.Trash", Folder, left_out("Trash"), None, None),
+        node("~/.zshrc", File, Tracked, None, None),
+    ];
+    for hidden in [0, 5, 6] {
+        nodes[hidden].hidden = true;
+    }
+    Listing { count: 6, nodes }
+}
+
+/// `~/.claude`, a folder tracked with its recipe.
+pub(crate) fn claude() -> Listing {
+    use NodeKind::{File, Folder};
+    use NodeStatus::*;
+    let entry = Some("~/.claude");
+    let mut nodes = vec![
+        node(
+            "~/.claude/.credentials.json",
+            File,
+            left_out("credentials"),
+            entry,
+            None,
+        ),
+        node("~/.claude/CLAUDE.md", File, Included, entry, None),
+        node("~/.claude/commands", Folder, Suggested, entry, None),
+        node("~/.claude/settings.json", File, Included, entry, None),
+        node("~/.claude/skills", Folder, NotTracked, entry, None),
+        node("~/.claude/statusline.sh", File, Included, entry, None),
+    ];
+    nodes[5].script = true;
+    Listing { count: 5, nodes }
+}
+
+/// `~/.config`, holding tracked entries.
+pub(crate) fn config() -> Listing {
+    use NodeKind::{File, Folder};
+    use NodeStatus::*;
+    Listing {
+        count: 3,
+        nodes: vec![
+            node("~/.config/gh", Folder, HoldsTracked, None, None),
+            node("~/.config/herdr", Folder, Tracked, None, None),
+            node("~/.config/starship.toml", File, Tracked, None, None),
+        ],
+    }
+}
+
+/// `~/.config/herdr`, a folder tracked whole, with a new file.
+pub(crate) fn herdr() -> Listing {
+    use NodeKind::{File, Folder};
+    use NodeStatus::*;
+    let entry = Some("~/.config/herdr");
+    Listing {
+        count: 2,
+        nodes: vec![
+            node("~/.config/herdr/keys.toml", File, Included, entry, None),
+            node("~/.config/herdr/themes", Folder, Included, entry, None),
+        ],
+    }
 }

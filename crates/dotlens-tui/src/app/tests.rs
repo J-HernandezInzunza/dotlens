@@ -314,6 +314,7 @@ fn hints_name_only_keys_that_work_here() {
         [
             ("1-4", "panels"),
             ("tab", "next"),
+            ("+", "track more"),
             ("?", "keys"),
             ("q", "quit")
         ]

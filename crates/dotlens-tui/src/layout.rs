@@ -107,3 +107,48 @@ pub(crate) fn pane_text(pane: Rect) -> Rect {
         ..inner
     }
 }
+
+/// The tree's parts: its box between the header and the notice line, the rows, and the details
+/// beside them when there's room.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TreeAreas {
+    pub frame: Rect,
+    pub list: Rect,
+    /// Starts at the divider's column.
+    pub details: Option<Rect>,
+}
+
+/// Room the box needs inside for details beside the rows.
+const DETAILS_FROM: u16 = 76;
+
+pub(crate) fn tree(area: Rect) -> Option<TreeAreas> {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        return None;
+    }
+    let frame = Rect {
+        y: area.y + 1,
+        height: area.height - 4,
+        ..area
+    };
+    let inner = inner(frame);
+    if inner.width < DETAILS_FROM {
+        return Some(TreeAreas {
+            frame,
+            list: inner,
+            details: None,
+        });
+    }
+    let list_width = (inner.width * 55 / 100).min(58);
+    Some(TreeAreas {
+        frame,
+        list: Rect {
+            width: list_width,
+            ..inner
+        },
+        details: Some(Rect {
+            x: inner.x + list_width,
+            width: inner.width - list_width,
+            ..inner
+        }),
+    })
+}

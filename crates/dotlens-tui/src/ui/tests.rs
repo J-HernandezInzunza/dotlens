@@ -90,3 +90,39 @@ fn the_keys_screen() {
     ));
     insta::assert_snapshot!(screen(&app, 100, 30).backend());
 }
+
+fn tree_with_claude_open(width: u16, height: u16) -> App {
+    let mut app = crate::tree::tests::opened();
+    app.update(crate::app::Msg::Resize { width, height });
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Enter),
+    ));
+    crate::tree::tests::answer(&mut app);
+    app
+}
+
+#[test]
+fn the_tree_at_100_by_30() {
+    let app = tree_with_claude_open(100, 30);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn the_tree_at_80_by_24() {
+    let app = tree_with_claude_open(80, 24);
+    insta::assert_snapshot!(screen(&app, 80, 24).backend());
+}
+
+#[test]
+fn the_tree_details_for_each_kind_of_row() {
+    let mut app = tree_with_claude_open(100, 30);
+    let mut all = Vec::new();
+    let rows = app.tree.as_ref().unwrap().rows().len();
+    for row in 0..rows {
+        app.tree.as_mut().unwrap().selected = row;
+        let (title, lines) = super::tree::details(&app, 40);
+        let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        all.push(format!("[{title}]\n{}", body.join("\n")));
+    }
+    insta::assert_snapshot!(all.join("\n\n"));
+}

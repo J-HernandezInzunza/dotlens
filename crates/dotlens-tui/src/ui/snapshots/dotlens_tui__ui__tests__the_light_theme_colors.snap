@@ -35,7 +35,7 @@ Buffer {
         "╰────────────────────────────────────────╯╰────────────────────────────────────────────────────────╯",
         "                                                                                                    ",
         " Capture:   enter view diff                                                                         ",
-        " Global:    1-4 panels · tab next · ? keys · q quit                                                 ",
+        " Global:    1-4 panels · tab next · + track more · ? keys · q quit                                  ",
     ],
     styles: [
         x: 0, y: 0, fg: Black, bg: Green, underline: Reset, modifier: BOLD,
@@ -226,8 +226,11 @@ Buffer {
         x: 33, y: 29, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
         x: 36, y: 29, fg: Blue, bg: Reset, underline: Reset, modifier: BOLD,
         x: 37, y: 29, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 42, y: 29, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
-        x: 45, y: 29, fg: Blue, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 46, y: 29, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 48, y: 29, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
+        x: 51, y: 29, fg: Blue, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 52, y: 29, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 57, y: 29, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
+        x: 60, y: 29, fg: Blue, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 61, y: 29, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
     ]
 }

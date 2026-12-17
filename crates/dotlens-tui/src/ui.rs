@@ -22,8 +22,13 @@ pub(crate) fn draw(app: &App, frame: &mut Frame) {
     let screen = frame.area();
     let buf = frame.buffer_mut();
     header(app, buf, areas.header);
-    panels(app, buf, &areas);
-    pane(app, buf, areas.pane);
+    match layout::tree(screen) {
+        Some(tree_areas) if app.tree.is_some() => tree::draw(app, buf, tree_areas),
+        _ => {
+            panels(app, buf, &areas);
+            pane(app, buf, areas.pane);
+        }
+    }
     notice(app, buf, areas.notice);
     hints(app, buf, areas.hints);
     dialog::draw(app, buf, screen);
@@ -185,7 +190,7 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
 
 /// A rounded box, its border and title in the focus color when focused. A title too long for
 /// the box is cut, ending in "…".
-fn framed(p: &Palette, focused: bool, title: String, width: u16) -> Block<'static> {
+pub(crate) fn framed(p: &Palette, focused: bool, title: String, width: u16) -> Block<'static> {
     let room = width.saturating_sub(2) as usize;
     let title = if title.chars().count() > room && room >= 2 {
         let kept: String = title.chars().take(room - 2).collect();
@@ -479,6 +484,8 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
     let here = if app.dialog.is_some() {
         "Keys"
+    } else if app.tree.is_some() {
+        "Tree"
     } else if app.diff {
         "Diff"
     } else {
@@ -520,6 +527,8 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
         );
     }
 }
+
+mod tree;
 
 #[cfg(test)]
 mod tests;

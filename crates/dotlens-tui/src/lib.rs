@@ -11,6 +11,7 @@ mod fixture;
 mod layout;
 mod pane;
 mod theme;
+mod tree;
 mod ui;
 
 use std::collections::BTreeMap;
@@ -26,7 +27,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 
-use app::{App, Data, Msg, Settings};
+use app::{App, Data, Msg, Request, Settings};
 
 #[derive(Debug)]
 pub enum Error {
@@ -79,6 +80,15 @@ pub fn run(ctx: &Context) -> Result<(), Error> {
         while !app.quit {
             terminal.draw(|frame| ui::draw(&app, frame))?;
             if let Some(msg) = message(event::read()?) {
+                app.update(msg);
+            }
+            for request in app.take_requests() {
+                let msg = match request {
+                    Request::List(dir) => Msg::Listed {
+                        listing: ctx.list_home(dir.as_ref()).map_err(|err| err.to_string()),
+                        dir,
+                    },
+                };
                 app.update(msg);
             }
         }

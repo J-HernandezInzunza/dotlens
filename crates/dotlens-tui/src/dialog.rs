@@ -149,6 +149,24 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             )],
         ),
         (
+            "Track more (+)",
+            vec![
+                (
+                    "+",
+                    "browse home's config: what's tracked, suggested, ignored or left out",
+                ),
+                (
+                    "enter  l / h",
+                    "open or close a folder; h on a file goes to its folder",
+                ),
+                (
+                    ".",
+                    "show or hide what's hidden: left out, caches and toolchains",
+                ),
+                ("esc", "back to the panels"),
+            ],
+        ),
+        (
             "Mouse",
             vec![
                 ("click", "select a row and focus its panel"),

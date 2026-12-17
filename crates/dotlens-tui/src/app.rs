@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Suggested, Upstream};
 use dotlens_core::{
-    ConflictDiff, FileDiff, HomePath, LeftOutEntry, Overview, RepoState, Row, Theme,
+    ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing, Overview, RepoState, Row, Theme,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -14,6 +14,7 @@ use crate::dialog::{self, Dialog};
 use crate::layout;
 use crate::pane;
 use crate::theme::Palette;
+use crate::tree::Tree;
 
 /// What a cell belongs to.
 enum Hit {
@@ -132,6 +133,17 @@ pub(crate) enum Msg {
         row: u16,
         down: bool,
     },
+    /// The engine's listing of a folder (home when `None`), or why it couldn't be read.
+    Listed {
+        dir: Option<HomePath>,
+        listing: Result<Listing, String>,
+    },
+}
+
+/// Engine work the screen needs; `run` does it and answers with a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Request {
+    List(Option<HomePath>),
 }
 
 /// Lines the diff moves for `ctrl-d` / `ctrl-u`, and for a turn of the wheel.
@@ -159,6 +171,9 @@ pub(crate) struct App {
     pub notice: Option<Notice>,
     /// A box over the screen; it has the keys while it's open.
     pub dialog: Option<Dialog>,
+    /// The home tree, over the panels while it's open.
+    pub tree: Option<Tree>,
+    requests: Vec<Request>,
     pub quit: bool,
 }
 
@@ -177,6 +192,8 @@ impl App {
             folded,
             notice: None,
             dialog: None,
+            tree: None,
+            requests: Vec::new(),
             quit: false,
         };
         if let Some(panel) = Panel::ALL.into_iter().find(|p| app.len(*p) > 0) {
@@ -206,12 +223,146 @@ impl App {
             Msg::Resize { width, height } => self.area = Rect::new(0, 0, width, height),
             Msg::Click { column, row } => self.click(column, row),
             Msg::Wheel { column, row, down } => self.wheel(column, row, down),
+            Msg::Listed { dir, listing } => self.listed(dir, listing),
         }
         self.settle();
     }
 
+    /// Engine work asked for since the last call.
+    pub(crate) fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
+    }
+
+    fn listed(&mut self, dir: Option<HomePath>, listing: Result<Listing, String>) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        match listing {
+            Ok(listing) => {
+                tree.listings.insert(dir, listing);
+            }
+            Err(err) => {
+                if let Some(dir) = &dir {
+                    tree.open.remove(dir);
+                }
+                self.notice = Some(Notice {
+                    kind: NoticeKind::Error,
+                    text: err,
+                    warning: None,
+                });
+            }
+        }
+    }
+
+    fn open_tree(&mut self) {
+        self.tree = Some(Tree::default());
+        self.notice = None;
+        self.requests.push(Request::List(None));
+    }
+
+    /// Keys while the tree is open.
+    fn tree_key(&mut self, key: KeyEvent) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let selected = tree
+            .selected_row()
+            .map(|row| (row.node.path.clone(), row.opens()));
+        match key.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
+            KeyCode::Esc => self.tree = None,
+            KeyCode::Char('j') | KeyCode::Down => tree.selected += 1,
+            KeyCode::Char('k') | KeyCode::Up => tree.selected = tree.selected.saturating_sub(1),
+            KeyCode::Char('g') => tree.selected = 0,
+            KeyCode::Char('G') => tree.selected = usize::MAX,
+            KeyCode::Char('.') => {
+                tree.show_hidden = !tree.show_hidden;
+                if let Some((path, _)) = &selected {
+                    tree.select_path(path);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some((path, true)) = selected {
+                    if tree.open.contains(&path) {
+                        tree.open.remove(&path);
+                    } else {
+                        self.open_folder(path);
+                    }
+                }
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                if let Some((path, true)) = selected {
+                    self.open_folder(path);
+                }
+            }
+            KeyCode::Char('h') | KeyCode::Left => {
+                if let Some((path, _)) = selected {
+                    if tree.open.contains(&path) {
+                        tree.open.remove(&path);
+                    } else if let Some(parent) = tree
+                        .rows()
+                        .iter()
+                        .rev()
+                        .find(|row| row.node.path.contains(&path))
+                        .map(|row| row.node.path.clone())
+                    {
+                        tree.select_path(&parent);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a folder in the tree, asking for its listing the first time.
+    fn open_folder(&mut self, path: HomePath) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if !tree.listings.contains_key(&Some(path.clone())) {
+            self.requests.push(Request::List(Some(path.clone())));
+        }
+        tree.open.insert(path);
+    }
+
+    fn tree_click(&mut self, column: u16, row: u16) {
+        let Some(areas) = layout::tree(self.area) else {
+            return;
+        };
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if !areas.list.contains(Position::new(column, row)) {
+            return;
+        }
+        let index = tree.offset + (row - areas.list.y) as usize;
+        let Some(clicked) = tree
+            .rows()
+            .get(index)
+            .map(|r| (r.node.path.clone(), r.opens()))
+        else {
+            return;
+        };
+        if index == tree.selected {
+            if let (path, true) = clicked {
+                if tree.open.contains(&path) {
+                    tree.open.remove(&path);
+                } else {
+                    self.open_folder(path);
+                }
+            }
+        } else {
+            tree.selected = index;
+        }
+    }
+
     fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.tree.is_some() && self.dialog.is_none() {
+            self.tree_key(key);
+            return;
+        }
         if let Some(Dialog::Keys { scroll }) = &mut self.dialog {
             match key.code {
                 KeyCode::Char('q') => self.quit = true,
@@ -229,6 +380,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
+            KeyCode::Char('+') => self.open_tree(),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
             KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
@@ -335,6 +487,10 @@ impl App {
             }
             return;
         }
+        if self.tree.is_some() {
+            self.tree_click(column, row);
+            return;
+        }
         match self.hit(column, row) {
             Some(Hit::Pane) => self.diff = true,
             Some(Hit::Panel(panel, index)) => {
@@ -364,6 +520,10 @@ impl App {
             } else {
                 *scroll = scroll.saturating_sub(2);
             }
+            return;
+        }
+        if let Some(tree) = &mut self.tree {
+            tree.selected = tree.selected.saturating_add_signed(step);
             return;
         }
         match self.hit(column, row) {
@@ -396,6 +556,17 @@ impl App {
         let lines = pane::lines(self, pane.width).1.len();
         let visible = pane.height as usize;
         self.diff_scroll = self.diff_scroll.min(lines.saturating_sub(visible));
+        if let (Some(tree), Some(areas)) = (&mut self.tree, layout::tree(self.area)) {
+            let len = tree.rows().len();
+            let visible = (areas.list.height as usize).max(1);
+            tree.selected = tree.selected.min(len.saturating_sub(1));
+            if tree.selected < tree.offset {
+                tree.offset = tree.selected;
+            } else if tree.selected >= tree.offset + visible {
+                tree.offset = tree.selected + 1 - visible;
+            }
+            tree.offset = tree.offset.min(len.saturating_sub(visible));
+        }
         if let Some(place) = dialog::place(self, self.area) {
             let lines = dialog::lines(self, place.body.width).len();
             let Some(Dialog::Keys { scroll }) = &mut self.dialog else {
@@ -476,6 +647,14 @@ impl App {
         if self.dialog.is_some() {
             return vec![("j/k", "scroll"), ("esc", "close")];
         }
+        if let Some(tree) = &self.tree {
+            let dot = if tree.show_hidden {
+                "hide left out"
+            } else {
+                "show all"
+            };
+            return vec![("enter", "open"), (".", dot), ("esc", "back")];
+        }
         if self.diff {
             return vec![
                 ("j/k", "scroll"),
@@ -508,12 +687,27 @@ impl App {
         if self.dialog.is_some() {
             return Vec::new();
         }
+        if self.tree.is_some() {
+            return vec![("?", "keys"), ("q", "quit")];
+        }
         vec![
             ("1-4", "panels"),
             ("tab", "next"),
+            ("+", "track more"),
             ("?", "keys"),
             ("q", "quit"),
         ]
+    }
+
+    /// A file new in a tracked folder, not captured yet.
+    pub(crate) fn is_new(&self, path: &HomePath) -> bool {
+        let overview = &self.data.overview;
+        overview
+            .undecided
+            .iter()
+            .flat_map(|group| &group.files)
+            .chain(&overview.capture)
+            .any(|row| row.file.path == *path && row.file.state == dotlens_core::State::Untracked)
     }
 
     /// New files in Undecided, and folders suggested.
