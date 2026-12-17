@@ -82,10 +82,71 @@ pub enum LineKind {
     Added,
 }
 
+/// A conflict's two sides since the last sync, each from the base.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConflictDiff {
+    /// The base to this machine's file.
+    pub here: FileDiff,
+    /// The base to the data repo's version.
+    pub there: FileDiff,
+    pub base: BaseKind,
+}
+
+/// Where a conflict's diffs start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BaseKind {
+    /// The version both machines last agreed on.
+    Recorded,
+    /// This machine never synced the file: each side shows whole.
+    FirstSync,
+    /// The last sync's commit is gone from git (a rewritten history): each side shows whole.
+    Lost { commit: String },
+}
+
 impl Context {
     /// The difference between `file`'s live copy and its snapshot, read now. The snapshot side
     /// shows the mode the repo stores, not the repo copy's own.
     pub fn diff(&self, file: &FileStatus, direction: Direction) -> Result<FileDiff> {
+        let (live, snapshot) = self.read_sides(file)?;
+        let (old, new) = match direction {
+            Direction::ToRepo => (&snapshot, &live),
+            Direction::ToHome => (&live, &snapshot),
+        };
+        Ok(diff_contents(&file.repo_path, old, new))
+    }
+
+    /// What each side of a conflict changed since the last sync: the base to this machine's
+    /// file, and the base to the data repo's version.
+    pub fn diff_conflict(&self, file: &FileStatus) -> Result<ConflictDiff> {
+        let (live, snapshot) = self.read_sides(file)?;
+        let (base, kind) = match self.state.entries.get(&file.repo_path) {
+            None => (Content::Absent, BaseKind::FirstSync),
+            Some(record) => match &record.state {
+                None => (Content::Absent, BaseKind::Recorded),
+                Some(state) => match self.base_content(&file.repo_path)? {
+                    (_, Some(commit)) => (Content::Absent, BaseKind::Lost { commit }),
+                    (bytes, None) => match state {
+                        FileState::File { mode, .. } => {
+                            (Content::File(bytes, *mode), BaseKind::Recorded)
+                        }
+                        FileState::Symlink { .. } => (
+                            Content::Link(String::from_utf8_lossy(&bytes).into_owned()),
+                            BaseKind::Recorded,
+                        ),
+                    },
+                },
+            },
+        };
+        Ok(ConflictDiff {
+            here: diff_contents(&file.repo_path, &base, &live),
+            there: diff_contents(&file.repo_path, &base, &snapshot),
+            base: kind,
+        })
+    }
+
+    /// `file`'s live copy and its snapshot, the snapshot with the mode the repo stores.
+    fn read_sides(&self, file: &FileStatus) -> Result<(Content, Content)> {
         let live = read_live(&file.path.under(&self.env.home))?;
         let mut snapshot = read_live(&self.repo.join(&file.repo_path))?;
         if let (Content::File(_, mode), Some(FileState::File { mode: stored, .. })) =
@@ -93,11 +154,7 @@ impl Context {
         {
             *mode = *stored;
         }
-        let (old, new) = match direction {
-            Direction::ToRepo => (&snapshot, &live),
-            Direction::ToHome => (&live, &snapshot),
-        };
-        Ok(diff_contents(&file.repo_path, old, new))
+        Ok((live, snapshot))
     }
 
     /// What a merge changes on each side: this machine's file to the result (what lands here),
@@ -223,6 +280,46 @@ fn start(range: &std::ops::Range<usize>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::merge::tests::{A, both_changed};
+
+    fn conflict(f: &crate::context::tests::Fixture) -> ConflictDiff {
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+        let file = status
+            .files
+            .iter()
+            .find(|file| file.repo_path == A)
+            .unwrap();
+        ctx.diff_conflict(file).unwrap()
+    }
+
+    #[test]
+    fn a_conflict_shows_each_side_since_the_last_sync() {
+        let f = both_changed("one\ntwo\n", "ONE\ntwo\n", "one\nTWO\n");
+
+        let diff = conflict(&f);
+
+        assert_eq!(lines(&diff.here), ["-one", "+ONE", " two"]);
+        assert_eq!(lines(&diff.there), [" one", "-two", "+TWO"]);
+        assert_eq!(diff.base, BaseKind::Recorded);
+    }
+
+    #[test]
+    fn a_conflict_with_no_base_shows_both_sides_whole() {
+        let f = crate::context::tests::Fixture::new(
+            "version = 1\n\n[profiles.base]\n\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n",
+            &["base"],
+        );
+        f.snapshot(A, "theirs\n");
+        f.live(".config/app/a", "mine\n");
+
+        let diff = conflict(&f);
+
+        assert_eq!(diff.here.old, Side::Absent);
+        assert_eq!(lines(&diff.here), ["+mine"]);
+        assert_eq!(lines(&diff.there), ["+theirs"]);
+        assert_eq!(diff.base, BaseKind::FirstSync);
+    }
 
     fn file(text: &str) -> Content {
         Content::File(text.as_bytes().to_vec(), Mode::from_bits(0o644))

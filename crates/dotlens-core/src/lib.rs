@@ -35,7 +35,7 @@ pub use capture::{
 };
 pub use compare::{Action, Base, FileState, State, classify};
 pub use context::{Context, FileStatus, Status};
-pub use diff::{Direction, FileDiff, Hunk, Line, LineKind, Side};
+pub use diff::{BaseKind, ConflictDiff, Direction, FileDiff, Hunk, Line, LineKind, Side};
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
