@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::commit::Change;
+use crate::content::Content;
 use crate::context::Context;
 use crate::manifest::{
     Entry, MANIFEST_FILE, Manifest, RecipePin, edited, entry_table, push_entry, set_list,
@@ -16,7 +17,15 @@ use crate::paths::{HomePath, ProfileName};
 use crate::recipes::{Recipe, mixed_files, recipe_for};
 use crate::rules::Rules;
 use crate::scan::{ItemKind, scan};
-use crate::{Error, Result};
+use crate::{Error, Result, git};
+
+/// What [`Context::ignore`] committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoreOutcome {
+    pub commit: String,
+    /// Paths whose snapshots the commit removed from the data repo; the live files stay.
+    pub removed: Vec<HomePath>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackOutcome {
@@ -263,9 +272,10 @@ impl Context {
             .collect()
     }
 
-    /// Leaves `path` out of the tracked folder it's in, from now on, and commits that.
-    /// A path the user opted in to is taken out of the entry's `added` list instead.
-    pub fn ignore(&mut self, path: &HomePath) -> Result<String> {
+    /// Leaves `path` out of the tracked folder it's in, from now on, and commits that, with
+    /// any snapshots under it removed from the data repo in the same commit: ignoring means not
+    /// sharing. A path the user opted in to is taken out of the entry's `added` list instead.
+    pub fn ignore(&mut self, path: &HomePath) -> Result<IgnoreOutcome> {
         let entry = self
             .entry_containing(path)
             .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
@@ -273,7 +283,10 @@ impl Context {
         let inside = &path.relative()[entry.target.relative().len() + 1..];
         let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
         let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
-        if entry.added.contains(&opted_in) {
+        let snapshot = format!("{}/{}", entry.profile, path.relative());
+        let removed = self.committed_under(&snapshot)?;
+
+        let (text, subject) = if entry.added.contains(&opted_in) {
             let mut added = entry.added.clone();
             added.retain(|p| *p != opted_in);
             let text = edited(&self.repo, |doc| {
@@ -282,22 +295,80 @@ impl Context {
                 show_lists(table);
                 Ok(())
             })?;
-            return self.commit_manifest(&text, &format!("Stop tracking {path}"));
-        }
-        let pattern = format!("/{opted_in}");
-        if entry.ignore.contains(&pattern) {
-            return self.head();
+            (Some(text), format!("Stop tracking {path}"))
+        } else {
+            let pattern = format!("/{opted_in}");
+            let text = if entry.ignore.contains(&pattern) {
+                None
+            } else {
+                let mut ignore = entry.ignore.clone();
+                ignore.push(pattern);
+                Some(edited(&self.repo, |doc| {
+                    let table = entry_table(doc, &entry.profile, &entry.target)?;
+                    set_list(table, "ignore", &ignore);
+                    show_lists(table);
+                    Ok(())
+                })?)
+            };
+            (text, format!("Ignore {path}"))
+        };
+        if text.is_none() && removed.is_empty() {
+            return Ok(IgnoreOutcome {
+                commit: self.head()?,
+                removed: Vec::new(),
+            });
         }
 
-        let mut ignore = entry.ignore.clone();
-        ignore.push(pattern);
-        let text = edited(&self.repo, |doc| {
-            let table = entry_table(doc, &entry.profile, &entry.target)?;
-            set_list(table, "ignore", &ignore);
-            show_lists(table);
-            Ok(())
-        })?;
-        self.commit_manifest(&text, &format!("Ignore {path}"))
+        let absent = Content::Absent;
+        let mut changes: Vec<(&str, Change)> = removed
+            .iter()
+            .map(|repo_path| (repo_path.as_str(), Change::Snapshot(&absent)))
+            .collect();
+        if let Some(text) = &text {
+            changes.push((MANIFEST_FILE, Change::Manifest(text)));
+        }
+        let mut txn = self.begin(None)?;
+        let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
+        self.check_repo_ready(&paths)?;
+        let message = format!("{subject}\n\nMachine: {}\n", &*self.config.machine);
+        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        for repo_path in &removed {
+            txn.state.entries.remove(repo_path);
+        }
+        self.finish(txn)?;
+
+        let profile_prefix = format!("{}/", entry.profile);
+        let removed = removed
+            .iter()
+            .map(|repo_path| {
+                let relative = repo_path.strip_prefix(&profile_prefix).unwrap_or(repo_path);
+                HomePath::try_from(format!("~/{relative}"))
+            })
+            .collect::<std::result::Result<_, _>>()
+            .expect("snapshot paths are home paths under their profile");
+        Ok(IgnoreOutcome { commit, removed })
+    }
+
+    /// Files and links committed at `repo_path` or under it in the data repo.
+    fn committed_under(&self, repo_path: &str) -> Result<Vec<String>> {
+        let listed = git::run(
+            &self.env,
+            &self.repo,
+            &[
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "HEAD",
+                "--",
+                repo_path,
+            ],
+        )?;
+        Ok(listed
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// Entries whose pinned recipe has a newer built-in version.
@@ -679,6 +750,78 @@ target = "~/.config/app"
     }
 
     #[test]
+    fn ignore_removes_captured_snapshots_in_the_same_commit() {
+        let f = setup();
+        f.live(".config/app/settings.json", "{}")
+            .live(".config/app/logs/a.txt", "a")
+            .live(".config/app/logs-old/b.txt", "b")
+            .snapshot("base/.config/app/settings.json", "{}")
+            .snapshot("base/.config/app/logs/a.txt", "a")
+            .snapshot("base/.config/app/logs-old/b.txt", "b")
+            .base("base/.config/app/logs/a.txt", Some("a"));
+
+        let outcome = ctx(&f).ignore(&home("~/.config/app/logs")).unwrap();
+
+        assert_eq!(outcome.removed, [home("~/.config/app/logs/a.txt")]);
+        let changed = git(&f.repo, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(changed, "base/.config/app/logs/a.txt\ndotlens.toml\n");
+        assert_eq!(
+            git(&f.repo, &["ls-files", "base"]),
+            "base/.config/app/logs-old/b.txt\nbase/.config/app/settings.json\n",
+            "a sibling sharing the name's start stays"
+        );
+        assert!(!f.repo.join("base/.config/app/logs/a.txt").exists());
+        assert!(
+            f.env.home.join(".config/app/logs/a.txt").exists(),
+            "live stays"
+        );
+        let ctx = ctx(&f);
+        assert!(
+            !ctx.state
+                .entries
+                .contains_key("base/.config/app/logs/a.txt")
+        );
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn ignoring_again_cleans_up_a_snapshot_left_from_before() {
+        let f = setup();
+        f.live(".config/app/old.json", "{}")
+            .snapshot("base/.config/app/old.json", "{}");
+        let ignored = manifest_text(&f).replace(
+            "target = \"~/.config/app\"",
+            "target = \"~/.config/app\"\nignore = [\"/old.json\"]",
+        );
+        write(&f.repo.join("dotlens.toml"), &ignored);
+        git(
+            &f.repo,
+            &[
+                "commit",
+                "-q",
+                "-am",
+                "ignored before snapshots were removed",
+            ],
+        );
+
+        let outcome = ctx(&f).ignore(&home("~/.config/app/old.json")).unwrap();
+
+        assert_eq!(outcome.removed, [home("~/.config/app/old.json")]);
+        assert_eq!(git(&f.repo, &["ls-files", "base"]), "");
+        assert_eq!(manifest_text(&f), ignored, "the manifest already said it");
+    }
+
+    #[test]
+    fn ignore_with_nothing_captured_removes_nothing() {
+        let f = setup();
+        f.live(".config/app/cache.json", "{}");
+
+        let outcome = ctx(&f).ignore(&home("~/.config/app/cache.json")).unwrap();
+
+        assert!(outcome.removed.is_empty());
+    }
+
+    #[test]
     fn ignore_needs_a_path_inside_a_tracked_folder() {
         let f = setup();
         f.live(".elsewhere/x", "x");
@@ -976,8 +1119,14 @@ include = ["settings.json", "old.json"]
             .track(&home("~/.pi/agent/skills"), &profile("base"))
             .unwrap();
 
-        ctx(&f).ignore(&home("~/.pi/agent/skills")).unwrap();
+        f.snapshot("base/.pi/agent/skills/review/SKILL.md", "# review");
 
+        let outcome = ctx(&f).ignore(&home("~/.pi/agent/skills")).unwrap();
+
+        assert_eq!(
+            outcome.removed,
+            [home("~/.pi/agent/skills/review/SKILL.md")]
+        );
         let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
         assert!(entry.added.is_empty(), "{entry:?}");
         assert!(
