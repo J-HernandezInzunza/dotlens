@@ -434,21 +434,23 @@ ignore = []
         assert_eq!(
             rows(&view.restore),
             expect(vec![
+                // Keep mine is offered, never a default: a capture run doesn't decline
+                // incoming changes.
                 (
                     ".config/app/changed-there",
-                    vec![Restore],
+                    vec![Restore, KeepLive],
                     None,
                     Some(Restore)
                 ),
                 (
                     ".config/app/deleted-there",
-                    vec![DeleteHere, Recapture],
+                    vec![DeleteHere, KeepLive],
                     None,
                     Some(DeleteHere)
                 ),
                 (
                     ".config/app/missing-here",
-                    vec![Restore],
+                    vec![Restore, KeepLive],
                     None,
                     Some(Restore)
                 ),

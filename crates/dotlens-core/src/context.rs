@@ -381,6 +381,10 @@ target = "~/.gitconfig"
             self
         }
 
+        pub(crate) fn read_live(&self, relative: &str) -> Option<String> {
+            fs::read_to_string(self.env.home.join(relative)).ok()
+        }
+
         /// Writes and commits a snapshot file, as a capture on some machine would.
         pub(crate) fn snapshot(&self, repo_path: &str, contents: &str) -> &Fixture {
             self.snapshot_uncommitted(repo_path, contents);

@@ -74,6 +74,12 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
             rows(out, rows_)?;
         }
     }
+    if !to_restore.is_empty() {
+        writeln!(
+            out,
+            "  Or keep this machine's: dotlens capture --keep-live <path>"
+        )?;
+    }
     if !to_choose.is_empty() {
         writeln!(out, "\nChanged on both sides; choose for each:")?;
         rows(out, &to_choose)?;

@@ -1,0 +1,11 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: kept
+---
+Capture into the data repo:
+
+  ~/.config/app/b.toml  not on this machine yet; removes it from the data repo
+    @@ -1 +0,0 @@
+    -b = 1
+
+Captured 1 file.

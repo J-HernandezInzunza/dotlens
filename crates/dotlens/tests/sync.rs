@@ -354,6 +354,60 @@ fn two_machines_round_trip_through_the_cli() {
 }
 
 #[test]
+fn keep_live_declines_a_change_from_another_machine() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["restore", "--yes"]);
+    laptop.live(".zshrc", "export A=from-laptop\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.ok(&["pull"]);
+
+    let kept = mini.ok(&["capture", "--keep-live", "~/.zshrc", "--yes"]);
+    mini.ok(&["push"]);
+    laptop.ok(&["pull"]);
+    let status = laptop.ok(&["status"]);
+    laptop.ok(&["restore", "--yes"]);
+
+    insta::assert_snapshot!(kept);
+    insta::assert_snapshot!(status);
+    assert_eq!(mini.read_live(".zshrc").unwrap(), "export A=1\n");
+    assert_eq!(laptop.read_live(".zshrc").unwrap(), "export A=1\n");
+}
+
+#[test]
+fn keep_live_declines_a_file_new_on_another_machine() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n")
+        .live(".config/app/a.toml", "a = 1\n");
+    mini.publish();
+    mini.ok(&["track", "~/.config/app", "--yes"]);
+    mini.ok(&["push"]);
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["restore", "--yes"]);
+    laptop.live(".config/app/b.toml", "b = 1\n");
+    laptop.ok(&["capture", "--yes", "~/.config/app/b.toml"]);
+    laptop.ok(&["push"]);
+    mini.ok(&["pull"]);
+
+    let kept = mini.ok(&["capture", "--keep-live", "~/.config/app/b.toml", "--yes"]);
+    mini.ok(&["push"]);
+    laptop.ok(&["pull"]);
+    let status = laptop.ok(&["status"]);
+
+    insta::assert_snapshot!(kept);
+    insta::assert_snapshot!(status);
+    assert_eq!(mini.read_live(".config/app/b.toml"), None);
+    assert_eq!(laptop.read_live(".config/app/b.toml").unwrap(), "b = 1\n");
+}
+
+#[test]
 fn untracking_on_one_machine_stops_syncing_on_the_other_without_deleting() {
     let world = World::new();
     let mini = world.machine("mini");

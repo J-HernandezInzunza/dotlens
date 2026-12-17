@@ -13,6 +13,7 @@ To restore, with `dotlens restore`:
   ~/.config/app/gone-there.toml  deleted on laptop
   ~/.config/app/only-there.toml  not on this machine yet
   ~/.config/app/theirs.toml      changed on laptop
+  Or keep this machine's: dotlens capture --keep-live <path>
 
 Changed on both sides; choose for each:
   ~/.config/app/both.toml  changed here and in the data repo

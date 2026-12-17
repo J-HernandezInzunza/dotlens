@@ -9,3 +9,4 @@ Data repo ~/dotfiles · machine mini · profiles base
 
 To restore, with `dotlens restore`:
   ~/.zshrc  changed on laptop
+  Or keep this machine's: dotlens capture --keep-live <path>

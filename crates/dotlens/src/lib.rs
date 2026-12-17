@@ -91,7 +91,8 @@ pub enum Command {
     Capture {
         /// Only these files or folders (default: everything changed here)
         paths: Vec<String>,
-        /// For a file changed on both sides, or deleted elsewhere: keep this machine's version
+        /// For a file changed, deleted or new elsewhere, or changed on both sides: keep this
+        /// machine's version (a file new elsewhere leaves the data repo)
         #[arg(long, value_name = "PATH")]
         keep_live: Vec<String>,
         /// Capture without asking

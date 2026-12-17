@@ -14,7 +14,7 @@ use crate::{CliError, Terminal};
 pub(crate) struct Choice {
     /// Only these (each a file or a folder holding files); empty for everything.
     pub(crate) paths: Vec<HomePath>,
-    /// Conflicts and deletions elsewhere to settle by keeping this machine's version.
+    /// Conflicts and changes from elsewhere to settle by keeping this machine's version.
     pub(crate) keep_live: Vec<HomePath>,
 }
 
@@ -47,13 +47,8 @@ pub(crate) fn capture(
     for row in overview.rows() {
         let file = &row.file;
         match file.state {
-            State::Conflict { .. } | State::DeletedThere if kept(file) => {
-                let action = if file.state == State::DeletedThere {
-                    Action::Recapture
-                } else {
-                    Action::KeepLive
-                };
-                picks.push((file, action));
+            _ if kept(file) && file.state.actions().contains(&Action::KeepLive) => {
+                picks.push((file, Action::KeepLive));
             }
             _ if !in_scope(file) => {}
             // A new file waiting for a decision is asked about below, unless named outright.
@@ -249,12 +244,11 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
     }
     for path in &choice.keep_live {
         let any = files.iter().any(|file| {
-            covers(path, &file.path)
-                && matches!(file.state, State::Conflict { .. } | State::DeletedThere)
+            covers(path, &file.path) && file.state.actions().contains(&Action::KeepLive)
         });
         if !any {
             return Err(CliError::Message(format!(
-                "--keep-live {path}: nothing there is changed on both sides or deleted elsewhere"
+                "--keep-live {path}: nothing there is changed elsewhere or on both sides"
             )));
         }
     }
@@ -293,8 +287,10 @@ pub(crate) fn render_items(out: &mut dyn Write, view: &CaptureView) -> Result<()
         let mut note = match item.action {
             Action::Track => "new".to_string(),
             Action::CaptureDeletion => "deleted here; removes it from the data repo".into(),
-            Action::KeepLive => "keeps this machine's version".into(),
-            Action::Recapture => format!("{}; keeps it", render::state(file)),
+            Action::KeepLive if file.live.is_none() => {
+                format!("{}; removes it from the data repo", render::state(file))
+            }
+            Action::KeepLive => format!("{}; keeps this machine's version", render::state(file)),
             _ => render::state(file),
         };
         for warning in &item.warnings {

@@ -56,7 +56,8 @@ expression: overview(&fx)
         "changed_by": null
       },
       "actions": [
-        "restore"
+        "restore",
+        "keep_live"
       ],
       "capture": null,
       "restore": "restore"

@@ -418,12 +418,11 @@ pub(crate) fn record_adopts(state: &mut SyncState, adopts: &[Adopt], commit: &st
     }
 }
 
-const CAPTURE_ACTIONS: [Action; 5] = [
+const CAPTURE_ACTIONS: [Action; 4] = [
     Action::Capture,
     Action::CaptureDeletion,
     Action::Track,
     Action::KeepLive,
-    Action::Recapture,
 ];
 
 /// Names every decision: the files captured and the paths ignored.
@@ -711,6 +710,67 @@ target = "~/.config/app"
 
         assert_eq!(repo_file(&f, "a").as_deref(), Some("mine"));
         assert_eq!(state_of(&f, "a"), State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn keep_live_on_a_change_there_writes_this_machines_version_over_it() {
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        f.base("base/.config/app/a", Some("mine"))
+            .live(".config/app/a", "mine");
+        assert_eq!(state_of(&f, "a"), State::ChangedThere { mode_only: false });
+
+        capture(&f, &[pick("a", Action::KeepLive)]);
+
+        assert_eq!(repo_file(&f, "a").as_deref(), Some("mine"));
+        assert_eq!(f.read_live(".config/app/a").as_deref(), Some("mine"));
+        assert_eq!(state_of(&f, "a"), State::Clean { record_base: false });
+        // The other machine still has its version, recorded as its base: it's offered this one.
+        f.live(".config/app/a", "theirs")
+            .base("base/.config/app/a", Some("theirs"));
+        assert_eq!(state_of(&f, "a"), State::ChangedThere { mode_only: false });
+    }
+
+    #[test]
+    fn keep_live_on_a_deletion_there_puts_the_file_back() {
+        let f = setup();
+        f.base("base/.config/app/a", Some("mine"))
+            .live(".config/app/a", "mine");
+        assert_eq!(state_of(&f, "a"), State::DeletedThere);
+
+        capture(&f, &[pick("a", Action::KeepLive)]);
+
+        assert_eq!(repo_file(&f, "a").as_deref(), Some("mine"));
+        assert_eq!(state_of(&f, "a"), State::Clean { record_base: false });
+        // The machine that deleted it recorded the deletion: it gets the file back.
+        fs::remove_file(f.env.home.join(".config/app/a")).unwrap();
+        f.base("base/.config/app/a", None);
+        assert_eq!(state_of(&f, "a"), State::ChangedThere { mode_only: false });
+    }
+
+    #[test]
+    fn keep_live_on_a_file_new_there_removes_it_from_the_repo() {
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        assert_eq!(state_of(&f, "a"), State::MissingHere);
+
+        let outcome = capture(&f, &[pick("a", Action::KeepLive)]);
+
+        assert_eq!(outcome.captured, ["base/.config/app/a"]);
+        assert_eq!(repo_file(&f, "a"), None);
+        assert_eq!(f.read_live(".config/app/a"), None);
+        assert_eq!(git(&f.repo, &["ls-files", "base"]), "");
+        let message = git(&f.repo, &["log", "-1", "--format=%B"]);
+        assert!(
+            message.contains("- base/.config/app/a (deleted)"),
+            "{message}"
+        );
+        assert_eq!(ctx(&f).state.base("base/.config/app/a"), Base::Missing);
+        assert!(f.status().is_empty());
+        // The machine it was new on recorded it: it sees the file deleted here.
+        f.live(".config/app/a", "theirs")
+            .base("base/.config/app/a", Some("theirs"));
+        assert_eq!(state_of(&f, "a"), State::DeletedThere);
     }
 
     #[test]

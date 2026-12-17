@@ -20,6 +20,7 @@ To capture, with `dotlens capture`:
 
 To restore, with `dotlens restore`:
   ~/.claude/settings.json  changed on laptop
+  Or keep this machine's: dotlens capture --keep-live <path>
 
 Changed on both sides; choose for each:
   ~/.zshrc  changed here and in the data repo
