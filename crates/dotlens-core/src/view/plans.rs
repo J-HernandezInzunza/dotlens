@@ -4,7 +4,6 @@
 
 use serde::Serialize;
 
-use crate::Result;
 use crate::capture::{CapturePlan, LeftOutReason, Warning};
 use crate::compare::Action;
 use crate::context::{Context, FileStatus, Status};
@@ -12,6 +11,7 @@ use crate::diff::{Direction, FileDiff};
 use crate::manifest::AllowedSecret;
 use crate::restore::{Merged, RestorePlan};
 use crate::sync::{CommitInfo, PushFinding, PushPlan};
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CaptureView {
@@ -70,7 +70,7 @@ impl CaptureView {
     pub fn new(ctx: &Context, plan: &CapturePlan, status: &Status) -> Result<CaptureView> {
         let mut items = Vec::new();
         for item in plan.items() {
-            let file = planned(status, &item.repo_path);
+            let file = planned(status, &item.repo_path)?;
             items.push(CaptureEntry {
                 diff: ctx.diff(file, Direction::ToRepo)?,
                 file: file.clone(),
@@ -81,7 +81,7 @@ impl CaptureView {
         let left_out = plan
             .left_out()
             .iter()
-            .map(|left_out| {
+            .map(|left_out| -> Result<LeftOutEntry> {
                 let allow = match &left_out.reason {
                     LeftOutReason::Secrets { findings } => findings
                         .iter()
@@ -93,13 +93,13 @@ impl CaptureView {
                         .collect(),
                     LeftOutReason::TooLarge { .. } => Vec::new(),
                 };
-                LeftOutEntry {
-                    file: planned(status, &left_out.repo_path).clone(),
+                Ok(LeftOutEntry {
+                    file: planned(status, &left_out.repo_path)?.clone(),
                     reason: left_out.reason.clone(),
                     allow,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(CaptureView {
             items,
             left_out,
@@ -119,7 +119,7 @@ impl RestoreView {
     ) -> Result<RestoreView> {
         let mut items = Vec::new();
         for item in plan.items() {
-            let file = planned(status, &item.repo_path);
+            let file = planned(status, &item.repo_path)?;
             let diff = match merged.iter().find(|m| m.repo_path == item.repo_path) {
                 Some(result) => ctx.diff_merged(file, result)?,
                 None => ctx.diff(file, Direction::ToHome)?,
@@ -148,13 +148,14 @@ impl PushView {
     }
 }
 
-/// The status of a planned path. Plans are built from a status, so every path is in it.
-fn planned<'a>(status: &'a Status, repo_path: &str) -> &'a FileStatus {
+/// The status of a planned path. A status from before the plan (a frontend that refreshed in
+/// between) may not have it; then the view can't be built and the plan should be made again.
+fn planned<'a>(status: &'a Status, repo_path: &str) -> Result<&'a FileStatus> {
     status
         .files
         .iter()
         .find(|file| file.repo_path == repo_path)
-        .expect("planned paths come from the status the plan was built from")
+        .ok_or_else(|| Error::NotInStatus(repo_path.to_string()))
 }
 
 #[cfg(test)]
@@ -261,6 +262,34 @@ target = "~/.config/app"
             }]
         );
         assert_eq!(view.message, plan.message());
+    }
+
+    #[test]
+    fn a_view_built_with_a_status_missing_the_planned_paths_is_an_error() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/rc", "a = 2\n")
+            .snapshot("base/.config/app/rc", "a = 1\n")
+            .base("base/.config/app/rc", Some("a = 1\n"));
+        fx.live(".config/app/gone", "old\n")
+            .base("base/.config/app/gone", Some("old\n"));
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let stale = Status::default();
+
+        let capture = ctx
+            .plan_capture(&[pick("base/.config/app/rc", Action::Capture)])
+            .unwrap();
+        let restore = ctx
+            .plan_restore(&[pick("base/.config/app/gone", Action::DeleteHere)], &[])
+            .unwrap();
+
+        assert!(matches!(
+            CaptureView::new(&ctx, &capture, &stale),
+            Err(Error::NotInStatus(path)) if path == "base/.config/app/rc"
+        ));
+        assert!(matches!(
+            RestoreView::new(&ctx, &restore, &stale, &[]),
+            Err(Error::NotInStatus(path)) if path == "base/.config/app/gone"
+        ));
     }
 
     #[test]
