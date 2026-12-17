@@ -1,5 +1,7 @@
 //! `dotlens capture`: choose what to capture, show the plan with diffs, ask once, apply.
 
+use std::io::Write;
+
 use dotlens_core::{
     Action, CaptureView, Context, FileStatus, HomePath, LeftOutReason, Overview, Pick, State,
     Warning,
@@ -119,7 +121,7 @@ pub(crate) fn capture(
         }
     }
 
-    let (plan, view) = if picks.is_empty() {
+    let (plan, view) = if picks.is_empty() && ignores.is_empty() {
         (None, None)
     } else {
         let pick_list: Vec<Pick> = picks
@@ -129,37 +131,16 @@ pub(crate) fn capture(
                 action: *action,
             })
             .collect();
-        let plan = ctx.plan_capture(&pick_list)?;
+        // The ignores go in the capture's commit.
+        let plan = ctx.plan_capture_and_ignore(&pick_list, &ignores)?;
         let view = CaptureView::new(ctx, &plan, &status)?;
         (Some(plan), Some(view))
     };
     let items = view.as_ref().map_or(0, |view| view.items.len());
 
     let out = &mut *term.out;
-    if let Some(view) = &view
-        && items > 0
-    {
-        writeln!(out, "Capture into the data repo:")?;
-        for item in &view.items {
-            let file = &item.file;
-            let mut note = match item.action {
-                Action::Track => "new".to_string(),
-                Action::CaptureDeletion => "deleted here; removes it from the data repo".into(),
-                Action::KeepLive => "keeps this machine's version".into(),
-                Action::Recapture => format!("{}; keeps it", render::state(file)),
-                _ => render::state(file),
-            };
-            for warning in &item.warnings {
-                match warning {
-                    Warning::Large { bytes } => {
-                        note.push_str(&format!(", large ({} KiB)", bytes.div_ceil(1024)));
-                    }
-                    Warning::Binary => note.push_str(", binary"),
-                }
-            }
-            writeln!(out, "\n  {}  {note}", file.path)?;
-            render::diff(out, &item.diff)?;
-        }
+    if let Some(view) = &view {
+        render_items(out, view)?;
     }
     if !ignores.is_empty() {
         writeln!(out, "\nIgnore from now on:")?;
@@ -167,37 +148,8 @@ pub(crate) fn capture(
             writeln!(out, "  {path}")?;
         }
     }
-    if let Some(view) = &view
-        && !view.left_out.is_empty()
-    {
-        writeln!(out, "\nLeft out:")?;
-        for left_out in &view.left_out {
-            let path = &left_out.file.path;
-            match &left_out.reason {
-                LeftOutReason::Secrets { findings } => {
-                    for (finding, allow) in findings.iter().zip(&left_out.allow) {
-                        writeln!(
-                            out,
-                            "  {path}, line {}, looks like a secret ({}):\n    {}",
-                            finding.line,
-                            finding.rule,
-                            finding.masked.trim()
-                        )?;
-                        writeln!(
-                            out,
-                            "    If it isn't one, allow it in dotlens.toml:\n      [[secrets.allow]]\n      file = \"{}\"\n      rule = \"{}\"\n      fingerprint = \"{}\"",
-                            allow.file, allow.rule, allow.fingerprint
-                        )?;
-                    }
-                }
-                LeftOutReason::TooLarge { bytes, limit } => writeln!(
-                    out,
-                    "  {path}: {} KiB, over the {} KiB limit; raise `max_file_kib` under [limits] in dotlens.toml to capture it",
-                    bytes.div_ceil(1024),
-                    limit / 1024
-                )?,
-            }
-        }
+    if let Some(view) = &view {
+        render_left_out(out, view)?;
     }
 
     let mut not_now = Vec::new();
@@ -250,19 +202,17 @@ pub(crate) fn capture(
         return Ok(());
     }
 
-    if let Some(plan) = plan
-        && items > 0
-    {
+    if let Some(plan) = plan {
         let outcome = ctx.apply_capture(plan)?;
-        writeln!(
-            term.out,
-            "Captured {}.",
-            count(outcome.captured.len(), "file")
-        )?;
+        if items > 0 {
+            writeln!(
+                term.out,
+                "Captured {}.",
+                count(outcome.captured.len(), "file")
+            )?;
+        }
     }
-    // After the capture: each ignore is its own commit, which would void the plan's HEAD.
     for path in &ignores {
-        ctx.ignore(path)?;
         writeln!(term.out, "Ignoring {path} from now on.")?;
     }
     Ok(())
@@ -330,4 +280,69 @@ pub(crate) fn needs_a_choice(file: &FileStatus) -> CliError {
         ),
     };
     CliError::Message(format!("{path}: {}; {choices}", render::state(file)))
+}
+
+/// The files a capture writes, each with its diff; nothing when there are none.
+pub(crate) fn render_items(out: &mut dyn Write, view: &CaptureView) -> Result<(), CliError> {
+    if view.items.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "Capture into the data repo:")?;
+    for item in &view.items {
+        let file = &item.file;
+        let mut note = match item.action {
+            Action::Track => "new".to_string(),
+            Action::CaptureDeletion => "deleted here; removes it from the data repo".into(),
+            Action::KeepLive => "keeps this machine's version".into(),
+            Action::Recapture => format!("{}; keeps it", render::state(file)),
+            _ => render::state(file),
+        };
+        for warning in &item.warnings {
+            match warning {
+                Warning::Large { bytes } => {
+                    note.push_str(&format!(", large ({} KiB)", bytes.div_ceil(1024)));
+                }
+                Warning::Binary => note.push_str(", binary"),
+            }
+        }
+        writeln!(out, "\n  {}  {note}", file.path)?;
+        render::diff(out, &item.diff)?;
+    }
+    Ok(())
+}
+
+/// Files a capture leaves out and how to let each in; nothing when there are none.
+pub(crate) fn render_left_out(out: &mut dyn Write, view: &CaptureView) -> Result<(), CliError> {
+    if view.left_out.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\nLeft out:")?;
+    for left_out in &view.left_out {
+        let path = &left_out.file.path;
+        match &left_out.reason {
+            LeftOutReason::Secrets { findings } => {
+                for (finding, allow) in findings.iter().zip(&left_out.allow) {
+                    writeln!(
+                        out,
+                        "  {path}, line {}, looks like a secret ({}):\n    {}",
+                        finding.line,
+                        finding.rule,
+                        finding.masked.trim()
+                    )?;
+                    writeln!(
+                        out,
+                        "    If it isn't one, allow it in dotlens.toml:\n      [[secrets.allow]]\n      file = \"{}\"\n      rule = \"{}\"\n      fingerprint = \"{}\"",
+                        allow.file, allow.rule, allow.fingerprint
+                    )?;
+                }
+            }
+            LeftOutReason::TooLarge { bytes, limit } => writeln!(
+                out,
+                "  {path}: {} KiB, over the {} KiB limit; raise `max_file_kib` under [limits] in dotlens.toml to capture it",
+                bytes.div_ceil(1024),
+                limit / 1024
+            )?,
+        }
+    }
+    Ok(())
 }

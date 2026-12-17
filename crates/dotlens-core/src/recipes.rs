@@ -144,9 +144,12 @@ mod tests {
                 HomePath::try_from(format!("~/{linux}")).unwrap();
             }
             assert!(!recipe.include.is_empty(), "{file}");
-            // A leading `/` marks the user's own ignores, which recipe offers leave alone.
+            // A leading `/` or `!/` marks the user's own ignores, which recipe offers leave alone.
             for pattern in &recipe.ignore {
-                assert!(!pattern.starts_with('/'), "{file}: ignore `{pattern}`");
+                assert!(
+                    !pattern.starts_with('/') && !pattern.starts_with("!/"),
+                    "{file}: ignore `{pattern}`"
+                );
             }
             assert!(recipe.version >= 1, "{file}");
         }

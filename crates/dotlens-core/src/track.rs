@@ -1,22 +1,29 @@
 //! Track and Ignore: add entries to `dotlens.toml`, grow an entry's ignore list,
 //! and offer newer built-in recipes. Each change is edited into the manifest in place and
-//! committed with a `Machine:` trailer, like a capture.
+//! committed with a `Machine:` trailer, like a capture. Tracking is planned first: with
+//! `capture_on_track`, the plan also captures the files it adds, in the same commit.
 
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::capture::{CaptureItem, CapturePlan, Pick, file_count, file_lines, record_adopts};
 use crate::commit::Change;
-use crate::content::Content;
+use crate::compare::{Action, State};
+use crate::content::{Content, read_live};
 use crate::context::Context;
 use crate::manifest::{
-    Entry, MANIFEST_FILE, Manifest, RecipePin, edited, entry_table, push_entry, set_list,
-    show_lists,
+    Entry, MANIFEST_FILE, Manifest, RecipePin, edited, edited_text, entry_table, push_entry,
+    remove_entry, set_list, show_lists, with_modes,
 };
+use crate::paths::Mode;
 use crate::paths::{HomePath, ProfileName};
-use crate::recipes::{Recipe, mixed_files, recipe_for};
+use crate::recipes::{Recipe, mixed_files, recipe_for, recipes};
 use crate::rules::Rules;
 use crate::scan::{ItemKind, scan};
+use crate::scripts::is_script;
+use crate::state::Op;
+use crate::view::CaptureView;
 use crate::{Error, Result, git};
 
 /// What [`Context::ignore`] committed.
@@ -38,6 +45,95 @@ pub struct TrackOutcome {
     pub added: Option<String>,
     /// The recipe's other folders that exist here and aren't tracked, to offer next.
     pub available: Vec<HomePath>,
+    /// Paths in the data repo captured in the same commit.
+    pub captured: Vec<String>,
+}
+
+/// What tracking a path will do, for the frontend to show before applying: the entry as it
+/// will be, and with `capture_on_track` a capture of the files it adds. Read-only outside the
+/// engine, so what's applied is what was planned.
+#[derive(Debug, Clone)]
+pub struct TrackPlan {
+    /// The repo's HEAD when planned; apply refuses if it moved.
+    head: String,
+    change: ManifestChange,
+    capture: Option<(CapturePlan, CaptureView)>,
+}
+
+impl TrackPlan {
+    /// The entry as it will be: new, or the folder's entry with the path opted in.
+    pub fn entry(&self) -> &Entry {
+        &self.change.entry
+    }
+
+    pub fn warnings(&self) -> &[TrackWarning] {
+        &self.change.warnings
+    }
+
+    /// See [`TrackOutcome::added`].
+    pub fn added(&self) -> Option<&str> {
+        self.change.added.as_deref()
+    }
+
+    /// See [`TrackOutcome::available`].
+    pub fn available(&self) -> &[HomePath] {
+        &self.change.available
+    }
+
+    /// The files captured with the change, with their diffs and what's left out; `None` when
+    /// `capture_on_track` is off.
+    pub fn capture(&self) -> Option<&CaptureView> {
+        self.capture.as_ref().map(|(_, view)| view)
+    }
+}
+
+/// What untracking an entry will do, for the frontend to show before applying. Read-only
+/// outside the engine, so what's applied is what was planned.
+#[derive(Debug, Clone)]
+pub struct UntrackPlan {
+    /// The repo's HEAD when planned; apply refuses if it moved.
+    head: String,
+    entry: Entry,
+    /// The manifest without the entry or its files' `[modes]` lines.
+    text: String,
+    /// Snapshots of the entry in the data repo, removed in the same commit.
+    removed: Vec<String>,
+    removed_paths: Vec<HomePath>,
+}
+
+impl UntrackPlan {
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+
+    /// The files whose snapshots leave the data repo; the files here stay.
+    pub fn removed(&self) -> &[HomePath] {
+        &self.removed_paths
+    }
+}
+
+/// What ignoring a path changes, worked out but not written.
+pub(crate) struct IgnoreChange {
+    pub(crate) manifest: Manifest,
+    /// The manifest's new text; `None` when the lists already leave the path out.
+    pub(crate) text: Option<String>,
+    /// Snapshots committed at or under the path, to remove.
+    pub(crate) removed: Vec<String>,
+    subject: String,
+    profile: ProfileName,
+}
+
+/// A change to `dotlens.toml`, worked out but not written.
+#[derive(Debug, Clone)]
+struct ManifestChange {
+    entry: Entry,
+    /// The manifest with the change in place, for planning what it adds.
+    manifest: Manifest,
+    text: String,
+    subject: String,
+    warnings: Vec<TrackWarning>,
+    added: Option<String>,
+    available: Vec<HomePath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +148,12 @@ pub enum TrackWarning {
     /// A tracked link that points outside home won't mean the same thing on another machine
     ///.
     LinkOutsideHome { path: HomePath, target: String },
+    /// Scripts the change starts tracking: they sync as they are to every machine that uses
+    /// the profile. `path` is what was tracked.
+    Scripts {
+        path: HomePath,
+        scripts: Vec<HomePath>,
+    },
 }
 
 /// A built-in recipe newer than the one pinned in an entry. Nothing changes until it's
@@ -73,6 +175,15 @@ pub struct RecipeOffer {
     ignore: Vec<String>,
 }
 
+/// Folders many tools share, and the folders holding them: like home, never tracked as a whole
+/// for one path inside.
+const SHARED_PLACES: &[&str] = &[
+    ".config",
+    ".local/share",
+    ".local/state",
+    "Library/Application Support",
+];
+
 impl Context {
     /// Adds `target` to `profile` in the manifest and commits it. A folder with a built-in
     /// recipe gets the recipe's lists pinned. Refuses, changing nothing, when the built-in
@@ -80,8 +191,149 @@ impl Context {
     /// or the entry would duplicate, nest in, or overlap another.
     ///
     /// A path inside a folder this machine tracks opts in to it instead, in that folder's
-    /// profile: see [`Context::opt_in`].
+    /// profile: see [`Context::opt_in`]. A path in an untracked folder tracks the folder with an
+    /// allowlist.
+    ///
+    /// Commits only the manifest; [`Context::plan_track`] also captures, per the machine config.
     pub fn track(&mut self, target: &HomePath, profile: &ProfileName) -> Result<TrackOutcome> {
+        let plan = self.plan_track_with(target, profile, false)?;
+        self.apply_track(plan)
+    }
+
+    /// What [`Context::track`] would change, and with `capture_on_track` the capture of the
+    /// files it adds (new files at or under `target`). Reads only; refuses as `track` does.
+    pub fn plan_track(&self, target: &HomePath, profile: &ProfileName) -> Result<TrackPlan> {
+        self.plan_track_with(target, profile, self.config.capture_on_track)
+    }
+
+    fn plan_track_with(
+        &self,
+        target: &HomePath,
+        profile: &ProfileName,
+        capture: bool,
+    ) -> Result<TrackPlan> {
+        let head = self.head()?;
+        let change = self.change_for(target, profile)?;
+        let capture = if capture {
+            Some(self.capture_after(&change.manifest, target)?)
+        } else {
+            None
+        };
+        Ok(TrackPlan {
+            head,
+            change,
+            capture,
+        })
+    }
+
+    /// A capture of the new files at or under `path`, as status reads them once `manifest` is
+    /// in place.
+    fn capture_after(
+        &self,
+        manifest: &Manifest,
+        path: &HomePath,
+    ) -> Result<(CapturePlan, CaptureView)> {
+        let after = Context {
+            env: self.env.clone(),
+            config: self.config.clone(),
+            manifest: manifest.clone(),
+            repo: self.repo.clone(),
+            state: self.state.clone(),
+        };
+        let status = after.status()?;
+        let picks: Vec<Pick> = status
+            .files
+            .iter()
+            .filter(|file| file.state == State::Untracked)
+            .filter(|file| file.path == *path || path.contains(&file.path))
+            .map(|file| Pick {
+                repo_path: file.repo_path.clone(),
+                action: Action::Track,
+            })
+            .collect();
+        let plan = after.plan_capture(&picks)?;
+        let view = CaptureView::new(&after, &plan, &status)?;
+        Ok((plan, view))
+    }
+
+    /// Writes the plan's manifest change and its captured files in one commit, then records
+    /// their bases. Refuses before writing anything if the repo's HEAD, a captured file, or a
+    /// path it writes in the repo changed since the plan.
+    pub fn apply_track(&mut self, plan: TrackPlan) -> Result<TrackOutcome> {
+        let TrackPlan {
+            head,
+            change,
+            capture,
+        } = plan;
+        let mut txn = self.begin(Some(&head))?;
+        let (items, adopt) = match &capture {
+            Some((plan, _)) => (plan.items(), plan.adopt()),
+            None => (&[] as &[CaptureItem], &[] as &[_]),
+        };
+        let mut contents = Vec::new();
+        let mut moved = Vec::new();
+        for item in items {
+            let content = read_live(&item.path.under(&self.env.home))?;
+            if content.state() != item.live {
+                moved.push(item.repo_path.clone());
+            }
+            contents.push(content);
+        }
+        if !moved.is_empty() {
+            return Err(Error::ChangedSincePlan(moved));
+        }
+        let mut paths = vec![MANIFEST_FILE];
+        paths.extend(items.iter().map(|item| item.repo_path.as_str()));
+        self.check_repo_ready(&paths)?;
+
+        let modes: Vec<(&str, Option<Mode>)> = items
+            .iter()
+            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
+            .collect();
+        let text = if modes.is_empty() {
+            change.text.clone()
+        } else {
+            with_modes(&Manifest::path(&self.repo), &change.text, &modes)?
+        };
+        let mut changes = vec![(MANIFEST_FILE, Change::Manifest(&text))];
+        changes.extend(
+            items
+                .iter()
+                .zip(&contents)
+                .map(|(item, content)| (item.repo_path.as_str(), Change::Snapshot(content))),
+        );
+        let machine = &*self.config.machine;
+        let message = if items.is_empty() {
+            format!("{}\n\nMachine: {machine}\n", change.subject)
+        } else {
+            format!(
+                "{} and capture {}\n\n{}\nMachine: {machine}\n",
+                change.subject,
+                file_count(items.len()),
+                file_lines(items)
+            )
+        };
+        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+
+        let at = self.env.clock.now();
+        for item in items {
+            txn.state
+                .record(&item.repo_path, item.live.clone(), &commit, Op::Capture, at);
+        }
+        record_adopts(&mut txn.state, adopt, &commit, at);
+        self.finish(txn)?;
+        Ok(TrackOutcome {
+            entry: change.entry,
+            commit,
+            warnings: change.warnings,
+            added: change.added,
+            available: change.available,
+            captured: items.iter().map(|item| item.repo_path.clone()).collect(),
+        })
+    }
+
+    /// The manifest change tracking `target` makes; see [`Context::track`].
+    fn change_for(&self, target: &HomePath, profile: &ProfileName) -> Result<ManifestChange> {
         if let Some(entry) = self.entry_containing(target).cloned() {
             if &entry.profile != profile {
                 return Err(Error::InvalidMachineConfig {
@@ -108,6 +360,9 @@ impl Context {
             Err(source) => return Err(Error::Read { path: live, source }),
         };
         let is_dir = metadata.is_dir();
+        if let Some(folder) = self.allowlist_folder(target) {
+            return self.folder_change(&folder, target, is_dir, profile);
+        }
         let recipe = recipe_for(target).filter(|_| is_dir);
         let entry = Entry {
             profile: profile.clone(),
@@ -141,13 +396,111 @@ impl Context {
 
         let warnings = self.track_warnings(&entry, &rules)?;
         let text = edited(&self.repo, |doc| push_entry(doc, &entry, is_dir))?;
-        let commit = self.commit_manifest(&text, &format!("Track {target} in {profile}"))?;
         let available = self.available(&entry);
-        Ok(TrackOutcome {
+        Ok(ManifestChange {
             entry,
-            commit,
+            manifest,
+            text,
+            subject: format!("Track {target} in {profile}"),
             warnings,
             added: None,
+            available,
+        })
+    }
+
+    /// The folder that becomes an entry when `path`, outside every tracked folder, is tracked:
+    /// the first folder below home that isn't a shared config place, holds no entry (of any
+    /// profile) and holds no recipe's folder. A recipe's folder is always its own entry. `None`
+    /// when there's no such folder above `path`: it gets an entry of its own.
+    fn allowlist_folder(&self, path: &HomePath) -> Option<HomePath> {
+        let recipe_folders: Vec<&str> = recipes()
+            .iter()
+            .flat_map(|recipe| std::iter::once(&recipe.target).chain(&recipe.target_linux))
+            .map(String::as_str)
+            .collect();
+        let holds = |folder: &str, inner: &str| inner.starts_with(&format!("{folder}/"));
+        let parts: Vec<&str> = path.relative().split('/').collect();
+        (1..parts.len())
+            .map(|depth| parts[..depth].join("/"))
+            .find(|folder| {
+                let shared = SHARED_PLACES
+                    .iter()
+                    .any(|place| place == folder || holds(folder, place));
+                let holds_entries = self.manifest.entries.iter().any(|entry| {
+                    let target = entry.target.relative();
+                    target == folder || holds(folder, target)
+                });
+                let holds_recipe = recipe_folders.iter().any(|inner| holds(folder, inner));
+                !shared && !holds_entries && !holds_recipe
+            })
+            .and_then(|folder| HomePath::try_from(format!("~/{folder}")).ok())
+    }
+
+    /// An entry for `folder` around `path` that takes only `path`: an allowlist, or the folder's
+    /// recipe with `path` added when the recipe's list doesn't cover it. Named for `path`.
+    fn folder_change(
+        &self,
+        folder: &HomePath,
+        path: &HomePath,
+        is_dir: bool,
+        profile: &ProfileName,
+    ) -> Result<ManifestChange> {
+        let home = &self.env.home;
+        let live = path.under(home);
+        let inside = &path.relative()[folder.relative().len() + 1..];
+        let pattern = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let recipe = recipe_for(folder);
+        let mut entry = Entry {
+            profile: profile.clone(),
+            target: folder.clone(),
+            target_linux: recipe
+                .and_then(|r| r.target_linux.as_ref())
+                .and_then(|linux| HomePath::try_from(format!("~/{linux}")).ok()),
+            recipe: recipe.map(|r| RecipePin {
+                name: r.name.clone(),
+                version: r.version,
+            }),
+            include: recipe
+                .map(|r| r.include.clone())
+                .unwrap_or_else(|| vec![pattern.clone()]),
+            added: Vec::new(),
+            ignore: recipe.map(|r| r.ignore.clone()).unwrap_or_default(),
+        };
+        if Rules::for_entry(&entry, home, true)?.excludes(&live, is_dir) {
+            return Err(Error::TargetDenied(path.clone()));
+        }
+        let mut added = None;
+        if !Rules::for_entry(&entry, home, true)?.includes_path(&live, is_dir) {
+            entry.added.push(pattern.clone());
+            added = Some(pattern);
+        }
+
+        let mut manifest = self.manifest.clone();
+        manifest.entries.push(entry.clone());
+        let problems = manifest.problems();
+        if !problems.is_empty() {
+            return Err(Error::InvalidManifest {
+                path: Manifest::path(&self.repo),
+                problems,
+            });
+        }
+        self.config.check_profiles(&manifest, &self.env)?;
+
+        let rules = Rules::for_entry(&entry, home, true)?;
+        let warnings = self
+            .track_warnings(&entry, &rules)?
+            .into_iter()
+            .filter_map(|warning| scoped(warning, path))
+            .collect();
+        let text = edited(&self.repo, |doc| push_entry(doc, &entry, true))?;
+        let available = self.available(&entry);
+        Ok(ManifestChange {
+            entry,
+            manifest,
+            text,
+            subject: format!("Track {path} in {profile}"),
+            warnings,
+            added,
             available,
         })
     }
@@ -165,7 +518,7 @@ impl Context {
     /// when the entry has an allowlist, adds it to the entry's `added` list. Refuses, changing
     /// nothing, a path that's missing, denied by the built-in lists, already tracked, or still
     /// left out by a broader ignore pattern.
-    fn opt_in(&mut self, entry: Entry, path: &HomePath) -> Result<TrackOutcome> {
+    fn opt_in(&self, entry: Entry, path: &HomePath) -> Result<ManifestChange> {
         let home = &self.env.home;
         let live = path.under(home);
         let is_dir = match fs::symlink_metadata(&live) {
@@ -199,9 +552,20 @@ impl Context {
         updated
             .ignore
             .retain(|p| *p != format!("/{inside}") && *p != format!("/{inside}/"));
+        // Inside an ignored folder: an exception after the ignore brings the path back, since
+        // the last matching pattern wins.
+        if Rules::for_entry(&updated, home, true)?.ignored_by_entry(&live, is_dir) {
+            updated.ignore.push(format!("!/{pattern}"));
+        }
+        // An allowlist takes the path: a recipe's in `added`, beside the recipe's list; a plain
+        // allowlist in its own `include`.
         let added = (!entry.include.is_empty() && !included).then(|| pattern.clone());
         if let Some(pattern) = &added {
-            updated.added.push(pattern.clone());
+            if entry.recipe.is_some() {
+                updated.added.push(pattern.clone());
+            } else {
+                updated.include.push(pattern.clone());
+            }
         }
         if has_files(&live) && !self.tracks_under(&updated, path)? {
             return Err(Error::StillIgnored {
@@ -214,27 +578,28 @@ impl Context {
         let warnings = self
             .track_warnings(&updated, &new_rules)?
             .into_iter()
-            .filter(|warning| {
-                let at = match warning {
-                    TrackWarning::MixedFile { path, .. } => path,
-                    TrackWarning::LinkOutsideHome { path, .. } => path,
-                };
-                at == path || path.contains(at) || at.contains(path)
-            })
+            .filter_map(|warning| scoped(warning, path))
             .collect();
         let text = edited(&self.repo, |doc| {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
+            set_list(table, "include", &updated.include);
             set_list(table, "added", &updated.added);
             set_list(table, "ignore", &updated.ignore);
             show_lists(table);
             Ok(())
         })?;
-        let subject = format!("Track {path} in {}", entry.profile);
-        let commit = self.commit_manifest(&text, &subject)?;
+        let mut manifest = self.manifest.clone();
+        for slot in &mut manifest.entries {
+            if slot.profile == entry.profile && slot.target == entry.target {
+                *slot = updated.clone();
+            }
+        }
         let available = self.available(&updated);
-        Ok(TrackOutcome {
+        Ok(ManifestChange {
+            subject: format!("Track {path} in {}", entry.profile),
             entry: updated,
-            commit,
+            manifest,
+            text,
             warnings,
             added,
             available,
@@ -249,7 +614,8 @@ impl Context {
             .any(|item| item.path == *path || path.contains(&item.path)))
     }
 
-    /// The entry's recipe folders that exist here and that it doesn't track yet.
+    /// The entry's recipe folders that exist here, that it doesn't track yet, and that its
+    /// ignore list doesn't leave out: ignoring a suggested folder ends the suggestion.
     pub(crate) fn available(&self, entry: &Entry) -> Vec<HomePath> {
         let Some(pin) = &entry.recipe else {
             return Vec::new();
@@ -269,6 +635,12 @@ impl Context {
                 HomePath::try_from(path).ok()
             })
             .filter(|path| path.under(&self.env.home).is_dir())
+            .filter(|path| {
+                // A pattern that doesn't compile fails every scan already; it hides nothing here.
+                Rules::for_entry(entry, &self.env.home, true).map_or(true, |rules| {
+                    !rules.ignored_by_entry(&path.under(&self.env.home), true)
+                })
+            })
             .collect()
     }
 
@@ -276,42 +648,14 @@ impl Context {
     /// any snapshots under it removed from the data repo in the same commit: ignoring means not
     /// sharing. A path the user opted in to is taken out of the entry's `added` list instead.
     pub fn ignore(&mut self, path: &HomePath) -> Result<IgnoreOutcome> {
-        let entry = self
-            .entry_containing(path)
-            .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
-            .clone();
-        let inside = &path.relative()[entry.target.relative().len() + 1..];
-        let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
-        let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
-        let snapshot = format!("{}/{}", entry.profile, path.relative());
-        let removed = self.committed_under(&snapshot)?;
-
-        let (text, subject) = if entry.added.contains(&opted_in) {
-            let mut added = entry.added.clone();
-            added.retain(|p| *p != opted_in);
-            let text = edited(&self.repo, |doc| {
-                let table = entry_table(doc, &entry.profile, &entry.target)?;
-                set_list(table, "added", &added);
-                show_lists(table);
-                Ok(())
-            })?;
-            (Some(text), format!("Stop tracking {path}"))
-        } else {
-            let pattern = format!("/{opted_in}");
-            let text = if entry.ignore.contains(&pattern) {
-                None
-            } else {
-                let mut ignore = entry.ignore.clone();
-                ignore.push(pattern);
-                Some(edited(&self.repo, |doc| {
-                    let table = entry_table(doc, &entry.profile, &entry.target)?;
-                    set_list(table, "ignore", &ignore);
-                    show_lists(table);
-                    Ok(())
-                })?)
-            };
-            (text, format!("Ignore {path}"))
-        };
+        let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let IgnoreChange {
+            text,
+            removed,
+            subject,
+            profile,
+            ..
+        } = self.ignore_change(&self.manifest, &text, path)?;
         if text.is_none() && removed.is_empty() {
             return Ok(IgnoreOutcome {
                 commit: self.head()?,
@@ -337,7 +681,7 @@ impl Context {
         }
         self.finish(txn)?;
 
-        let profile_prefix = format!("{}/", entry.profile);
+        let profile_prefix = format!("{profile}/");
         let removed = removed
             .iter()
             .map(|repo_path| {
@@ -347,6 +691,165 @@ impl Context {
             .collect::<std::result::Result<_, _>>()
             .expect("snapshot paths are home paths under their profile");
         Ok(IgnoreOutcome { commit, removed })
+    }
+
+    /// What ignoring `path` changes, starting from `manifest` (whose text is `text`): the
+    /// entry's lists, and the snapshots committed at or under the path, which are removed. A
+    /// path the user opted in to leaves the entry's `added` list instead.
+    pub(crate) fn ignore_change(
+        &self,
+        manifest: &Manifest,
+        text: &str,
+        path: &HomePath,
+    ) -> Result<IgnoreChange> {
+        let entry = manifest
+            .entries
+            .iter()
+            .filter(|entry| self.config.profiles.contains(&entry.profile))
+            .find(|entry| entry.target.contains(path))
+            .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
+            .clone();
+        let inside = &path.relative()[entry.target.relative().len() + 1..];
+        let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
+        let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let snapshot = format!("{}/{}", entry.profile, path.relative());
+        let removed = self.committed_under(&snapshot)?;
+        let manifest_path = Manifest::path(&self.repo);
+
+        let mut updated = entry.clone();
+        let (text, subject) = if entry.added.contains(&opted_in) {
+            updated.added.retain(|p| *p != opted_in);
+            let text = edited_text(&manifest_path, text, |doc| {
+                let table = entry_table(doc, &entry.profile, &entry.target)?;
+                set_list(table, "added", &updated.added);
+                show_lists(table);
+                Ok(())
+            })?;
+            (Some(text), format!("Stop tracking {path}"))
+        } else {
+            // An exception for exactly this path is taken back first; that may be enough.
+            updated.ignore.retain(|p| *p != format!("!/{opted_in}"));
+            let live = path.under(&self.env.home);
+            let pattern = format!("/{opted_in}");
+            if !Rules::for_entry(&updated, &self.env.home, true)?.ignored_by_entry(&live, is_dir)
+                && !updated.ignore.contains(&pattern)
+            {
+                updated.ignore.push(pattern);
+            }
+            let text = if updated.ignore == entry.ignore {
+                None
+            } else {
+                Some(edited_text(&manifest_path, text, |doc| {
+                    let table = entry_table(doc, &entry.profile, &entry.target)?;
+                    set_list(table, "ignore", &updated.ignore);
+                    show_lists(table);
+                    Ok(())
+                })?)
+            };
+            (text, format!("Ignore {path}"))
+        };
+        let mut manifest = manifest.clone();
+        for slot in &mut manifest.entries {
+            if slot.profile == entry.profile && slot.target == entry.target {
+                *slot = updated.clone();
+            }
+        }
+        Ok(IgnoreChange {
+            manifest,
+            text,
+            removed,
+            subject,
+            profile: entry.profile,
+        })
+    }
+
+    /// What untracking `path`, one of this machine's entries, will do: the entry leaves
+    /// `dotlens.toml` and its snapshots leave the data repo, in one commit; the files here stay,
+    /// and other machines stop syncing it rather than deleting anything. Reads only. A path
+    /// inside an entry is refused (that's [`Context::ignore`]).
+    pub fn plan_untrack(&self, path: &HomePath) -> Result<UntrackPlan> {
+        let entry = self
+            .manifest
+            .entries
+            .iter()
+            .filter(|entry| self.config.profiles.contains(&entry.profile))
+            .find(|entry| entry.target == *path)
+            .cloned();
+        let Some(entry) = entry else {
+            return Err(match self.entry_containing(path) {
+                Some(outer) => Error::InsideEntry {
+                    path: path.clone(),
+                    entry: outer.target.clone(),
+                },
+                None => Error::NotAnEntry(path.clone()),
+            });
+        };
+        let head = self.head()?;
+        let removed = self.committed_under(&format!("{}/{}", entry.profile, path.relative()))?;
+        let without = edited(&self.repo, |doc| {
+            remove_entry(doc, &entry.profile, &entry.target)
+        })?;
+        let modes: Vec<(&str, Option<Mode>)> = removed
+            .iter()
+            .filter(|repo_path| self.manifest.modes.contains_key(*repo_path))
+            .map(|repo_path| (repo_path.as_str(), None))
+            .collect();
+        let text = if modes.is_empty() {
+            without
+        } else {
+            with_modes(&Manifest::path(&self.repo), &without, &modes)?
+        };
+        let profile_prefix = format!("{}/", entry.profile);
+        let removed_paths = removed
+            .iter()
+            .map(|repo_path| {
+                let relative = repo_path.strip_prefix(&profile_prefix).unwrap_or(repo_path);
+                HomePath::try_from(format!("~/{relative}"))
+            })
+            .collect::<std::result::Result<_, _>>()
+            .expect("snapshot paths are home paths under their profile");
+        Ok(UntrackPlan {
+            head,
+            entry,
+            text,
+            removed,
+            removed_paths,
+        })
+    }
+
+    /// Commits the plan: the manifest without the entry, the snapshots removed, their sync
+    /// records dropped. Refuses, writing nothing, if HEAD moved since the plan.
+    pub fn apply_untrack(&mut self, plan: UntrackPlan) -> Result<String> {
+        let mut txn = self.begin(Some(&plan.head))?;
+        let absent = Content::Absent;
+        let mut changes = vec![(MANIFEST_FILE, Change::Manifest(&plan.text))];
+        changes.extend(
+            plan.removed
+                .iter()
+                .map(|repo_path| (repo_path.as_str(), Change::Snapshot(&absent))),
+        );
+        let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
+        self.check_repo_ready(&paths)?;
+        let lines: String = plan
+            .removed
+            .iter()
+            .map(|repo_path| format!("- {repo_path} (removed)\n"))
+            .collect();
+        let body = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{lines}\n")
+        };
+        let message = format!(
+            "Stop tracking {} in {}\n\n{body}Machine: {}\n",
+            plan.entry.target, plan.entry.profile, &*self.config.machine
+        );
+        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        for repo_path in &plan.removed {
+            txn.state.entries.remove(repo_path);
+        }
+        self.finish(txn)?;
+        Ok(commit)
     }
 
     /// Files and links committed at `repo_path` or under it in the data repo.
@@ -392,12 +895,13 @@ impl Context {
                 continue;
             }
             let include = recipe.include.clone();
-            // Patterns `ignore` wrote start with `/`; they're the user's, and stay.
+            // Patterns `ignore` and `track` wrote start with `/` or `!/`; they're the user's, and
+            // stay.
             let (own, from_recipe): (Vec<String>, Vec<String>) = entry
                 .ignore
                 .iter()
                 .cloned()
-                .partition(|p| p.starts_with('/'));
+                .partition(|p| p.starts_with('/') || p.starts_with("!/"));
             let ignore: Vec<String> = recipe.ignore.iter().cloned().chain(own).collect();
             offers.push(RecipeOffer {
                 profile: entry.profile.clone(),
@@ -462,7 +966,20 @@ impl Context {
                 });
             }
         }
-        for item in scan(entry, home)?.items {
+        let items = scan(entry, home)?.items;
+        let scripts: Vec<HomePath> = items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::File { .. }))
+            .filter(|item| is_script(&item.path.under(home)))
+            .map(|item| item.path.clone())
+            .collect();
+        if !scripts.is_empty() {
+            warnings.push(TrackWarning::Scripts {
+                path: entry.target.clone(),
+                scripts,
+            });
+        }
+        for item in items {
             let ItemKind::Symlink { target, .. } = &item.kind else {
                 continue;
             };
@@ -487,6 +1004,31 @@ impl Context {
         let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
         self.finish(txn)?;
         Ok(commit)
+    }
+}
+
+/// `warning` as it concerns tracking `path` inside a folder: scripts narrowed to those at or
+/// under it, other warnings kept when they're about it, inside it or around it.
+fn scoped(warning: TrackWarning, path: &HomePath) -> Option<TrackWarning> {
+    let near = |at: &HomePath| at == path || path.contains(at) || at.contains(path);
+    match warning {
+        TrackWarning::Scripts { scripts, .. } => {
+            let scripts: Vec<HomePath> = scripts
+                .into_iter()
+                .filter(|script| script == path || path.contains(script))
+                .collect();
+            (!scripts.is_empty()).then(|| TrackWarning::Scripts {
+                path: path.clone(),
+                scripts,
+            })
+        }
+        TrackWarning::MixedFile { path: ref at, .. }
+        | TrackWarning::LinkOutsideHome { path: ref at, .. }
+            if !near(at) =>
+        {
+            None
+        }
+        other => Some(other),
     }
 }
 
@@ -1138,6 +1680,552 @@ include = ["settings.json", "old.json"]
     }
 
     #[test]
+    fn tracking_inside_an_ignored_folder_adds_an_exception() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a")
+            .live(".config/app/skills/review/SKILL.md", "# review")
+            .live(".config/app/skills/other/SKILL.md", "# other")
+            .live(".config/app/skills/one.md", "one");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+
+        ctx(&f)
+            .track(&home("~/.config/app/skills/review"), &profile("base"))
+            .unwrap();
+        ctx(&f)
+            .track(&home("~/.config/app/skills/one.md"), &profile("base"))
+            .unwrap();
+
+        let entry = Manifest::load(&f.repo).unwrap().entries.remove(0);
+        assert_eq!(
+            entry.ignore,
+            ["/skills/", "!/skills/review/", "!/skills/one.md"]
+        );
+        let status = f.status();
+        assert_eq!(
+            status[".config/app/skills/review/SKILL.md"],
+            State::Untracked
+        );
+        assert_eq!(status[".config/app/skills/one.md"], State::Untracked);
+        assert!(!status.contains_key(".config/app/skills/other/SKILL.md"));
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(message.trim(), "Track ~/.config/app/skills/one.md in base");
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn ignoring_an_exception_takes_it_back() {
+        let f = setup();
+        f.live(".config/app/skills/review/SKILL.md", "# review")
+            .live(".config/app/skills/other/SKILL.md", "# other");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+        ctx(&f)
+            .track(&home("~/.config/app/skills/review"), &profile("base"))
+            .unwrap();
+
+        ctx(&f)
+            .ignore(&home("~/.config/app/skills/review"))
+            .unwrap();
+
+        let entry = Manifest::load(&f.repo).unwrap().entries.remove(0);
+        assert_eq!(entry.ignore, ["/skills/"]);
+        assert!(
+            !f.status()
+                .contains_key(".config/app/skills/review/SKILL.md")
+        );
+    }
+
+    fn last_entry(f: &Fixture) -> Entry {
+        Manifest::load(&f.repo).unwrap().entries.pop().unwrap()
+    }
+
+    #[test]
+    fn a_file_in_an_untracked_folder_tracks_the_folder_with_an_allowlist() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13")
+            .live(".config/ghostty/themes/dusk", "bg = 0");
+
+        ctx(&f)
+            .track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.config/ghostty"));
+        assert_eq!(entry.include, ["config"]);
+        assert!(
+            entry.ignore.is_empty() && entry.recipe.is_none(),
+            "{entry:?}"
+        );
+        let text = manifest_text(&f);
+        assert!(
+            text.contains("target = \"~/.config/ghostty\"\ninclude = [\"config\"]\nignore = []"),
+            "{text}"
+        );
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(message.trim(), "Track ~/.config/ghostty/config in base");
+        let status = f.status();
+        assert_eq!(status[".config/ghostty/config"], State::Untracked);
+        assert!(!status.contains_key(".config/ghostty/themes/dusk"));
+    }
+
+    #[test]
+    fn tracking_more_in_an_allowlist_folder_adds_to_its_include() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13")
+            .live(".config/ghostty/themes/dusk", "bg = 0")
+            .live(".config/ghostty/notes.txt", "x");
+        ctx(&f)
+            .track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+
+        ctx(&f)
+            .track(&home("~/.config/ghostty/themes"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.include, ["config", "themes/"]);
+        assert!(entry.added.is_empty(), "{entry:?}");
+        let status = f.status();
+        assert!(status.contains_key(".config/ghostty/themes/dusk"));
+        assert!(!status.contains_key(".config/ghostty/notes.txt"));
+    }
+
+    #[test]
+    fn the_allowlist_folder_is_the_first_below_home_shared_places_and_folders_with_entries() {
+        let manifest =
+            format!("{MANIFEST}\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool/inner/cfg\"\n");
+        for (path, target, include) in [
+            (
+                ".config/tool/sub/deep/file",
+                "~/.config/tool",
+                "sub/deep/file",
+            ),
+            (
+                ".local/share/app/state.toml",
+                "~/.local/share/app",
+                "state.toml",
+            ),
+            (
+                "Library/Application Support/App/prefs.json",
+                "~/Library/Application Support/App",
+                "prefs.json",
+            ),
+            (".tool/other/x.toml", "~/.tool/other", "x.toml"),
+            (".dots/a/b.toml", "~/.dots", "a/b.toml"),
+        ] {
+            let f = Fixture::new(&manifest, &["base"]);
+            f.live(".tool/inner/cfg", "x").live(path, "x");
+
+            ctx(&f)
+                .track(&home(&format!("~/{path}")), &profile("base"))
+                .unwrap();
+
+            let entry = last_entry(&f);
+            assert_eq!(entry.target, home(target), "{path}");
+            assert_eq!(entry.include, [include], "{path}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_home_a_shared_place_or_a_folder_with_entries_stays_a_file_entry() {
+        let manifest =
+            format!("{MANIFEST}\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool/inner/cfg\"\n");
+        for path in [
+            ".zshrc",
+            ".config/starship.toml",
+            ".tool/top.toml",
+            ".local/bin-config",
+            // ~/.pi holds the pi recipe's folder, which stays an entry of its own.
+            ".pi/other.toml",
+        ] {
+            let f = Fixture::new(&manifest, &["base"]);
+            f.live(".tool/inner/cfg", "x").live(path, "x");
+
+            ctx(&f)
+                .track(&home(&format!("~/{path}")), &profile("base"))
+                .unwrap();
+
+            let entry = last_entry(&f);
+            assert_eq!(entry.target, home(&format!("~/{path}")), "{path}");
+            assert!(entry.include.is_empty(), "{path}: {entry:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_an_untracked_folder_is_added_with_a_trailing_slash() {
+        let f = setup();
+        f.live(".dots/nvim/init.lua", "x").live(".dots/zsh/rc", "x");
+
+        ctx(&f)
+            .track(&home("~/.dots/nvim"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.dots"));
+        assert_eq!(entry.include, ["nvim/"]);
+        let status = f.status();
+        assert!(status.contains_key(".dots/nvim/init.lua"));
+        assert!(!status.contains_key(".dots/zsh/rc"));
+    }
+
+    #[test]
+    fn an_allowlist_folder_never_holds_another_chosen_profiles_entry() {
+        let manifest = format!(
+            "{MANIFEST}\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.config/ghostty/config\"\n"
+        );
+        let f = Fixture::new(&manifest, &["base", "work"]);
+        f.live(".config/ghostty/config", "x")
+            .live(".config/ghostty/themes/dusk", "x");
+
+        ctx(&f)
+            .track(&home("~/.config/ghostty/themes/dusk"), &profile("base"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.config/ghostty/themes"));
+        assert_eq!(entry.include, ["dusk"]);
+        // The two profiles still load together: no entry holds another.
+        Context::load(f.env.clone()).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_an_untracked_recipe_folder_tracks_the_folder_with_its_recipe() {
+        let f = setup();
+        f.live(".pi/agent/settings.json", "{}")
+            .live(".pi/agent/prompts/review.md", "x");
+
+        ctx(&f)
+            .track(&home("~/.pi/agent/prompts/review.md"), &profile("base"))
+            .unwrap();
+
+        let pi = crate::recipes::recipe_for(&home("~/.pi/agent")).unwrap();
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.pi/agent"));
+        assert_eq!(entry.recipe.as_ref().map(|r| r.name.as_str()), Some("pi"));
+        assert_eq!(entry.include, pi.include);
+        assert_eq!(entry.added, ["prompts/review.md"]);
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            message.trim(),
+            "Track ~/.pi/agent/prompts/review.md in base"
+        );
+    }
+
+    fn token() -> String {
+        format!("ghp_{}", "a1B2".repeat(9))
+    }
+
+    fn capture_on_track(f: &Fixture, on: bool) {
+        let mut config = crate::machine::MachineConfig::load(&f.env).unwrap();
+        config.capture_on_track = on;
+        config.save(&f.env).unwrap();
+    }
+
+    fn committed(f: &Fixture) -> String {
+        git(&f.repo, &["show", "--name-only", "--format=", "HEAD"])
+    }
+
+    #[test]
+    fn a_track_plan_captures_the_added_files_in_the_same_commit() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13\n")
+            .live(".config/ghostty/themes/dusk", "bg = 0\n");
+        let head = git(&f.repo, &["rev-parse", "HEAD"]);
+
+        let plan = ctx(&f)
+            .plan_track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+
+        assert_eq!(
+            git(&f.repo, &["rev-parse", "HEAD"]),
+            head,
+            "planning writes nothing"
+        );
+        let view = plan.capture().expect("capture_on_track is on by default");
+        let items: Vec<&str> = view
+            .items
+            .iter()
+            .map(|i| i.file.repo_path.as_str())
+            .collect();
+        assert_eq!(items, ["base/.config/ghostty/config"]);
+        assert_eq!(view.items[0].action, crate::Action::Track);
+
+        let outcome = ctx(&f).apply_track(plan).unwrap();
+
+        assert_eq!(outcome.captured, ["base/.config/ghostty/config"]);
+        assert_eq!(committed(&f), "base/.config/ghostty/config\ndotlens.toml\n");
+        let message = git(&f.repo, &["log", "-1", "--format=%B"]);
+        assert_eq!(
+            message,
+            "Track ~/.config/ghostty/config in base and capture 1 file\n\n- base/.config/ghostty/config\n\nMachine: test-mac\n\n"
+        );
+        assert_eq!(
+            f.status()[".config/ghostty/config"],
+            State::Clean { record_base: false }
+        );
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn with_capture_on_track_off_a_track_plan_only_changes_the_manifest() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13\n");
+        capture_on_track(&f, false);
+
+        let plan = ctx(&f)
+            .plan_track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+        assert!(plan.capture().is_none());
+        let outcome = ctx(&f).apply_track(plan).unwrap();
+
+        assert!(outcome.captured.is_empty());
+        assert_eq!(committed(&f), "dotlens.toml\n");
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(message.trim(), "Track ~/.config/ghostty/config in base");
+        assert_eq!(f.status()[".config/ghostty/config"], State::Untracked);
+    }
+
+    #[test]
+    fn a_track_plan_leaves_out_a_secret_and_records_a_mode() {
+        let f = setup();
+        f.live(".dots/env", &format!("TOKEN={}\n", token()))
+            .live(".dots/run.sh", "#!/bin/sh\n");
+        crate::context::tests::chmod(&f.env.home.join(".dots/run.sh"), 0o700);
+
+        let plan = ctx(&f)
+            .plan_track(&home("~/.dots"), &profile("base"))
+            .unwrap();
+        let view = plan.capture().unwrap();
+        assert_eq!(view.left_out.len(), 1);
+        assert_eq!(view.left_out[0].file.repo_path, "base/.dots/env");
+        ctx(&f).apply_track(plan).unwrap();
+
+        assert_eq!(committed(&f), "base/.dots/run.sh\ndotlens.toml\n");
+        let manifest = Manifest::load(&f.repo).unwrap();
+        assert_eq!(
+            manifest
+                .modes
+                .get("base/.dots/run.sh")
+                .map(|m| String::from(*m)),
+            Some("0700".to_string())
+        );
+        assert!(manifest.entries.iter().any(|e| e.target == home("~/.dots")));
+        let status = f.status();
+        assert_eq!(status[".dots/env"], State::Untracked);
+        assert_eq!(status[".dots/run.sh"], State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn a_track_plan_inside_a_tracked_folder_captures_only_the_path() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a")
+            .live(".config/app/skills/review/SKILL.md", "# review")
+            .live(".config/app/skills/other/SKILL.md", "# other");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+
+        let plan = ctx(&f)
+            .plan_track(&home("~/.config/app/skills/review"), &profile("base"))
+            .unwrap();
+        let outcome = ctx(&f).apply_track(plan).unwrap();
+
+        assert_eq!(
+            outcome.captured,
+            ["base/.config/app/skills/review/SKILL.md"]
+        );
+        assert_eq!(f.status()[".config/app/a.toml"], State::Untracked);
+    }
+
+    #[test]
+    fn a_track_plan_refuses_when_a_file_changed_since_and_changes_nothing() {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13\n");
+        let before = manifest_text(&f);
+        let plan = ctx(&f)
+            .plan_track(&home("~/.config/ghostty/config"), &profile("base"))
+            .unwrap();
+        f.live(".config/ghostty/config", "font-size = 14\n");
+
+        let err = ctx(&f).apply_track(plan).unwrap_err();
+
+        assert!(matches!(err, Error::ChangedSincePlan(_)), "{err}");
+        assert_eq!(manifest_text(&f), before);
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_track_plan_with_nothing_to_capture_commits_only_the_manifest() {
+        let f = setup();
+        f.live(".dots/node_modules/x.js", "x")
+            .live(".dots/.keep", "");
+        std::fs::remove_file(f.env.home.join(".dots/.keep")).unwrap();
+
+        let plan = ctx(&f)
+            .plan_track(&home("~/.dots"), &profile("base"))
+            .unwrap();
+        assert!(plan.capture().unwrap().items.is_empty());
+        ctx(&f).apply_track(plan).unwrap();
+
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(message.trim(), "Track ~/.dots in base");
+        assert_eq!(committed(&f), "dotlens.toml\n");
+    }
+
+    #[test]
+    fn an_ignored_suggested_folder_is_no_longer_offered() {
+        let f = pi_tracked();
+        f.live(".pi/agent/prompts/review.md", "x");
+        let entry = last_entry(&f);
+        assert_eq!(
+            ctx(&f).available(&entry),
+            [home("~/.pi/agent/prompts"), home("~/.pi/agent/themes")]
+        );
+
+        ctx(&f).ignore(&home("~/.pi/agent/prompts")).unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(ctx(&f).available(&entry), [home("~/.pi/agent/themes")]);
+        let suggested: Vec<HomePath> = crate::view::suggested(&ctx(&f))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.folder)
+            .collect();
+        assert_eq!(suggested, [home("~/.pi/agent/themes")]);
+    }
+
+    #[test]
+    fn untrack_removes_the_entry_and_its_snapshots_in_one_commit() {
+        let manifest = format!("{MANIFEST}\n[modes]\n\"base/.config/app/run.sh\" = \"0700\"\n");
+        let f = Fixture::new(&manifest, &["base"]);
+        f.live(".config/app/a.toml", "a")
+            .snapshot("base/.config/app/a.toml", "a")
+            .base("base/.config/app/a.toml", Some("a"));
+        f.live(".config/app/run.sh", "r")
+            .snapshot("base/.config/app/run.sh", "r")
+            .base("base/.config/app/run.sh", Some("r"));
+        let before = git(&f.repo, &["rev-parse", "HEAD"]);
+
+        let plan = ctx(&f).plan_untrack(&home("~/.config/app")).unwrap();
+        assert_eq!(plan.entry().target, home("~/.config/app"));
+        assert_eq!(
+            plan.removed(),
+            [home("~/.config/app/a.toml"), home("~/.config/app/run.sh")]
+        );
+        assert_eq!(
+            git(&f.repo, &["rev-parse", "HEAD"]),
+            before,
+            "planning writes nothing"
+        );
+        let mut ctx = ctx(&f);
+        ctx.apply_untrack(plan).unwrap();
+
+        assert_eq!(
+            git(&f.repo, &["log", "-1", "--format=%B"]),
+            "Stop tracking ~/.config/app in base\n\n- base/.config/app/a.toml (removed)\n- base/.config/app/run.sh (removed)\n\nMachine: test-mac\n\n"
+        );
+        let manifest = Manifest::load(&f.repo).unwrap();
+        assert!(manifest.entries.is_empty(), "{manifest:?}");
+        assert!(manifest.modes.is_empty(), "{manifest:?}");
+        assert!(manifest_text(&f).contains("[profiles.base]"));
+        assert!(!f.repo.join("base/.config/app/a.toml").exists());
+        assert!(
+            f.env.home.join(".config/app/a.toml").exists(),
+            "the files here stay"
+        );
+        assert!(ctx.state().entries.is_empty());
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn untrack_refuses_a_path_inside_a_folder_and_one_not_tracked() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a").live(".zshrc", "x");
+
+        let inside = ctx(&f)
+            .plan_untrack(&home("~/.config/app/a.toml"))
+            .unwrap_err();
+        let untracked = ctx(&f).plan_untrack(&home("~/.zshrc")).unwrap_err();
+
+        assert!(matches!(inside, Error::InsideEntry { .. }), "{inside}");
+        assert!(inside.to_string().contains("ignore"), "{inside}");
+        assert!(matches!(untracked, Error::NotAnEntry(_)), "{untracked}");
+    }
+
+    #[test]
+    fn dotlens_own_config_and_state_are_never_tracked() {
+        let f = setup();
+        f.live(".local/state/dotlens/backups/x", "x");
+
+        for path in [
+            "~/.config/dotlens",
+            "~/.config/dotlens/config.toml",
+            "~/.local/state/dotlens",
+            "~/.local/state/dotlens/backups/x",
+        ] {
+            let tracked = ctx(&f).track(&home(path), &profile("base"));
+            assert!(
+                matches!(tracked, Err(Error::TargetDenied(_))),
+                "{path}: {tracked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trash_is_never_tracked_but_a_toolchain_folder_is() {
+        let f = setup();
+        f.live(".Trash/old.toml", "x")
+            .live(".cargo/config.toml", "x");
+
+        let trash = ctx(&f).track(&home("~/.Trash"), &profile("base"));
+        let inside = ctx(&f).track(&home("~/.Trash/old.toml"), &profile("base"));
+        ctx(&f)
+            .track(&home("~/.cargo/config.toml"), &profile("base"))
+            .unwrap();
+
+        assert!(matches!(trash, Err(Error::TargetDenied(_))), "{trash:?}");
+        assert!(matches!(inside, Err(Error::TargetDenied(_))), "{inside:?}");
+        assert_eq!(last_entry(&f).target, home("~/.cargo"));
+    }
+
+    #[test]
+    fn tracking_scripts_warns_with_the_scripts_it_takes() {
+        let f = setup();
+        f.live(".dots/rc.toml", "x")
+            .live(".dots/bin/run.sh", "x")
+            .live(".dots/hooks/pre", "#!/bin/sh\n");
+
+        let outcome = ctx(&f).track(&home("~/.dots"), &profile("base")).unwrap();
+
+        assert!(
+            outcome.warnings.contains(&TrackWarning::Scripts {
+                path: home("~/.dots"),
+                scripts: vec![home("~/.dots/bin/run.sh"), home("~/.dots/hooks/pre")],
+            }),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+
+    #[test]
+    fn opting_in_warns_only_about_the_scripts_inside_the_path() {
+        let f = setup();
+        f.live(".config/app/a.sh", "x")
+            .live(".config/app/skills/deploy/run.sh", "x")
+            .live(".config/app/skills/deploy/SKILL.md", "x");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+
+        let outcome = ctx(&f)
+            .track(&home("~/.config/app/skills/deploy"), &profile("base"))
+            .unwrap();
+
+        assert_eq!(
+            outcome.warnings,
+            [TrackWarning::Scripts {
+                path: home("~/.config/app/skills/deploy"),
+                scripts: vec![home("~/.config/app/skills/deploy/run.sh")],
+            }]
+        );
+    }
+
+    #[test]
     fn a_newer_recipe_keeps_opt_ins_and_the_users_own_ignores() {
         let f = setup();
         f.live(".tool/settings.json", "{}")
@@ -1150,7 +2238,7 @@ target = "~/.tool"
 recipe = { name = "tool", version = 1 }
 include = ["settings.json", "scratch.json"]
 added = ["skills/"]
-ignore = ["cache/", "/scratch.json"]
+ignore = ["cache/", "/scratch.json", "!/cache/keep.json"]
 "#;
         write(
             &f.repo.join("dotlens.toml"),
@@ -1181,6 +2269,9 @@ ignore = ["cache/", "/scratch.json"]
         ctx(&f).accept_recipe_offer(offer).unwrap();
         let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
         assert_eq!(entry.added, ["skills/"]);
-        assert_eq!(entry.ignore, ["state/", "/scratch.json"]);
+        assert_eq!(
+            entry.ignore,
+            ["state/", "/scratch.json", "!/cache/keep.json"]
+        );
     }
 }

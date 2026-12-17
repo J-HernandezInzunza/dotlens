@@ -12,7 +12,8 @@ use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live};
 use crate::context::{Context, Status};
-use crate::manifest::{MANIFEST_FILE, edited_modes};
+use crate::fs_util;
+use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes, with_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
 use crate::state::{Op, SyncState};
@@ -41,6 +42,9 @@ pub struct CapturePlan {
     items: Vec<CaptureItem>,
     left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
+    ignores: Vec<IgnoreItem>,
+    /// The manifest's text with the ignores in place; `None` when they change no list.
+    manifest: Option<String>,
     message: String,
 }
 
@@ -60,9 +64,23 @@ impl CapturePlan {
         &self.adopt
     }
 
+    /// Paths ignored from now on, in the same commit.
+    pub fn ignores(&self) -> &[IgnoreItem] {
+        &self.ignores
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }
+}
+
+/// A path a capture ignores from now on, on every machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IgnoreItem {
+    pub path: HomePath,
+    /// Snapshots committed at or under the path, removed from the data repo in the same commit;
+    /// the files here stay.
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +140,16 @@ pub struct CaptureOutcome {
 impl Context {
     /// Checks each pick against status and builds what apply will do. Reads only.
     pub fn plan_capture(&self, picks: &[Pick]) -> Result<CapturePlan> {
+        self.plan_capture_and_ignore(picks, &[])
+    }
+
+    /// [`Context::plan_capture`], and ignoring `ignores` from now on in the same commit, as
+    /// [`Context::ignore`] would. A pick inside a path to ignore is refused.
+    pub fn plan_capture_and_ignore(
+        &self,
+        picks: &[Pick],
+        ignores: &[HomePath],
+    ) -> Result<CapturePlan> {
         let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
         self.check_repo_ready(&picked)?;
         let status = self.status()?;
@@ -140,6 +168,12 @@ impl Context {
                 .iter()
                 .find(|file| file.repo_path == pick.repo_path)
                 .ok_or_else(|| Error::NotInStatus(pick.repo_path.clone()))?;
+            if ignores
+                .iter()
+                .any(|ignore| *ignore == file.path || ignore.contains(&file.path))
+            {
+                return Err(Error::PickedAndIgnored(file.path.to_string()));
+            }
             if !file.state.actions().contains(&pick.action) {
                 return Err(Error::NotOffered {
                     repo_path: pick.repo_path.clone(),
@@ -205,13 +239,40 @@ impl Context {
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
+        // Each ignore edits the manifest as the ones before it left it.
+        let mut manifest = self.manifest.clone();
+        let mut text = fs_util::read(&Manifest::path(&self.repo))?;
+        let mut edited = false;
+        let mut planned = Vec::new();
+        let mut removing: Vec<String> = Vec::new();
+        for path in ignores {
+            let change = self.ignore_change(&manifest, &text, path)?;
+            if let Some(new) = change.text {
+                text = new;
+                edited = true;
+            }
+            manifest = change.manifest;
+            let removed: Vec<String> = change
+                .removed
+                .into_iter()
+                .filter(|repo_path| !removing.contains(repo_path))
+                .collect();
+            removing.extend(removed.iter().cloned());
+            planned.push(IgnoreItem {
+                path: path.clone(),
+                removed,
+            });
+        }
+
         let adopt = adopts(&status);
-        let message = commit_message(&items, &self.config.machine);
+        let message = commit_message(&items, &planned, &self.config.machine);
         Ok(CapturePlan {
             head,
             items,
             left_out,
             adopt,
+            ignores: planned,
+            manifest: edited.then_some(text),
             message,
         })
     }
@@ -243,10 +304,16 @@ impl Context {
             return Err(Error::ChangedSincePlan(moved));
         }
 
+        let removed: Vec<&str> = plan
+            .ignores
+            .iter()
+            .flat_map(|ignore| ignore.removed.iter().map(String::as_str))
+            .collect();
         let mut commit = None;
-        if !plan.items.is_empty() {
+        if !plan.items.is_empty() || plan.manifest.is_some() || !removed.is_empty() {
             let mut paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
-            if plan.items.iter().any(|item| item.mode_edit.is_some()) {
+            paths.extend(&removed);
+            if plan.manifest.is_some() || plan.items.iter().any(|item| item.mode_edit.is_some()) {
                 paths.push(MANIFEST_FILE);
             }
             self.check_repo_ready(&paths)?;
@@ -261,6 +328,10 @@ impl Context {
                 .record(&item.repo_path, live, &recorded_at, Op::Capture, at);
         }
         record_adopts(&mut txn.state, &plan.adopt, &recorded_at, at);
+        // Ignoring means not sharing: the removed snapshots' records go too.
+        for repo_path in &removed {
+            txn.state.entries.remove(*repo_path);
+        }
         self.finish(txn)?;
 
         Ok(CaptureOutcome {
@@ -293,17 +364,24 @@ impl Context {
             .iter()
             .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
             .collect();
-        let manifest = if edits.is_empty() {
-            None
-        } else {
-            Some(edited_modes(&self.repo, &edits)?)
+        let manifest = match (&plan.manifest, edits.is_empty()) {
+            (None, true) => None,
+            (None, false) => Some(edited_modes(&self.repo, &edits)?),
+            (Some(text), true) => Some(text.clone()),
+            (Some(text), false) => Some(with_modes(&Manifest::path(&self.repo), text, &edits)?),
         };
+        let absent = Content::Absent;
         let mut changes: Vec<(&str, Change)> = plan
             .items
             .iter()
             .zip(contents)
             .map(|(item, content)| (item.repo_path.as_str(), Change::Snapshot(content)))
             .collect();
+        for ignore in &plan.ignores {
+            for repo_path in &ignore.removed {
+                changes.push((repo_path.as_str(), Change::Snapshot(&absent)));
+            }
+        }
         if let Some(text) = &manifest {
             changes.push((MANIFEST_FILE, Change::Manifest(text)));
         }
@@ -348,19 +426,43 @@ const CAPTURE_ACTIONS: [Action; 5] = [
     Action::Recapture,
 ];
 
-fn commit_message(items: &[CaptureItem], machine: &str) -> String {
-    let count = match items.len() {
+/// Names every decision: the files captured and the paths ignored.
+fn commit_message(items: &[CaptureItem], ignores: &[IgnoreItem], machine: &str) -> String {
+    let ignored: Vec<String> = ignores
+        .iter()
+        .map(|ignore| ignore.path.to_string())
+        .collect();
+    let ignored = ignored.join(", ");
+    if items.is_empty() && !ignores.is_empty() {
+        return format!("Ignore {ignored}\n\nMachine: {machine}\n");
+    }
+    let count = file_count(items.len());
+    let lines = file_lines(items);
+    let also = if ignores.is_empty() {
+        String::new()
+    } else {
+        format!("; ignore {ignored}")
+    };
+    format!("Capture {count} from {machine}{also}\n\n{lines}\nMachine: {machine}\n")
+}
+
+/// "1 file", "3 files".
+pub(crate) fn file_count(count: usize) -> String {
+    match count {
         1 => "1 file".to_string(),
         n => format!("{n} files"),
-    };
-    let lines: String = items
+    }
+}
+
+/// One line per item for a commit message's body, deletions marked.
+pub(crate) fn file_lines(items: &[CaptureItem]) -> String {
+    items
         .iter()
         .map(|item| match item.live {
             Some(_) => format!("- {}\n", item.repo_path),
             None => format!("- {} (deleted)\n", item.repo_path),
         })
-        .collect();
-    format!("Capture {count} from {machine}\n\n{lines}\nMachine: {machine}\n")
+        .collect()
 }
 
 #[cfg(test)]
@@ -463,6 +565,108 @@ target = "~/.config/app"
         assert_eq!(repo_file(&f, "a.toml").as_deref(), Some("two"));
         assert_eq!(state_of(&f, "a.toml"), State::Clean { record_base: false });
         assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    fn home(path: &str) -> HomePath {
+        HomePath::try_from(path.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_capture_and_its_ignores_make_one_commit_that_names_them() {
+        let f = setup();
+        f.live(".config/app/a", "B")
+            .snapshot("base/.config/app/a", "A")
+            .base("base/.config/app/a", Some("A"));
+        f.live(".config/app/new/x", "x")
+            .live(".config/app/new/y", "y")
+            .live(".config/app/scratch.toml", "s");
+        let before = head(&f);
+        let mut ctx = ctx(&f);
+
+        let plan = ctx
+            .plan_capture_and_ignore(
+                &[pick("a", Action::Capture)],
+                &[
+                    home("~/.config/app/new"),
+                    home("~/.config/app/scratch.toml"),
+                ],
+            )
+            .unwrap();
+        let ignored: Vec<String> = plan.ignores().iter().map(|i| i.path.to_string()).collect();
+        assert_eq!(ignored, ["~/.config/app/new", "~/.config/app/scratch.toml"]);
+        ctx.apply_capture(plan).unwrap();
+
+        assert_eq!(
+            git(&f.repo, &["rev-parse", "HEAD~1"]).trim(),
+            before,
+            "one commit"
+        );
+        assert_eq!(
+            git(&f.repo, &["show", "--name-only", "--format=", "HEAD"]),
+            "base/.config/app/a\ndotlens.toml\n"
+        );
+        assert_eq!(
+            git(&f.repo, &["log", "-1", "--format=%B"]),
+            "Capture 1 file from test-mac; ignore ~/.config/app/new, ~/.config/app/scratch.toml\n\n- base/.config/app/a\n\nMachine: test-mac\n\n"
+        );
+        let entry = crate::Manifest::load(&f.repo).unwrap().entries.remove(0);
+        assert_eq!(entry.ignore, ["/new/", "/scratch.toml"]);
+        let status = f.status();
+        assert_eq!(status.len(), 1, "{status:?}");
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn ignores_alone_make_one_commit_and_remove_their_snapshots() {
+        let f = setup();
+        f.live(".config/app/logs2/x", "x")
+            .snapshot("base/.config/app/logs2/x", "x")
+            .base("base/.config/app/logs2/x", Some("x"));
+        f.live(".config/app/scratch.toml", "s");
+        let mut ctx = ctx(&f);
+
+        let plan = ctx
+            .plan_capture_and_ignore(
+                &[],
+                &[
+                    home("~/.config/app/logs2"),
+                    home("~/.config/app/scratch.toml"),
+                ],
+            )
+            .unwrap();
+        assert_eq!(plan.ignores()[0].removed, ["base/.config/app/logs2/x"]);
+        ctx.apply_capture(plan).unwrap();
+
+        assert_eq!(
+            git(&f.repo, &["log", "-1", "--format=%s"]).trim(),
+            "Ignore ~/.config/app/logs2, ~/.config/app/scratch.toml"
+        );
+        assert_eq!(
+            git(&f.repo, &["show", "--name-only", "--format=", "HEAD"]),
+            "base/.config/app/logs2/x\ndotlens.toml\n"
+        );
+        assert!(!f.repo.join("base/.config/app/logs2/x").exists());
+        assert!(
+            f.env.home.join(".config/app/logs2/x").exists(),
+            "live stays"
+        );
+        assert!(!ctx.state().entries.contains_key("base/.config/app/logs2/x"));
+        assert!(f.status().is_empty());
+    }
+
+    #[test]
+    fn a_path_both_picked_and_ignored_is_refused() {
+        let f = setup();
+        f.live(".config/app/new/x", "x");
+
+        let err = ctx(&f)
+            .plan_capture_and_ignore(
+                &[pick("new/x", Action::Track)],
+                &[home("~/.config/app/new")],
+            )
+            .unwrap_err();
+
+        assert!(matches!(err, Error::PickedAndIgnored(_)), "{err}");
     }
 
     #[test]

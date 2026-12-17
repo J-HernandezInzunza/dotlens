@@ -205,11 +205,21 @@ pub(crate) fn edited(
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> std::result::Result<(), String>,
 ) -> Result<String> {
     let path = Manifest::path(repo);
+    let text = fs_util::read(&path)?;
+    edited_text(&path, &text, edit)
+}
+
+/// `text`, the manifest at `path`, changed by `edit`, keeping the rest. Doesn't write.
+pub(crate) fn edited_text(
+    path: &Path,
+    text: &str,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> std::result::Result<(), String>,
+) -> Result<String> {
     let edit_error = |message: String| Error::EditManifest {
-        path: path.clone(),
+        path: path.to_path_buf(),
         message,
     };
-    let mut doc: toml_edit::DocumentMut = fs_util::read(&path)?
+    let mut doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|err: toml_edit::TomlError| edit_error(err.to_string()))?;
     edit(&mut doc).map_err(edit_error)?;
@@ -219,7 +229,18 @@ pub(crate) fn edited(
 /// The manifest with `[modes]` entries set or removed; `[modes]` is dropped when it ends up
 /// empty.
 pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<String> {
-    edited(repo, |doc| {
+    let path = Manifest::path(repo);
+    let text = fs_util::read(&path)?;
+    with_modes(&path, &text, edits)
+}
+
+/// [`edited_modes`] on `text`, the manifest at `path`.
+pub(crate) fn with_modes(
+    path: &Path,
+    text: &str,
+    edits: &[(&str, Option<Mode>)],
+) -> Result<String> {
+    edited_text(path, text, |doc| {
         let modes = doc
             .entry("modes")
             .or_insert_with(toml_edit::table)
@@ -280,6 +301,31 @@ pub(crate) fn push_entry(
 }
 
 /// The `[[entry]]` table for `profile` and `target`.
+/// Removes the `[[entry]]` table for `profile` and `target`; the rest of the file stays.
+pub(crate) fn remove_entry(
+    doc: &mut toml_edit::DocumentMut,
+    profile: &ProfileName,
+    target: &HomePath,
+) -> std::result::Result<(), String> {
+    let target = target.to_string();
+    let entries = doc
+        .get_mut("entry")
+        .and_then(|item| item.as_array_of_tables_mut())
+        .ok_or_else(|| format!("no [[entry]] for `{target}` in `{profile}`"))?;
+    let index = entries
+        .iter()
+        .position(|table| {
+            table.get("profile").and_then(|v| v.as_str()) == Some(profile.as_str())
+                && table.get("target").and_then(|v| v.as_str()) == Some(target.as_str())
+        })
+        .ok_or_else(|| format!("no [[entry]] for `{target}` in `{profile}`"))?;
+    entries.remove(index);
+    if entries.is_empty() {
+        doc.remove("entry");
+    }
+    Ok(())
+}
+
 pub(crate) fn entry_table<'a>(
     doc: &'a mut toml_edit::DocumentMut,
     profile: &ProfileName,
@@ -321,7 +367,9 @@ pub(crate) fn show_lists(table: &mut toml_edit::Table) {
             .set_suffix(" # empty: everything in the folder");
     }
     table.insert("include", toml_edit::Item::Value(include));
-    if allowlist
+    // Opt-ins beyond a recipe's list go in `added`; a plain allowlist grows its own `include`.
+    let recipe = table.contains_key("recipe");
+    if allowlist && recipe
         || added
             .as_ref()
             .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))

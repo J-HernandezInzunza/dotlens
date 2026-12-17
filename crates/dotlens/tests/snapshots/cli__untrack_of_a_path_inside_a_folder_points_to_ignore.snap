@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.err.unwrap()
+---
+`~/.config/app/a.toml` is inside `~/.config/app`, which stays tracked; ignore it to leave it out

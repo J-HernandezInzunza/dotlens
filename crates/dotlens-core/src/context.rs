@@ -363,14 +363,14 @@ target = "~/.gitconfig"
             fs::write(repo.join("dotlens.toml"), manifest).unwrap();
             git(&repo, &["add", "dotlens.toml"]);
             git(&repo, &["commit", "-q", "-m", "manifest"]);
-            MachineConfig {
-                repo: RepoPath::try_from(repo.to_str().unwrap().to_string()).unwrap(),
-                machine: MachineName::try_from("test-mac".to_string()).unwrap(),
-                profiles: profiles
+            MachineConfig::new(
+                RepoPath::try_from(repo.to_str().unwrap().to_string()).unwrap(),
+                MachineName::try_from("test-mac".to_string()).unwrap(),
+                profiles
                     .iter()
                     .map(|p| ProfileName::try_from(p.to_string()).unwrap())
                     .collect(),
-            }
+            )
             .save(&env)
             .unwrap();
             Fixture { dir, env, repo }

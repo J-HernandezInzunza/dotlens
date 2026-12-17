@@ -78,6 +78,14 @@ impl Fixture {
         self
     }
 
+    /// Sets `capture_on_track` in this machine's config.
+    fn capture_on_track(&self, on: bool) -> &Fixture {
+        let path = self.env.config_dir.join("config.toml");
+        let config = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{config}capture_on_track = {on}\n")).unwrap();
+        self
+    }
+
     fn read_live(&self, relative: &str) -> Option<String> {
         fs::read_to_string(self.env.home.join(relative)).ok()
     }
@@ -237,6 +245,7 @@ include = ["settings.json", "old.json"]
 #[test]
 fn track_a_recipe_folder_pins_the_recipe_and_warns_about_mixed_files() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false);
     fx.live(".pi/agent/settings.json", "{}\n")
         .live(".pi/agent/models.json", "{}\n")
         .live(".pi/agent/sessions/today.jsonl", "{}\n");
@@ -250,6 +259,7 @@ fn track_a_recipe_folder_pins_the_recipe_and_warns_about_mixed_files() {
 #[test]
 fn track_inside_a_recipe_folder_opts_in_and_ignore_takes_it_back() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false);
     fx.live(".pi/agent/settings.json", "{}\n")
         .live(".pi/agent/skills/review/SKILL.md", "# Review\n");
     let tracked = fx.ok(&["track", "~/.pi/agent"]);
@@ -270,11 +280,183 @@ fn track_inside_a_recipe_folder_opts_in_and_ignore_takes_it_back() {
 }
 
 #[test]
+fn track_a_file_in_an_untracked_folder_writes_an_allowlist_entry() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false);
+    fx.live(".config/ghostty/config", "font-size = 13\n")
+        .live(".config/ghostty/themes/dusk", "bg = 0\n");
+
+    let tracked = fx.ok(&["track", "~/.config/ghostty/config"]);
+    let more = fx.ok(&["track", "~/.config/ghostty/themes"]);
+
+    insta::assert_snapshot!(tracked);
+    insta::assert_snapshot!(more);
+    insta::assert_snapshot!(fx.manifest());
+}
+
+#[test]
+fn track_inside_an_ignored_folder_adds_an_exception() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false);
+    fx.live(".config/app/a.toml", "a\n")
+        .live(".config/app/skills/review/SKILL.md", "# Review\n")
+        .live(".config/app/skills/other/SKILL.md", "# Other\n");
+    fx.ok(&["track", "~/.config/app"]);
+    fx.ok(&["ignore", "~/.config/app/skills"]);
+
+    let out = fx.ok(&["track", "~/.config/app/skills/review"]);
+    let status = fx.ok(&["status"]);
+
+    insta::assert_snapshot!(out);
+    assert!(
+        fx.manifest()
+            .contains("ignore = [\"/skills/\", \"!/skills/review/\"]"),
+        "{}",
+        fx.manifest()
+    );
+    assert!(
+        status.contains("~/.config/app/skills/review/SKILL.md"),
+        "{status}"
+    );
+    assert!(!status.contains("other"), "{status}");
+}
+
+#[test]
+fn track_shows_the_files_it_captures_and_asks_once() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".config/ghostty/config", "font-size = 13\n")
+        .live(".config/ghostty/themes/dusk", "bg = 0\n");
+
+    let declined = fx.answer(&["track", "~/.config/ghostty/config"], "n\n");
+    let unchanged = fx.manifest();
+    let accepted = fx.answer(&["track", "~/.config/ghostty/config"], "y\n");
+
+    insta::assert_snapshot!(declined.out);
+    assert_eq!(declined.err, None);
+    assert_eq!(unchanged, "version = 1\n\n[profiles.base]\n");
+    insta::assert_snapshot!(accepted.out);
+    assert_eq!(accepted.err, None);
+    assert!(
+        fx.ok(&["status"])
+            .contains("Everything is in sync (1 file)."),
+        "{}",
+        fx.ok(&["status"])
+    );
+}
+
+#[test]
+fn track_without_a_terminal_shows_the_plan_and_needs_yes() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".config/ghostty/config", "font-size = 13\n");
+
+    let refused = fx.run(&["track", "~/.config/ghostty/config"]);
+    let tracked = fx.ok(&["track", "~/.config/ghostty/config", "--yes"]);
+
+    assert!(
+        refused.out.contains("Capture into the data repo:"),
+        "{}",
+        refused.out
+    );
+    assert!(
+        refused.err.as_deref().is_some_and(|e| e.contains("--yes")),
+        "{:?}",
+        refused.err
+    );
+    assert!(
+        tracked.contains("Tracked ~/.config/ghostty/config and captured 1 file."),
+        "{tracked}"
+    );
+}
+
+#[test]
+fn track_with_capture_on_track_off_only_tracks() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false)
+        .live(".config/ghostty/config", "font-size = 13\n");
+
+    let out = fx.ok(&["track", "~/.config/ghostty/config"]);
+
+    insta::assert_snapshot!(out);
+    assert!(fx.ok(&["status"]).contains("new here, not captured yet"));
+}
+
+#[test]
+fn track_stops_offering_a_suggested_folder_once_ignored() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false)
+        .live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/prompts/review.md", "r\n")
+        .live(".pi/agent/themes/dark.json", "{}\n");
+    let tracked = fx.ok(&["track", "~/.pi/agent"]);
+    assert!(tracked.contains("~/.pi/agent/prompts"), "{tracked}");
+
+    fx.ok(&["ignore", "~/.pi/agent/prompts"]);
+    let opted_in = fx.ok(&["track", "~/.pi/agent/themes"]);
+
+    assert!(!opted_in.contains("prompts"), "{opted_in}");
+}
+
+#[test]
+fn untrack_shows_what_leaves_the_data_repo_and_asks_once() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/a.toml", "a = 1\n")
+        .live(".config/app/b.toml", "b = 1\n");
+    fx.ok(&[
+        "capture",
+        "~/.config/app/a.toml",
+        "~/.config/app/b.toml",
+        "--yes",
+    ]);
+    assert!(fx.repo.join("base/.config/app/a.toml").exists());
+
+    let declined = fx.answer(&["untrack", "~/.config/app"], "n\n");
+    let accepted = fx.answer(&["untrack", "~/.config/app"], "y\n");
+
+    insta::assert_snapshot!(declined.out);
+    insta::assert_snapshot!(accepted.out);
+    assert_eq!(accepted.err, None);
+    assert!(
+        !fx.manifest().contains("~/.config/app"),
+        "{}",
+        fx.manifest()
+    );
+    assert!(!fx.repo.join("base/.config/app/a.toml").exists());
+    assert_eq!(
+        fx.read_live(".config/app/a.toml").as_deref(),
+        Some("a = 1\n")
+    );
+}
+
+#[test]
+fn untrack_of_a_path_inside_a_folder_points_to_ignore() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/a.toml", "a = 1\n");
+
+    let run = fx.run(&["untrack", "~/.config/app/a.toml", "--yes"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+#[test]
+fn track_names_the_scripts_it_starts_tracking() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false)
+        .live(".dots/rc.toml", "a = 1\n")
+        .live(".dots/bin/run.sh", "echo hi\n")
+        .live(".dots/hooks/pre", "#!/bin/sh\n");
+
+    let out = fx.ok(&["track", "~/.dots"]);
+
+    insta::assert_snapshot!(out);
+}
+
+#[test]
 fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
     let fx = Fixture::new(
         "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",
         &["base", "work"],
     );
+    fx.capture_on_track(false);
     fx.live(".pi/agent/settings.json", "{}\n")
         .live(".pi/agent/skills/a.md", "a\n");
     fx.ok(&["track", "~/.pi/agent", "--profile", "work"]);
@@ -287,6 +469,7 @@ fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
 #[test]
 fn track_accepts_an_absolute_path_under_home() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false);
     fx.live(".gitconfig", "[user]\n");
     let absolute = fx.env.home.join(".gitconfig");
 
@@ -426,6 +609,7 @@ fn capture_skips_new_files_without_a_terminal_unless_named() {
 #[test]
 fn capture_takes_new_files_in_a_recipe_folder_without_asking() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false);
     fx.live(".pi/agent/settings.json", "{}\n")
         .live(".pi/agent/AGENTS.md", "# Agents\n")
         .live(".pi/agent/extensions/orca/index.ts", "export {}\n");
@@ -455,6 +639,15 @@ fn capture_asks_about_each_new_file_then_confirms_once() {
     assert!(fx.repo.join("base/.config/app/keep.toml").exists());
     assert!(!fx.repo.join("base/.config/app/later.toml").exists());
     assert!(fx.manifest().contains("/scratch.toml"));
+    // One commit for the capture and its ignore, naming both.
+    assert_eq!(
+        git(&fx.repo, &["log", "-1", "--format=%s"]).trim(),
+        "Capture 1 file from mini; ignore ~/.config/app/scratch.toml"
+    );
+    assert_eq!(
+        git(&fx.repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "base/.config/app/keep.toml\ndotlens.toml\n"
+    );
 }
 
 #[test]

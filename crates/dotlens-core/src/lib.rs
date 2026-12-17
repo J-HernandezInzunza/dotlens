@@ -11,6 +11,7 @@ pub mod env;
 pub mod error;
 mod fs_util;
 pub mod git;
+pub mod listing;
 pub mod machine;
 pub mod manifest;
 pub mod paths;
@@ -18,6 +19,7 @@ pub mod recipes;
 pub mod restore;
 pub mod rules;
 pub mod scan;
+mod scripts;
 pub mod secrets;
 pub mod setup;
 pub mod state;
@@ -27,7 +29,8 @@ pub mod view;
 
 pub use backup::{BackupEntry, BackupInfo};
 pub use capture::{
-    Adopt, CaptureItem, CaptureOutcome, CapturePlan, LeftOut, LeftOutReason, Pick, Warning,
+    Adopt, CaptureItem, CaptureOutcome, CapturePlan, IgnoreItem, LeftOut, LeftOutReason, Pick,
+    Warning,
 };
 pub use compare::{Action, Base, FileState, State, classify};
 pub use context::{Context, FileStatus, Status};
@@ -35,7 +38,8 @@ pub use diff::{Direction, FileDiff, Hunk, Line, LineKind, Side};
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
-pub use machine::{MachineConfig, MachineName, RepoPath};
+pub use listing::{Listing, Node, NodeKind, NodeStatus};
+pub use machine::{MachineConfig, MachineName, RepoPath, Theme};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
@@ -44,7 +48,7 @@ pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
-pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackWarning};
+pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning, UntrackPlan};
 pub use view::{
     CaptureEntry, CaptureView, Choice, ChoiceSummary, Choices, Header, LeftOutEntry, Mark,
     NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested, Upstream,

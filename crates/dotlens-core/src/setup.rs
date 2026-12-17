@@ -89,14 +89,11 @@ pub fn set_up_machine(
         Ok(relative) => format!("~/{}", relative.display()),
         Err(_) => repo.display().to_string(),
     };
-    let config = MachineConfig {
-        repo: RepoPath::try_from(repo_path).map_err(|message| Error::EditManifest {
-            path: MachineConfig::path(&env),
-            message,
-        })?,
-        machine,
-        profiles,
-    };
+    let stored = RepoPath::try_from(repo_path).map_err(|message| Error::EditManifest {
+        path: MachineConfig::path(&env),
+        message,
+    })?;
+    let config = MachineConfig::new(stored, machine, profiles);
     config.check_profiles(&Manifest::load(repo)?, &env)?;
     config.save(&env)?;
     Context::load(env)
