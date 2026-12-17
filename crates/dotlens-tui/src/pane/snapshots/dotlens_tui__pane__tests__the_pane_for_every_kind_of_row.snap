@@ -72,8 +72,9 @@ laptop's version, in the data repo
 +next_tab = "ctrl-tab"
 
 [ ~/.config/herdr/themes/ · 2 new ]
-New files in a tracked folder, waiting for a track or
-ignore decision:
+New files in themes/, inside the tracked folder
+~/.config/herdr/, waiting for a track or ignore
+decision:
   ~/.config/herdr/themes/dawn.toml
   ~/.config/herdr/themes/dusk.toml
 
@@ -86,7 +87,8 @@ ignore decision:
 +name = "dusk"
 
 [ ~/.claude/commands/ · suggested by the claude recipe ]
-The claude recipe suggests this folder: it holds plain
+The claude recipe (dotlens's built-in setup for that
+app's folder) suggests this folder: it holds plain
 config. Nothing in it is tracked until you choose.
 
 Its files here:

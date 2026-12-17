@@ -3,15 +3,15 @@ source: crates/dotlens-tui/src/ui/tests.rs
 assertion_line: 23
 expression: "screen(&app, 80, 24).backend()"
 ---
-" dotlens   this machine: mini · profile: base                 ↑1 ↓0 · 3 in sync "
+" dotlens   this machine: mini · profile: base           ↑1 ↓0 · 3 files in sync "
 "╭ 1 Capture (2) ────────────────╮╭ ~/.config/gh/config.yml · changed here ─────╮"
-"│  …/gh/config.yml changed here ││ @@ -1,2 +1,4 @@                             │"
+"│› …/gh/config.yml changed here ││ @@ -1,2 +1,4 @@                             │"
 "│  ~/.gitconfig    changed here ││  git_protocol: ssh                          │"
 "│                               ││ -editor: nvim                               │"
 "╰───────────────────────────────╯│ +editor: hx                                 │"
 "╭ 2 Restore (3) ────────────────╮│ +hosts:                                     │"
 "│  …/settings.json      changed ││ +    oauth_token: ****                      │"
-"│  …/herdr/config.toml      new ││                                             │"
+"│  …/herdr/config.toml not here ││                                             │"
 "│  ~/.npmrc   deleted on laptop ││ Line 4 looks like a secret (github-token);  │"
 "╰───────────────────────────────╯│ capture leaves this file out.               │"
 "╭ 3 Conflicts (1) ──────────────╮│                                             │"

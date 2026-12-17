@@ -184,7 +184,8 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     } else {
         "▸ "
     };
-    let lead = format!("  {}{fold}", "  ".repeat(row.depth));
+    let mark = if selected { "› " } else { "  " };
+    let lead = format!("{mark}{}{fold}", "  ".repeat(row.depth));
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {
@@ -253,10 +254,10 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
         match &node.status {
             NodeStatus::Tracked => match (&node.recipe, node.kind) {
                 (Some(recipe), _) => {
-                    lines.push(said(format!("Tracked with the {recipe} recipe.")));
-                    lines.push(muted(format!(
-                        "dotlens rules {recipe} lists what it takes and what it always leaves out."
+                    lines.push(said(format!(
+                        "Tracked with the {recipe} recipe: dotlens's built-in setup for this app's folder, saying what to take and what to leave out."
                     )));
+                    lines.push(muted(format!("`dotlens rules {recipe}` in a shell lists it.")));
                 }
                 (None, NodeKind::Folder) => lines.push(said(
                     "Tracked: everything inside that isn't ignored or left out.".into(),
@@ -275,7 +276,7 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
                 "Tracked as an exception inside a folder you ignore.".into(),
             )),
             NodeStatus::HoldsTracked => {
-                lines.push(said("Not tracked itself; it holds tracked entries.".into()));
+                lines.push(said("Not tracked itself; it holds tracked files.".into()));
             }
             NodeStatus::Suggested => {
                 lines.push(said(format!(
@@ -290,14 +291,14 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
                 ));
             }
             NodeStatus::LeftOut { reason } => {
-                lines.push(said(format!("dotlens always leaves this out: {reason}.")));
+                lines.push(said(format!("dotlens always leaves this out (built-in list: {reason}).")));
                 lines.push(muted(
-                    "It's on a built-in list, which no setting overrides (dotlens rules).".into(),
+                    "No setting overrides it; `dotlens rules` in a shell shows the lists.".into(),
                 ));
             }
             NodeStatus::NotTracked => match (&node.recipe, &entry) {
                 (Some(recipe), _) => lines.push(said(format!(
-                    "Not tracked. Tracking it uses the {recipe} recipe, starting small."
+                    "Not tracked. Tracking it uses the {recipe} recipe, dotlens's built-in setup for this app's folder, starting small."
                 ))),
                 (None, Some(entry)) => {
                     lines.push(said(format!("Not tracked: {entry}'s lists leave it out.")))

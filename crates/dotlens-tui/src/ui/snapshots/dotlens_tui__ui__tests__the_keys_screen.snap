@@ -3,9 +3,9 @@ source: crates/dotlens-tui/src/ui/tests.rs
 assertion_line: 91
 expression: "screen(&app, 100, 30).backend()"
 ---
-" dotlens   this machine: mini · profile: base              ↑1 to push · nothing to pull · 3 in sync "
+" dotlens   this machine: mini · profile: base    ↑1 commit to push · none to pull · 3 files in sync "
 "╭ 1 Capture (2) ─────────────────────────╮╭ ~/.config/gh/config.yml · changed here ────────────────╮"
-"│  ~/.config/g╭ Keys ────────────────────────────────────────────────────────────────╮             │"
+"│› ~/.config/g╭ Keys ────────────────────────────────────────────────────────────────╮             │"
 "│  ~/.gitconfi│                                                                      │             │"
 "│             │ Data repo  ~/dotfiles  ·  this machine  mini  ·  profile  base       │             │"
 "│             │ Settings   capture_on_track = true · theme = "dark"                  │             │"

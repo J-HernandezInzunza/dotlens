@@ -649,11 +649,17 @@ impl App {
         }
         if let Some(tree) = &self.tree {
             let dot = if tree.show_hidden {
-                "hide left out"
+                "hide hidden"
             } else {
-                "show all"
+                "show hidden"
             };
-            return vec![("enter", "open"), (".", dot), ("esc", "back")];
+            let mut hints = Vec::new();
+            if let Some(row) = tree.selected_row().filter(|row| row.opens()) {
+                let open = tree.open.contains(&row.node.path);
+                hints.push(("enter", if open { "close" } else { "open" }));
+            }
+            hints.extend([(".", dot), ("esc", "back")]);
+            return hints;
         }
         if self.diff {
             return vec![

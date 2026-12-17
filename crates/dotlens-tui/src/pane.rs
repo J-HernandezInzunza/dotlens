@@ -52,10 +52,19 @@ pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     }
     let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let indent = plain.len() - plain.trim_start_matches(' ').len();
+    // A word longer than a line (a long path) breaks at the edge instead of being cut.
+    let longest = width.saturating_sub(indent).max(1);
     let mut words: Vec<(String, Style)> = Vec::new();
     for span in &line.spans {
         for word in span.content.split_inclusive(' ') {
-            words.push((word.to_string(), span.style));
+            if word.trim_end().chars().count() <= longest {
+                words.push((word.to_string(), span.style));
+            } else {
+                let chars: Vec<char> = word.chars().collect();
+                for piece in chars.chunks(longest) {
+                    words.push((piece.iter().collect(), span.style));
+                }
+            }
         }
     }
     let mut out = Vec::new();
@@ -103,56 +112,60 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
         )
     };
     match app.focus {
-        Panel::Undecided => {
-            match app.undecided_rows().get(selected) {
-                Some(UndecidedRow::File { row, .. }) => file_pane(app, row),
-                Some(UndecidedRow::Folder { group, .. }) => {
-                    let group = &app.data.overview.undecided[*group];
-                    let folder = group.folder.as_ref().expect("a folder group");
-                    let mut lines = vec![prose(Line::styled(
-                        "New files in a tracked folder, waiting for a track or ignore decision:",
-                        fg(p.muted),
-                    ))];
-                    lines.extend(group.files.iter().map(|row| {
+        Panel::Undecided => match app.undecided_rows().get(selected) {
+            Some(UndecidedRow::File { row, .. }) => file_pane(app, row),
+            Some(UndecidedRow::Folder { group, .. }) => {
+                let group = &app.data.overview.undecided[*group];
+                let folder = group.folder.as_ref().expect("a folder group");
+                let folder_name = folder.to_string();
+                let (tracked, name) = folder_name.rsplit_once('/').unwrap_or(("~", &folder_name));
+                let mut lines = vec![prose(Line::styled(
+                    format!(
+                        "New files in {name}/, inside the tracked folder {tracked}/, waiting for a track or ignore decision:"
+                    ),
+                    fg(p.muted),
+                ))];
+                lines.extend(
+                    group.files.iter().map(|row| {
                         prose(Line::styled(format!("  {}", row.file.path), fg(p.fresh)))
-                    }));
-                    (format!(" {folder}/ · {} new ", group.files.len()), lines)
-                }
-                Some(UndecidedRow::Suggested { index, .. }) => {
-                    let suggested = &app.data.suggested[*index];
-                    let mut lines = vec![
-                        prose(Line::styled(
-                            format!(
-                                "The {} recipe suggests this folder: it holds plain config. Nothing in it is tracked until you choose.",
-                                suggested.recipe
-                            ),
-                            fg(p.muted),
-                        )),
-                        blank(),
-                        prose(Line::styled("Its files here:", fg(p.muted))),
-                    ];
-                    lines.extend(suggested.files.iter().map(|path| {
-                        let path = path.to_string();
-                        prose(format!("  {}", path.rsplit('/').next().unwrap_or(&path)))
-                    }));
-                    (
-                        format!(
-                            " {}/ · suggested by the {} recipe ",
-                            suggested.folder, suggested.recipe
-                        ),
-                        lines,
-                    )
-                }
-                Some(UndecidedRow::SuggestedFile { path }) => (
-                    format!(" {path} · suggested "),
-                    vec![prose(Line::styled(
-                        "Not tracked. Tracking its folder, or just this file, captures it.",
-                        fg(p.muted),
-                    ))],
-                ),
-                None => nothing(),
+                    }),
+                );
+                (format!(" {folder}/ · {} new ", group.files.len()), lines)
             }
-        }
+            Some(UndecidedRow::Suggested { index, .. }) => {
+                let suggested = &app.data.suggested[*index];
+                let mut lines = vec![
+                    prose(Line::styled(
+                        format!(
+                            "The {} recipe (dotlens's built-in setup for that app's folder) suggests this folder: it holds plain config. Nothing in it is tracked until you choose.",
+                            suggested.recipe
+                        ),
+                        fg(p.muted),
+                    )),
+                    blank(),
+                    prose(Line::styled("Its files here:", fg(p.muted))),
+                ];
+                lines.extend(suggested.files.iter().map(|path| {
+                    let path = path.to_string();
+                    prose(format!("  {}", path.rsplit('/').next().unwrap_or(&path)))
+                }));
+                (
+                    format!(
+                        " {}/ · suggested by the {} recipe ",
+                        suggested.folder, suggested.recipe
+                    ),
+                    lines,
+                )
+            }
+            Some(UndecidedRow::SuggestedFile { path }) => (
+                format!(" {path} · suggested "),
+                vec![prose(Line::styled(
+                    "Not tracked. Tracking its folder, or just this file, captures it.",
+                    fg(p.muted),
+                ))],
+            ),
+            None => nothing(),
+        },
         panel => match app.rows(panel).get(selected) {
             Some(row) => file_pane(app, row),
             None => nothing(),

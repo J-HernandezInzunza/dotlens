@@ -86,3 +86,22 @@ fn diff_lines_never_wrap() {
     let (_, wide) = super::lines(&app, 80);
     assert_eq!(narrow.len(), wide.len());
 }
+
+#[test]
+fn a_word_longer_than_the_line_breaks_instead_of_being_cut() {
+    let line = Line::raw(
+        "Data repo  /private/var/folders/72/x3d_8xp901vfkt88kg67fwr40000gn/T/repo  ·  mini",
+    );
+    let wrapped: Vec<String> = super::wrap(line, 20)
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    assert!(
+        wrapped.iter().all(|l| l.chars().count() <= 20),
+        "{wrapped:?}"
+    );
+    assert_eq!(
+        wrapped.concat().replace(' ', ""),
+        "Datarepo/private/var/folders/72/x3d_8xp901vfkt88kg67fwr40000gn/T/repo·mini"
+    );
+}

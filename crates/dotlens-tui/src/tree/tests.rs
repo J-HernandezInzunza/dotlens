@@ -219,9 +219,15 @@ fn the_tree_hints() {
     let mut app = opened();
     assert_eq!(
         app.hints(),
-        [("enter", "open"), (".", "show all"), ("esc", "back")]
+        [("enter", "open"), (".", "show hidden"), ("esc", "back")]
     );
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert_eq!(app.hints()[0], ("enter", "close"));
+    // A file: enter does nothing there, so no hint for it.
+    press(&mut app, "j");
+    assert_eq!(app.hints(), [(".", "show hidden"), ("esc", "back")]);
     press(&mut app, ".");
-    assert_eq!(app.hints()[1], (".", "hide left out"));
+    assert_eq!(app.hints()[0], (".", "hide hidden"));
     assert_eq!(app.global_hints(), [("?", "keys"), ("q", "quit")]);
 }

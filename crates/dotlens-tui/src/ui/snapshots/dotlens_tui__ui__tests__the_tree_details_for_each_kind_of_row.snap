@@ -4,9 +4,12 @@ assertion_line: 127
 expression: "all.join(\"\\n\\n\")"
 ---
 [~/.claude/]
-Tracked with the claude recipe.
-dotlens rules claude lists what it takes
-and what it always leaves out.
+Tracked with the claude recipe:
+dotlens's built-in setup for this app's
+folder, saying what to take and what to
+leave out.
+`dotlens rules claude` in a shell lists
+it.
 
   .credentials.json  credentials · left out
   CLAUDE.md
@@ -20,10 +23,10 @@ sync as they are to every machine that
 uses its profile. Read them first.
 
 [~/.claude/.credentials.json]
-dotlens always leaves this out:
-credentials.
-It's on a built-in list, which no
-setting overrides (dotlens rules).
+dotlens always leaves this out (built-in
+list: credentials).
+No setting overrides it; `dotlens rules`
+in a shell shows the lists.
 
 [~/.claude/CLAUDE.md]
 Tracked as part of ~/.claude/.
@@ -53,7 +56,7 @@ machine that uses its profile.
 
 [~/.config/]
 Not tracked itself; it holds tracked
-entries.
+files.
 
 enter opens it
 

@@ -138,3 +138,12 @@ fn a_narrow_tree_has_no_details() {
     let app = tree_with_claude_open(64, 24);
     insta::assert_snapshot!(screen(&app, 64, 24).backend());
 }
+
+#[test]
+fn the_selected_row_has_a_marker_besides_its_color() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let terminal = screen(&app, 100, 30);
+    let cell = |x: u16, y: u16| terminal.backend().buffer()[(x, y)].symbol().to_string();
+    assert_eq!(cell(1, 2), "›", "Capture's selected row");
+    assert_eq!(cell(1, 13), " ", "an unfocused panel's selection has none");
+}

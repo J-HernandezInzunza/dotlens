@@ -1,6 +1,7 @@
 //! Draws the `App` into a frame: header, the four panels, the right pane, the notice line and
 //! two rows of key hints. Reads the state; never changes it.
 
+use dotlens_core::view::Upstream;
 use dotlens_core::{Row, State};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -73,13 +74,35 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
         Span::styled(" · ", fg(p.muted)),
         Span::styled(names, bold()),
     ];
-    let in_sync = format!(" · {} in sync ", app.data.overview.in_sync.len());
-    let count = |n: usize, arrow: &str, long: &str, nothing: &str, short: bool| {
-        let style = if n > 0 { bold().fg(p.key) } else { fg(p.muted) };
-        let text = match (short, n) {
-            (true, _) => format!("{arrow}{n}"),
-            (false, 0) => nothing.to_string(),
-            (false, _) => format!("{arrow}{n} {long}"),
+    let in_sync = match app.data.overview.in_sync.len() {
+        1 => " · 1 file in sync ".to_string(),
+        n => format!(" · {n} files in sync "),
+    };
+    // Counts of commits, not files: the panels list files.
+    let ahead = |up: Upstream, short: bool| {
+        let style = if up.ahead > 0 {
+            bold().fg(p.key)
+        } else {
+            fg(p.muted)
+        };
+        let text = match (short, up.ahead) {
+            (true, n) => format!("↑{n}"),
+            (false, 0) => "no commits to push".to_string(),
+            (false, 1) => "↑1 commit to push".to_string(),
+            (false, n) => format!("↑{n} commits to push"),
+        };
+        Span::styled(text, style)
+    };
+    let behind = |up: Upstream, short: bool| {
+        let style = if up.behind > 0 {
+            bold().fg(p.key)
+        } else {
+            fg(p.muted)
+        };
+        let text = match (short, up.behind) {
+            (true, n) => format!("↓{n}"),
+            (false, 0) => "none to pull".to_string(),
+            (false, n) => format!("↓{n} to pull"),
         };
         Span::styled(text, style)
     };
@@ -88,9 +111,9 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             .into_iter()
             .map(|short| {
                 vec![
-                    count(up.ahead, "↑", "to push", "nothing to push", short),
+                    ahead(up, short),
                     Span::styled(if short { " " } else { " · " }, fg(p.muted)),
-                    count(up.behind, "↓", "to pull", "nothing to pull", short),
+                    behind(up, short),
                     Span::styled(in_sync.clone(), fg(p.muted)),
                 ]
             })
@@ -267,7 +290,7 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
             p.restore,
         ),
         State::DeletedThere => (format!("deleted {}", there(row)), "deleted".into(), p.gone),
-        State::MissingHere => ("not here yet".into(), "new".into(), p.restore),
+        State::MissingHere => ("not here yet".into(), "not here".into(), p.restore),
         State::Conflict {
             first_sync: true, ..
         } => (
@@ -374,7 +397,13 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
     } else {
         Style::new()
     });
-    buf.set_stringn(at.x, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
+    // The selected row is marked besides its color, for terminals and eyes without it.
+    let lead = if highlight && row.lead == "  " {
+        "› "
+    } else {
+        row.lead
+    };
+    buf.set_stringn(at.x, at.y, lead, 2, over(bold().fg(row.lead_color)));
     buf.set_string(at.x + 2, at.y, row.prefix, label_style);
     let x = at.x + 2 + row.prefix.chars().count() as u16;
     let label_len = row.label.chars().count();
