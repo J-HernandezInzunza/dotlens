@@ -584,7 +584,8 @@ impl Context {
             .any(|item| item.path == *path || path.contains(&item.path)))
     }
 
-    /// The entry's recipe folders that exist here and that it doesn't track yet.
+    /// The entry's recipe folders that exist here, that it doesn't track yet, and that its
+    /// ignore list doesn't leave out: ignoring a suggested folder ends the suggestion.
     pub(crate) fn available(&self, entry: &Entry) -> Vec<HomePath> {
         let Some(pin) = &entry.recipe else {
             return Vec::new();
@@ -604,6 +605,12 @@ impl Context {
                 HomePath::try_from(path).ok()
             })
             .filter(|path| path.under(&self.env.home).is_dir())
+            .filter(|path| {
+                // A pattern that doesn't compile fails every scan already; it hides nothing here.
+                Rules::for_entry(entry, &self.env.home, true).map_or(true, |rules| {
+                    !rules.ignored_by_entry(&path.under(&self.env.home), true)
+                })
+            })
             .collect()
     }
 
@@ -1903,6 +1910,28 @@ include = ["settings.json", "old.json"]
         let message = git(&f.repo, &["log", "-1", "--format=%s"]);
         assert_eq!(message.trim(), "Track ~/.dots in base");
         assert_eq!(committed(&f), "dotlens.toml\n");
+    }
+
+    #[test]
+    fn an_ignored_suggested_folder_is_no_longer_offered() {
+        let f = pi_tracked();
+        f.live(".pi/agent/prompts/review.md", "x");
+        let entry = last_entry(&f);
+        assert_eq!(
+            ctx(&f).available(&entry),
+            [home("~/.pi/agent/prompts"), home("~/.pi/agent/themes")]
+        );
+
+        ctx(&f).ignore(&home("~/.pi/agent/prompts")).unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(ctx(&f).available(&entry), [home("~/.pi/agent/themes")]);
+        let suggested: Vec<HomePath> = crate::view::suggested(&ctx(&f))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.folder)
+            .collect();
+        assert_eq!(suggested, [home("~/.pi/agent/themes")]);
     }
 
     #[test]

@@ -381,6 +381,22 @@ fn track_with_capture_on_track_off_only_tracks() {
 }
 
 #[test]
+fn track_stops_offering_a_suggested_folder_once_ignored() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false)
+        .live(".pi/agent/settings.json", "{}\n")
+        .live(".pi/agent/prompts/review.md", "r\n")
+        .live(".pi/agent/themes/dark.json", "{}\n");
+    let tracked = fx.ok(&["track", "~/.pi/agent"]);
+    assert!(tracked.contains("~/.pi/agent/prompts"), "{tracked}");
+
+    fx.ok(&["ignore", "~/.pi/agent/prompts"]);
+    let opted_in = fx.ok(&["track", "~/.pi/agent/themes"]);
+
+    assert!(!opted_in.contains("prompts"), "{opted_in}");
+}
+
+#[test]
 fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
     let fx = Fixture::new(
         "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",
