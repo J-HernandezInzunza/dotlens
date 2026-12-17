@@ -327,6 +327,22 @@ impl Context {
         })
     }
 
+    /// `dotlens.toml` as the capture commits it, with its ignores and `[modes]` edits; `None`
+    /// when it doesn't change.
+    pub(crate) fn capture_manifest(&self, plan: &CapturePlan) -> Result<Option<String>> {
+        let edits: Vec<(&str, Option<Mode>)> = plan
+            .items
+            .iter()
+            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
+            .collect();
+        Ok(match (&plan.manifest, edits.is_empty()) {
+            (None, true) => None,
+            (None, false) => Some(edited_modes(&self.repo, &edits)?),
+            (Some(text), true) => Some(text.clone()),
+            (Some(text), false) => Some(with_modes(&Manifest::path(&self.repo), text, &edits)?),
+        })
+    }
+
     /// The largest file a capture takes: 2 MiB unless `[limits] max_file_kib` says otherwise.
     pub(crate) fn capture_limit(&self) -> u64 {
         self.manifest
@@ -387,17 +403,7 @@ impl Context {
         contents: &[Content],
         fault: &dyn Fn(CommitStage) -> Result<()>,
     ) -> Result<String> {
-        let edits: Vec<(&str, Option<Mode>)> = plan
-            .items
-            .iter()
-            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
-            .collect();
-        let manifest = match (&plan.manifest, edits.is_empty()) {
-            (None, true) => None,
-            (None, false) => Some(edited_modes(&self.repo, &edits)?),
-            (Some(text), true) => Some(text.clone()),
-            (Some(text), false) => Some(with_modes(&Manifest::path(&self.repo), text, &edits)?),
-        };
+        let manifest = self.capture_manifest(plan)?;
         let absent = Content::Absent;
         let mut changes: Vec<(&str, Change)> = plan
             .items

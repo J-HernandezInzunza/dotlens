@@ -271,20 +271,27 @@ impl Context {
         })
     }
 
+    /// `dotlens.toml` with the `[modes]` edits the captured results need; `None` when it
+    /// doesn't change.
+    pub(crate) fn merge_manifest(&self, plan: &MergePlan) -> Result<Option<String>> {
+        let edits: Vec<(&str, Option<Mode>)> = plan
+            .captured()
+            .iter()
+            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
+            .collect();
+        match edits.is_empty() {
+            true => Ok(None),
+            false => Ok(Some(edited_modes(&self.repo, &edits)?)),
+        }
+    }
+
     fn commit_merge(
         &self,
         plan: &MergePlan,
         captured: &[&MergeItem],
         contents: &[Content],
     ) -> Result<String> {
-        let edits: Vec<(&str, Option<Mode>)> = captured
-            .iter()
-            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
-            .collect();
-        let manifest = match edits.is_empty() {
-            true => None,
-            false => Some(edited_modes(&self.repo, &edits)?),
-        };
+        let manifest = self.merge_manifest(plan)?;
         let mut changes: Vec<(&str, Change)> = plan
             .items
             .iter()

@@ -26,6 +26,7 @@ expression: "CaptureView::new(&ctx, &plan, &status).unwrap()"
         "changed_by": null
       },
       "action": "capture",
+      "deletes": false,
       "warnings": [],
       "diff": {
         "repo_path": "base/.config/app/rc",
@@ -96,5 +97,6 @@ expression: "CaptureView::new(&ctx, &plan, &status).unwrap()"
     }
   ],
   "ignores": [],
+  "manifest": null,
   "message": "Capture 1 file from test-mac\n\n- base/.config/app/rc\n\nMachine: test-mac\n"
 }

@@ -231,6 +231,9 @@ fn render_merge(out: &mut dyn Write, view: &MergeView) -> Result<(), CliError> {
             }
         }
     }
+    if let Some(manifest) = &view.manifest {
+        render::manifest(out, manifest)?;
+    }
     render_left_out(
         out,
         "Written here but left out of the data repo (it waits in `dotlens capture`):",

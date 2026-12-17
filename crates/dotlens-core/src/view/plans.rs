@@ -12,7 +12,7 @@ use crate::backup::{BackupKind, Since, UndoPlan};
 use crate::capture::{CapturePlan, IgnoreItem, LeftOut, LeftOutReason, Warning};
 use crate::compare::Action;
 use crate::context::{Context, FileStatus, Status};
-use crate::diff::{Direction, FileDiff};
+use crate::diff::{Direction, FileDiff, manifest_diff};
 use crate::manifest::AllowedSecret;
 use crate::merge::MergePlan;
 use crate::paths::HomePath;
@@ -27,6 +27,8 @@ pub struct CaptureView {
     pub left_out: Vec<LeftOutEntry>,
     /// Paths ignored from now on, on every machine, in the same commit.
     pub ignores: Vec<IgnoreItem>,
+    /// The change to `dotlens.toml` (ignores, `[modes]`); `None` when it doesn't change.
+    pub manifest: Option<FileDiff>,
     pub message: String,
 }
 
@@ -34,6 +36,8 @@ pub struct CaptureView {
 pub struct CaptureEntry {
     pub file: FileStatus,
     pub action: Action,
+    /// The file leaves the data repo: deleted here, or declined after another machine added it.
+    pub deletes: bool,
     pub warnings: Vec<Warning>,
     /// From the snapshot to what's live.
     pub diff: FileDiff,
@@ -68,6 +72,8 @@ pub struct MergeView {
     pub items: Vec<MergeEntry>,
     /// Results written here but kept out of the commit; they wait in Capture.
     pub left_out: Vec<LeftOutEntry>,
+    /// The change to `dotlens.toml` (`[modes]`); `None` when it doesn't change.
+    pub manifest: Option<FileDiff>,
     /// `None` when nothing is committed: every result is left out, or already the data repo's.
     pub message: Option<String>,
 }
@@ -131,6 +137,7 @@ impl CaptureView {
                 diff: ctx.diff(file, Direction::ToRepo)?,
                 file: file.clone(),
                 action: item.action,
+                deletes: item.live.is_none(),
                 warnings: item.warnings.clone(),
             });
         }
@@ -139,10 +146,15 @@ impl CaptureView {
             .iter()
             .map(|left_out| left_out_entry(status, left_out))
             .collect::<Result<_>>()?;
+        let manifest = match ctx.capture_manifest(plan)? {
+            Some(text) => Some(manifest_diff(ctx.repo(), &text)?),
+            None => None,
+        };
         Ok(CaptureView {
             items,
             left_out,
             ignores: plan.ignores().to_vec(),
+            manifest,
             message: plan.message().to_string(),
         })
     }
@@ -189,9 +201,14 @@ impl MergeView {
             .iter()
             .map(|left_out| left_out_entry(status, left_out))
             .collect::<Result<_>>()?;
+        let manifest = match ctx.merge_manifest(plan)? {
+            Some(text) => Some(manifest_diff(ctx.repo(), &text)?),
+            None => None,
+        };
         Ok(MergeView {
             items,
             left_out,
+            manifest,
             message: plan.commits().then(|| plan.message().to_string()),
         })
     }
@@ -302,7 +319,7 @@ fn planned<'a>(status: &'a Status, repo_path: &str) -> Result<&'a FileStatus> {
 mod tests {
     use super::*;
     use crate::capture::Pick;
-    use crate::context::tests::Fixture;
+    use crate::context::tests::{Fixture, chmod};
     use crate::diff::{LineKind, Side};
     use crate::git::tests::git;
 
@@ -561,6 +578,81 @@ target = "~/.config/app"
             view,
             { ".id" => "[id]", ".items[].since.commit" => "[commit]" }
         );
+    }
+
+    #[test]
+    fn a_capture_view_flags_deletions_and_shows_the_dotlens_toml_lines() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/rc", "a = 2\n")
+            .snapshot("base/.config/app/rc", "a = 1\n")
+            .base("base/.config/app/rc", Some("a = 1\n"));
+        chmod(&fx.env.home.join(".config/app/rc"), 0o600);
+        fx.snapshot("base/.config/app/gone", "old\n")
+            .base("base/.config/app/gone", Some("old\n"));
+        fx.live(".config/app/cache/x", "x\n");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+        let cache = HomePath::try_from("~/.config/app/cache".to_string()).unwrap();
+        let plan = ctx
+            .plan_capture_and_ignore(
+                &[
+                    pick("base/.config/app/rc", Action::Capture),
+                    pick("base/.config/app/gone", Action::CaptureDeletion),
+                ],
+                &[cache],
+            )
+            .unwrap();
+
+        let view = CaptureView::new(&ctx, &plan, &status).unwrap();
+
+        let deletes: Vec<(&str, bool)> = view
+            .items
+            .iter()
+            .map(|item| (item.file.repo_path.as_str(), item.deletes))
+            .collect();
+        assert_eq!(
+            deletes,
+            [
+                ("base/.config/app/gone", true),
+                ("base/.config/app/rc", false)
+            ]
+        );
+        let lines = changes(view.manifest.as_ref().expect("dotlens.toml changes"));
+        assert!(
+            lines.contains(&"+ignore = [\"/cache/\"]".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"+\"base/.config/app/rc\" = \"0600\"".to_string()),
+            "{lines:?}"
+        );
+
+        let plan = ctx
+            .plan_capture(&[pick("base/.config/app/gone", Action::CaptureDeletion)])
+            .unwrap();
+        let view = CaptureView::new(&ctx, &plan, &status).unwrap();
+        assert_eq!(view.manifest, None, "nothing in dotlens.toml changes");
+    }
+
+    #[test]
+    fn a_merge_view_shows_the_dotlens_toml_line_for_this_machines_mode() {
+        use crate::merge::tests::{A, both_changed, merged};
+
+        let fx = both_changed(
+            "one\ntwo\nthree\n",
+            "ONE\ntwo\nthree\n",
+            "one\ntwo\nTHREE\n",
+        );
+        chmod(&fx.env.home.join(".config/app/a"), 0o600);
+        let result = merged(&fx, "exit 1");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+        let plan = ctx.plan_merge(&[result]).unwrap();
+
+        let view = MergeView::new(&ctx, &plan, &status).unwrap();
+
+        let lines = changes(view.manifest.as_ref().expect("dotlens.toml changes"));
+        assert!(lines.contains(&format!("+\"{A}\" = \"0600\"")), "{lines:?}");
     }
 
     #[test]

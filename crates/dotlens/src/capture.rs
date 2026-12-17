@@ -144,6 +144,9 @@ pub(crate) fn capture(
         }
     }
     if let Some(view) = &view {
+        if let Some(manifest) = &view.manifest {
+            render::manifest(out, manifest)?;
+        }
         render_left_out(out, "Left out:", &view.left_out)?;
     }
 

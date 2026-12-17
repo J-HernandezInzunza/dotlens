@@ -3,13 +3,16 @@
 
 use serde::Serialize;
 
-use crate::Result;
+use std::path::Path;
+
 use crate::compare::FileState;
 use crate::content::{Content, read_live};
 use crate::context::{Context, FileStatus};
+use crate::manifest::{MANIFEST_FILE, Manifest};
 use crate::merge::MergeItem;
 use crate::paths::Mode;
 use crate::secrets::mask_lines;
+use crate::{Result, fs_util};
 use similar::{ChangeTag, TextDiff};
 
 /// Lines of unchanged text shown around each change.
@@ -113,6 +116,13 @@ impl Context {
             diff_contents(&item.repo_path, &snapshot, &result),
         ))
     }
+}
+
+/// The change to `dotlens.toml`: its text in the repo now to `new`.
+pub(crate) fn manifest_diff(repo: &Path, new: &str) -> Result<FileDiff> {
+    let old = fs_util::read(&Manifest::path(repo))?;
+    let text = |text: &str| Content::File(text.as_bytes().to_vec(), Mode::from_bits(0o644));
+    Ok(diff_contents(MANIFEST_FILE, &text(&old), &text(new)))
 }
 
 pub(crate) fn diff_contents(repo_path: &str, old: &Content, new: &Content) -> FileDiff {

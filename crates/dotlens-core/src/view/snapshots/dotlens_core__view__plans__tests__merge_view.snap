@@ -84,5 +84,6 @@ expression: view
     }
   ],
   "left_out": [],
+  "manifest": null,
   "message": "Merge 1 file on test-mac\n\n- base/.config/app/a\n\nMachine: test-mac\n"
 }

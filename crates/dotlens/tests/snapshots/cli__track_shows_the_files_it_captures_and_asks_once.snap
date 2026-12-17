@@ -10,4 +10,16 @@ Capture into the data repo:
     @@ -0,0 +1 @@
     +font-size = 13
 
+In the data repo's dotlens.toml:
+    @@ -1,3 +1,9 @@
+     version = 1
+     
+     [profiles.base]
+    +
+    +[[entry]]
+    +profile = "base"
+    +target = "~/.config/ghostty"
+    +include = ["config"]
+    +ignore = []
+
 Track ~/.config/ghostty/config and capture 1 file? [y/N] Nothing changed.

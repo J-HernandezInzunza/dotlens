@@ -96,6 +96,12 @@ pub(crate) fn diff(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> 
     Ok(())
 }
 
+/// The change to `dotlens.toml`, under its own heading.
+pub(crate) fn manifest(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> {
+    writeln!(out, "\nIn the data repo's dotlens.toml:")?;
+    self::diff(out, diff)
+}
+
 /// A hunk range as git writes it: the length only when it isn't 1.
 fn range(start: usize, len: usize) -> String {
     if len == 1 {
