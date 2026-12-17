@@ -2,7 +2,7 @@
 //! backup, and captured into the data repo in one commit. Push stays separate. Plan first, then
 //! apply. Producing the result (git, then a merge tool) is [`Context::merge`].
 
-use crate::backup::{self, BackupEntry};
+use crate::backup::{self, BackupEntry, BackupKind};
 use crate::capture::{Adopt, LeftOut, Warning, adopts, file_count, record_adopts};
 use crate::commit::Change;
 use crate::compare::{Action, FileState};
@@ -214,7 +214,13 @@ impl Context {
                 (entry, live)
             })
             .collect();
-        let backup = backup::create(&self.env, &self.state.repo.root_commit, &entries)?;
+        let backup = backup::create(
+            &self.env,
+            &self.state.repo.root_commit,
+            &txn.head,
+            BackupKind::Merge,
+            &entries,
+        )?;
         fault(Stage::AfterBackup)?;
 
         let contents: Vec<Content> = plan

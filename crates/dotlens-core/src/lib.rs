@@ -28,7 +28,7 @@ pub mod sync;
 pub mod track;
 pub mod view;
 
-pub use backup::{BackupEntry, BackupInfo};
+pub use backup::{BackupEntry, BackupInfo, BackupKind, Since, UndoItem, UndoPlan};
 pub use capture::{
     Adopt, CaptureItem, CaptureOutcome, CapturePlan, IgnoreItem, LeftOut, LeftOutReason, Pick,
     Warning,
@@ -54,5 +54,5 @@ pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarnin
 pub use view::{
     CaptureEntry, CaptureView, Choice, ChoiceSummary, Choices, Header, LeftOutEntry, Mark,
     MergeEntry, MergeView, NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested,
-    Upstream,
+    UndoEntry, UndoView, Upstream,
 };

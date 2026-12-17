@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::compare::FileState;
 use crate::content::{Content, read_live, write_content};
 use crate::context::Context;
+use crate::diff::{FileDiff, diff_contents};
 use crate::paths::{HomePath, Mode};
 use crate::state::Record;
-use crate::{Env, Error, Result, fs_util};
+use crate::{Env, Error, Result, fs_util, git};
 
 /// How many backups to keep; older ones are removed after a restore.
 pub const KEEP_BACKUPS: usize = 20;
@@ -37,8 +38,46 @@ pub struct BackupEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupInfo {
     pub id: String,
+    pub kind: BackupKind,
     pub at: Timestamp,
     pub entries: Vec<BackupEntry>,
+}
+
+/// What made a backup. Backups written before kinds existed read as restores.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupKind {
+    #[default]
+    Restore,
+    Merge,
+}
+
+/// What undoing a backup puts back, for the frontend to show before applying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoPlan {
+    pub id: String,
+    pub kind: BackupKind,
+    pub at: Timestamp,
+    /// The paths that go back; paths the restore never reached, or already undone, aren't here.
+    pub items: Vec<UndoItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoItem {
+    pub entry: BackupEntry,
+    /// The data repo's version moved since the backup (a merge's own capture, or a change pulled
+    /// since): putting the file back makes this machine differ from it.
+    pub since: Option<Since>,
+}
+
+/// The newest commit touching a path since a backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Since {
+    pub commit: String,
+    /// Its `Machine:` trailer.
+    pub machine: Option<String>,
+    /// It's on the branch's upstream, as of the last fetch.
+    pub pushed: bool,
 }
 
 impl Context {
@@ -50,25 +89,67 @@ impl Context {
             .into_iter()
             .map(|(id, file)| BackupInfo {
                 id,
+                kind: file.kind,
                 at: file.at,
                 entries: file.entries,
             })
             .collect())
     }
 
-    /// Puts back what restore `id` replaced, and the sync-state records from before it. Paths
-    /// the restore never reached are left alone; paths changed since the restore are refused.
-    pub fn undo_restore(&mut self, id: &str) -> Result<Vec<String>> {
-        let mut txn = self.begin(None)?;
+    /// What undoing backup `id` puts back, and for each path whether the data repo moved since.
+    /// Reads only. Refuses, as the undo would, when a path changed since the backup.
+    pub fn plan_undo(&self, id: &str) -> Result<UndoPlan> {
         let folder = backups_dir(&self.env).join(id);
         let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
+        let mut items = Vec::new();
+        for entry in self.to_undo(&backup)? {
+            let since = match &backup.head {
+                Some(head) => self.since(head, &entry.repo_path)?,
+                None => None,
+            };
+            items.push(UndoItem {
+                entry: entry.clone(),
+                since,
+            });
+        }
+        Ok(UndoPlan {
+            id: id.to_string(),
+            kind: backup.kind,
+            at: backup.at,
+            items,
+        })
+    }
 
+    /// From what's here to the backup's copy: what undoing puts back at `item`'s path.
+    pub fn diff_undo(&self, plan: &UndoPlan, item: &UndoItem) -> Result<FileDiff> {
+        let entry = &item.entry;
+        let live = read_live(&entry.path.under(&self.env.home))?;
+        let copy = match &entry.before {
+            Some(before) => {
+                let copy = backups_dir(&self.env)
+                    .join(&plan.id)
+                    .join(FILES)
+                    .join(entry.path.relative());
+                match (read_live(&copy)?, before) {
+                    (Content::File(bytes, _), FileState::File { mode, .. }) => {
+                        Content::File(bytes, *mode)
+                    }
+                    (content, _) => content,
+                }
+            }
+            None => Content::Absent,
+        };
+        Ok(diff_contents(&entry.repo_path, &live, &copy))
+    }
+
+    /// The paths an undo writes: each still as the backup left it. Paths never written (the
+    /// restore stopped early) or already undone are skipped; a path changed since is refused.
+    fn to_undo<'b>(&self, backup: &'b BackupFile) -> Result<Vec<&'b BackupEntry>> {
         let mut undo = Vec::new();
         let mut changed = Vec::new();
         for entry in &backup.entries {
             let current = read_live(&entry.path.under(&self.env.home))?.state();
             if current == entry.before {
-                // Never written (the restore stopped early) or already undone.
                 continue;
             }
             if current == entry.after {
@@ -80,6 +161,52 @@ impl Context {
         if !changed.is_empty() {
             return Err(Error::ChangedSinceRestore(changed));
         }
+        Ok(undo)
+    }
+
+    /// The newest commit touching `repo_path` after `head`. `None` when there's none, or when
+    /// git no longer has `head` (history rewritten since).
+    fn since(&self, head: &str, repo_path: &str) -> Result<Option<Since>> {
+        let range = format!("{head}..HEAD");
+        let commit = match git::run(
+            &self.env,
+            &self.repo,
+            &["rev-list", "-1", &range, "--", repo_path],
+        ) {
+            Ok(out) => out.trim().to_string(),
+            Err(Error::Git { .. }) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if commit.is_empty() {
+            return Ok(None);
+        }
+        let format = "--format=%(trailers:key=Machine,valueonly)";
+        let machine = git::run(&self.env, &self.repo, &["log", "-1", format, &commit])?;
+        let machine = machine.trim();
+        // Fails with no upstream, or when the commit isn't on it.
+        let pushed = match git::run(
+            &self.env,
+            &self.repo,
+            &["merge-base", "--is-ancestor", &commit, "@{u}"],
+        ) {
+            Ok(_) => true,
+            Err(Error::Git { .. }) => false,
+            Err(err) => return Err(err),
+        };
+        Ok(Some(Since {
+            commit,
+            machine: (!machine.is_empty()).then(|| machine.to_string()),
+            pushed,
+        }))
+    }
+
+    /// Puts back what restore `id` replaced, and the sync-state records from before it. Paths
+    /// the restore never reached are left alone; paths changed since the restore are refused.
+    pub fn undo_restore(&mut self, id: &str) -> Result<Vec<String>> {
+        let mut txn = self.begin(None)?;
+        let folder = backups_dir(&self.env).join(id);
+        let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
+        let undo = self.to_undo(&backup)?;
 
         // Check every copy before writing any of them.
         let mut copies = Vec::new();
@@ -126,6 +253,8 @@ impl Context {
 pub(crate) fn create(
     env: &Env,
     root_commit: &str,
+    head: &str,
+    kind: BackupKind,
     entries: &[(BackupEntry, &Content)],
 ) -> Result<String> {
     let at = Timestamp::try_from(env.clock.now()).unwrap_or(Timestamp::UNIX_EPOCH);
@@ -167,6 +296,8 @@ pub(crate) fn create(
     let file = BackupFile {
         version: BACKUP_VERSION,
         root_commit: root_commit.to_string(),
+        kind,
+        head: Some(head.to_string()),
         at,
         entries: entries.iter().map(|(entry, _)| entry.clone()).collect(),
     };
@@ -198,6 +329,12 @@ const FILES: &str = "files";
 struct BackupFile {
     version: u32,
     root_commit: String,
+    #[serde(default)]
+    kind: BackupKind,
+    /// The data repo's HEAD when the backup was taken; `None` in backups from before it was
+    /// kept.
+    #[serde(default)]
+    head: Option<String>,
     at: Timestamp,
     entries: Vec<BackupEntry>,
 }
@@ -258,7 +395,155 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::context::tests::Fixture;
+    use crate::capture::Pick;
+    use crate::compare::Action;
+    use crate::context::tests::{Fixture, file};
+    use crate::git::tests::git;
+    use crate::merge::tests::{A, both_changed, merged};
+
+    const MANIFEST: &str = r#"version = 1
+[profiles.base]
+[[entry]]
+profile = "base"
+target = "~/.config/app"
+"#;
+
+    fn ctx(f: &Fixture) -> Context {
+        Context::load(f.env.clone()).unwrap()
+    }
+
+    /// `a` changed on laptop and `new` created there, both restored here.
+    fn restored() -> (Fixture, String) {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.snapshot(A, "theirs\n")
+            .base(A, Some("mine\n"))
+            .live(".config/app/a", "mine\n");
+        f.snapshot("base/.config/app/new", "created\n");
+        let mut ctx = ctx(&f);
+        let picks = [A, "base/.config/app/new"].map(|repo_path| Pick {
+            repo_path: repo_path.into(),
+            action: Action::Restore,
+        });
+        let plan = ctx.plan_restore(&picks).unwrap();
+        let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
+        (f, id)
+    }
+
+    fn merge_done() -> (Fixture, String) {
+        let f = both_changed(
+            "one\ntwo\nthree\n",
+            "ONE\ntwo\nthree\n",
+            "one\ntwo\nTHREE\n",
+        );
+        let result = merged(&f, "exit 1");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result]).unwrap();
+        let id = ctx.apply_merge(plan).unwrap().backup;
+        (f, id)
+    }
+
+    #[test]
+    fn an_undo_plan_lists_what_goes_back_and_the_kind_of_backup() {
+        let (f, id) = restored();
+
+        let plan = ctx(&f).plan_undo(&id).unwrap();
+
+        assert_eq!(plan.id, id);
+        assert_eq!(plan.kind, BackupKind::Restore);
+        let items: Vec<(&str, Option<FileState>, bool)> = plan
+            .items
+            .iter()
+            .map(|item| {
+                (
+                    item.entry.repo_path.as_str(),
+                    item.entry.before.clone(),
+                    item.since.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (A, Some(file("mine\n", 0o644)), false),
+                ("base/.config/app/new", None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_undo_plan_of_a_merge_says_it_was_captured_and_whether_it_was_pushed() {
+        let (f, id) = merge_done();
+
+        let plan = ctx(&f).plan_undo(&id).unwrap();
+
+        assert_eq!(plan.kind, BackupKind::Merge);
+        let since = plan.items[0].since.clone().unwrap();
+        assert_eq!(since.commit, git(&f.repo, &["rev-parse", "HEAD"]).trim());
+        assert_eq!(since.machine.as_deref(), Some("test-mac"));
+        assert!(!since.pushed);
+
+        let hub = f.dir.path().join("hub.git");
+        let hub = hub.to_str().unwrap();
+        git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", hub]);
+        git(&f.repo, &["remote", "add", "origin", hub]);
+        git(&f.repo, &["push", "-q", "-u", "origin", "main"]);
+        assert!(
+            ctx(&f).plan_undo(&id).unwrap().items[0]
+                .since
+                .as_ref()
+                .unwrap()
+                .pushed
+        );
+    }
+
+    #[test]
+    fn an_undo_plan_names_a_change_from_another_machine_since_the_restore() {
+        let (f, id) = restored();
+        f.snapshot_uncommitted(A, "theirs again\n");
+        git(
+            &f.repo,
+            &[
+                "commit",
+                "-q",
+                "-am",
+                "Capture 1 file from laptop\n\nMachine: laptop",
+            ],
+        );
+
+        let plan = ctx(&f).plan_undo(&id).unwrap();
+
+        let since = plan.items[0].since.clone().unwrap();
+        assert_eq!(since.machine.as_deref(), Some("laptop"));
+        assert_eq!(plan.items[1].since, None, "new wasn't touched since");
+    }
+
+    #[test]
+    fn an_undo_plan_refuses_a_file_changed_since() {
+        let (f, id) = restored();
+        f.live(".config/app/a", "edited\n");
+
+        let err = ctx(&f).plan_undo(&id).unwrap_err();
+
+        assert!(matches!(err, Error::ChangedSinceRestore(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_backup_from_before_kinds_reads_as_a_restore_with_nothing_known_since() {
+        let (f, id) = restored();
+        let path = backups_dir(&f.env).join(&id).join("backup.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        object.remove("kind");
+        object.remove("head");
+        fs::write(&path, json.to_string()).unwrap();
+
+        let plan = ctx(&f).plan_undo(&id).unwrap();
+
+        assert_eq!(plan.kind, BackupKind::Restore);
+        assert!(plan.items.iter().all(|item| item.since.is_none()));
+        assert_eq!(ctx(&f).backups().unwrap()[0].kind, BackupKind::Restore);
+    }
 
     #[test]
     fn prune_keeps_the_newest_twenty_complete_backups() {

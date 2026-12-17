@@ -127,7 +127,7 @@ pub enum Command {
         /// A recipe's name, such as `pi`
         recipe: Option<String>,
     },
-    /// Put back what a restore replaced
+    /// Put back what a restore or a merge replaced
     Undo {
         /// Which backup (default: the newest)
         backup: Option<String>,

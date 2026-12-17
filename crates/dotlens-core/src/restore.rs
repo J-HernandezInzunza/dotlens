@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::backup::{self, BackupEntry};
+use crate::backup::{self, BackupEntry, BackupKind};
 use crate::capture::{Adopt, Pick, adopts, record_adopts};
 use crate::compare::{Action, FileState};
 use crate::content::{Content, read_live, write_content};
@@ -198,6 +198,8 @@ impl Context {
             backup_id = Some(backup::create(
                 &self.env,
                 &self.state.repo.root_commit,
+                &txn.head,
+                BackupKind::Restore,
                 &entries,
             )?);
             fault(Stage::AfterBackup)?;

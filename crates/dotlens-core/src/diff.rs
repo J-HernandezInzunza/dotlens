@@ -115,7 +115,7 @@ impl Context {
     }
 }
 
-fn diff_contents(repo_path: &str, old: &Content, new: &Content) -> FileDiff {
+pub(crate) fn diff_contents(repo_path: &str, old: &Content, new: &Content) -> FileDiff {
     let (old_side, old_text) = side(old);
     let (new_side, new_text) = side(new);
     let hunks = match (old_text, new_text) {

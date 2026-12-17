@@ -21,7 +21,7 @@ mod plans;
 
 pub use plans::{
     CaptureEntry, CaptureView, LeftOutEntry, MergeEntry, MergeView, PushView, RestoreEntry,
-    RestoreView,
+    RestoreView, UndoEntry, UndoView,
 };
 
 /// The main screen.

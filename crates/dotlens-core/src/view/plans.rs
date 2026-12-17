@@ -4,15 +4,18 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 
+use crate::backup::{BackupKind, Since, UndoPlan};
 use crate::capture::{CapturePlan, IgnoreItem, LeftOut, LeftOutReason, Warning};
 use crate::compare::Action;
 use crate::context::{Context, FileStatus, Status};
 use crate::diff::{Direction, FileDiff};
 use crate::manifest::AllowedSecret;
 use crate::merge::MergePlan;
+use crate::paths::HomePath;
 use crate::restore::RestorePlan;
 use crate::secrets::mask_lines;
 use crate::sync::{CommitInfo, PushFinding, PushPlan};
@@ -82,6 +85,27 @@ pub struct MergeEntry {
     pub dropped_here: Vec<String>,
     /// Lines the data repo's version added since the last sync that the result doesn't keep.
     pub dropped_there: Vec<String>,
+}
+
+/// Undoing a restore or a merge: what goes back at each path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UndoView {
+    pub id: String,
+    pub kind: BackupKind,
+    pub at: Timestamp,
+    pub items: Vec<UndoEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UndoEntry {
+    pub path: HomePath,
+    pub repo_path: String,
+    /// The restore created the file; undoing removes it.
+    pub deletes: bool,
+    /// From what's here to what goes back.
+    pub diff: FileDiff,
+    /// The data repo's version moved since: putting this back makes this machine differ from it.
+    pub since: Option<Since>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -225,6 +249,30 @@ fn fs_read(path: &std::path::Path) -> Result<Vec<u8>> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+impl UndoView {
+    pub fn new(ctx: &Context, plan: &UndoPlan) -> Result<UndoView> {
+        let items = plan
+            .items
+            .iter()
+            .map(|item| -> Result<UndoEntry> {
+                Ok(UndoEntry {
+                    path: item.entry.path.clone(),
+                    repo_path: item.entry.repo_path.clone(),
+                    deletes: item.entry.before.is_none(),
+                    diff: ctx.diff_undo(plan, item)?,
+                    since: item.since.clone(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(UndoView {
+            id: plan.id.clone(),
+            kind: plan.kind,
+            at: plan.at,
+            items,
+        })
+    }
 }
 
 impl PushView {
@@ -483,6 +531,36 @@ target = "~/.config/app"
         assert!(dropped[0].starts_with("TOKEN="), "{dropped:?}");
         assert!(!dropped[0].contains(&token()), "{dropped:?}");
         assert_eq!(view.message, None, "the result is the data repo's version");
+    }
+
+    #[test]
+    fn an_undo_view_diffs_what_is_here_against_what_goes_back() {
+        use crate::merge::tests::{A, both_changed, merged};
+
+        let fx = both_changed(
+            "one\ntwo\nthree\n",
+            "ONE\ntwo\nthree\n",
+            "one\ntwo\nTHREE\n",
+        );
+        let result = merged(&fx, "exit 1");
+        let mut ctx = Context::load(fx.env.clone()).unwrap();
+        let plan = ctx.plan_merge(&[result]).unwrap();
+        let id = ctx.apply_merge(plan).unwrap().backup;
+        let plan = ctx.plan_undo(&id).unwrap();
+
+        let view = UndoView::new(&ctx, &plan).unwrap();
+
+        assert_eq!(view.kind, crate::backup::BackupKind::Merge);
+        let item = &view.items[0];
+        assert_eq!(item.repo_path, A);
+        assert!(!item.deletes);
+        assert_eq!(changes(&item.diff), ["-THREE", "+three"]);
+        assert!(item.since.as_ref().is_some_and(|since| !since.pushed));
+        insta::assert_json_snapshot!(
+            "undo_view",
+            view,
+            { ".id" => "[id]", ".items[].since.commit" => "[commit]" }
+        );
     }
 
     #[test]

@@ -83,7 +83,7 @@ dotlens restore              # shows what lands here, backs up, writes
 | `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only) |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
 | `dotlens untrack <path>` | Stop tracking a whole file or folder: its copies leave the repo, the files here stay |
-| `dotlens undo` | Put back what the last restore replaced (`--list` shows the backups) |
+| `dotlens undo` | Put back what the last restore or merge replaced (`--list` shows the backups) |
 | `dotlens rules [recipe]` | Show what dotlens always leaves out, and the recipes |
 
 Writes show their plan and ask once. Pass `--yes` in scripts; without a terminal and without

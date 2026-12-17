@@ -4,8 +4,8 @@
 use std::io::Write;
 
 use dotlens_core::{
-    Action, Context, FileDiff, FileStatus, HomePath, MergeTool, MergeView, Merged, Overview, Pick,
-    RestoreView, State,
+    Action, BackupKind, Context, FileDiff, FileStatus, HomePath, MergeTool, MergeView, Merged,
+    Overview, Pick, RestoreView, State, UndoView,
 };
 
 use crate::capture::{covers, needs_a_choice, render_left_out};
@@ -319,17 +319,25 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
 pub(crate) fn list_backups(ctx: &Context, term: &mut Terminal) -> Result<(), CliError> {
     let backups = ctx.backups()?;
     if backups.is_empty() {
-        writeln!(term.out, "No backups yet; a restore makes one.")?;
+        writeln!(term.out, "No backups yet; a restore or a merge makes one.")?;
     }
     for backup in backups {
         writeln!(
             term.out,
-            "{}  {}",
+            "{}  {}  {}",
             backup.id,
+            kind(backup.kind),
             count(backup.entries.len(), "file")
         )?;
     }
     Ok(())
+}
+
+fn kind(kind: BackupKind) -> &'static str {
+    match kind {
+        BackupKind::Restore => "restore",
+        BackupKind::Merge => "merge",
+    }
 }
 
 pub(crate) fn undo(
@@ -346,32 +354,55 @@ pub(crate) fn undo(
     let Some(backup) = backup else {
         return Err(CliError::Message(match id {
             Some(id) => format!("no backup named {id}; see `dotlens undo --list`"),
-            None => "there's nothing to undo: no restore has made a backup yet".into(),
+            None => "there's nothing to undo: no restore or merge has made a backup yet".into(),
         }));
     };
+    let plan = ctx.plan_undo(&backup.id)?;
+    let view = UndoView::new(ctx, &plan)?;
+    let what = kind(view.kind);
+    if view.items.is_empty() {
+        writeln!(
+            term.out,
+            "Nothing to undo: what {what} {} wrote is already gone.",
+            view.id
+        )?;
+        return Ok(());
+    }
 
-    writeln!(term.out, "Put back what restore {} replaced:", backup.id)?;
-    let rows: Vec<(String, String)> = backup
-        .entries
-        .iter()
-        .map(|entry| {
-            let note = if entry.before.is_some() {
-                "the version from before the restore"
-            } else {
-                "didn't exist before the restore; removes it"
+    let out = &mut *term.out;
+    writeln!(out, "Put back what {what} {} replaced:", view.id)?;
+    for item in &view.items {
+        let note = if item.deletes {
+            format!("didn't exist before the {what}; removes it")
+        } else {
+            format!("the version from before the {what}")
+        };
+        writeln!(out, "\n  {}  {note}", item.path)?;
+        render::diff(out, &item.diff)?;
+        if let Some(since) = &item.since {
+            let who = match since.machine.as_deref() {
+                Some(machine) if machine == &*ctx.config().machine => "captured here".to_string(),
+                Some(machine) => format!("from {machine}"),
+                None => format!("commit {}", &since.commit[..since.commit.len().min(7)]),
             };
-            (entry.path.to_string(), note.to_string())
-        })
-        .collect();
-    render::rows(term.out, &rows)?;
-    writeln!(term.out)?;
-    let question = format!("Undo {}?", count(backup.entries.len(), "file"));
+            let pushed = if since.pushed {
+                "pushed"
+            } else {
+                "not pushed yet"
+            };
+            writeln!(
+                out,
+                "    The data repo has a newer version since the {what} ({who}, {pushed}); after this, this machine differs from it."
+            )?;
+        }
+    }
+    writeln!(out)?;
+    let question = format!("Undo {}?", count(view.items.len(), "file"));
     if !term.confirm(&question, yes)? {
         writeln!(term.out, "Nothing changed.")?;
         return Ok(());
     }
-    let id = backup.id.clone();
-    let undone = ctx.undo_restore(&id)?;
+    let undone = ctx.undo_restore(&plan.id)?;
     writeln!(term.out, "Put back {}.", count(undone.len(), "file"))?;
     Ok(())
 }

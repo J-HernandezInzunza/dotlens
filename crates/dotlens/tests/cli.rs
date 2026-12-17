@@ -921,6 +921,27 @@ fn undo_puts_back_what_the_last_restore_replaced() {
 }
 
 #[test]
+fn undo_of_a_merge_says_the_data_repo_keeps_the_merge() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
+    fx.ok(&["capture", "--yes"]);
+    fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
+    fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+
+    let list = fx.ok(&["undo", "--list"]);
+    let out = fx.ok(&["undo", "--yes"]);
+
+    assert!(list.contains("  merge  1 file"), "{list}");
+    insta::assert_snapshot!(out);
+    assert_eq!(
+        fx.read_live(".zshrc").unwrap(),
+        "ONE\ntwo\nthree\nfour\nfive\n"
+    );
+    assert!(fx.ok(&["status"]).contains("changed here and on"));
+}
+
+#[test]
 fn undo_with_no_backups_says_so() {
     let fx = Fixture::new(MANIFEST, &["base"]);
 
