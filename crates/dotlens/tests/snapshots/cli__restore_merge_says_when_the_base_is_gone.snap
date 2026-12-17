@@ -1,0 +1,11 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: "run.out.replace(lost.trim(), \"[id]\")"
+---
+~/.zshrc: the version both machines last agreed on (commit [id]) is no longer in the data repo, so this merge can only compare the two versions. Check the result.
+
+Write onto this machine, after a backup:
+
+  ~/.zshrc  merges this machine's and the data repo's versions
+
+Restored 1 file. Backup 20251206T054640Z; put it back with `dotlens undo`.

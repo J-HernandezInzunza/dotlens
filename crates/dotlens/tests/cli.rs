@@ -5,6 +5,7 @@ mod common;
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -587,6 +588,48 @@ fn restore_merge_writes_a_clean_merge() {
     assert_eq!(
         fx.read_live(".zshrc").unwrap(),
         "ONE\ntwo\nthree\nfour\nFIVE\n"
+    );
+}
+
+#[test]
+fn restore_merge_says_when_the_base_is_gone() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
+    fx.ok(&["capture", "--yes"]);
+    let lost = git(&fx.repo, &["rev-parse", "--short=7", "HEAD"]);
+    // `git pull --rebase` rewrote the capture, and git has since collected the original.
+    git(&fx.repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    git(&fx.repo, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&fx.repo, &["gc", "-q", "--prune=now"]);
+    fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
+
+    // A merge tool that keeps this machine's side, so the conflict resolves without a person.
+    let git = fx.dir.path().join("git-keeping-mine");
+    let script = r#"#!/bin/sh
+export GIT_CONFIG_PARAMETERS="'merge.tool=mine' 'mergetool.mine.cmd=cp \"\$LOCAL\" \"\$MERGED\"' 'mergetool.mine.trustexitcode=true'"
+exec git "$@"
+"#;
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let env = Env {
+        git,
+        ..fx.env.clone()
+    };
+
+    let run = run_cli(
+        &env,
+        &env.home,
+        &["restore", "--yes", "--merge", "~/.zshrc"],
+        None,
+        fx.dir.path(),
+    );
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out.replace(lost.trim(), "[id]"));
+    assert_eq!(
+        fx.read_live(".zshrc").unwrap(),
+        "ONE\ntwo\nthree\nfour\nfive\n"
     );
 }
 
