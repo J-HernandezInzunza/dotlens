@@ -2,8 +2,7 @@
 //! write.
 
 use dotlens_core::{
-    Action, Context, FileStatus, HomePath, MergeTool, Merged, Overview, Pick, RestoreView, Row,
-    State,
+    Action, Context, FileStatus, HomePath, MergeTool, Merged, Overview, Pick, RestoreView, State,
 };
 
 use crate::capture::{covers, needs_a_choice};
@@ -41,21 +40,13 @@ pub(crate) fn restore(
     let flagged =
         |paths: &[HomePath], file: &FileStatus| paths.iter().any(|path| covers(path, &file.path));
 
-    let overview = Overview::new(ctx, &status)?;
-    // Every row once, in path order, so the first named file needing a choice is the one named.
-    let mut rows: Vec<&Row> = overview
-        .capture
-        .iter()
-        .chain(&overview.restore)
-        .chain(&overview.conflicts)
-        .chain(overview.undecided.groups.iter().flat_map(|g| &g.files))
-        .collect();
-    rows.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
+    let overview = Overview::new(ctx, &status);
 
     let mut picks: Vec<(&FileStatus, Action)> = Vec::new();
     let mut needs_choice = 0;
     let mut to_capture = 0;
-    for row in rows {
+    // In path order, so the first named file needing a choice is the one named.
+    for row in overview.rows() {
         let file = &row.file;
         match file.state {
             State::Conflict { .. } if flagged(&choice.merge, file) => {

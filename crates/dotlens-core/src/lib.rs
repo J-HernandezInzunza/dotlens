@@ -47,5 +47,5 @@ pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
 pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackWarning};
 pub use view::{
     CaptureEntry, CaptureView, Choice, ChoiceSummary, Choices, Header, LeftOutEntry, Mark,
-    NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested, Undecided, Upstream,
+    NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested, Upstream,
 };

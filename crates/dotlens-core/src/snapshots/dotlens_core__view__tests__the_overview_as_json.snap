@@ -7,9 +7,7 @@ expression: overview(&fx)
     "machine": "test-mac",
     "profiles": [
       "base"
-    ],
-    "upstream": null,
-    "in_sync": 1
+    ]
   },
   "capture": [
     {
@@ -97,49 +95,36 @@ expression: overview(&fx)
       "restore": null
     }
   ],
-  "undecided": {
-    "groups": [
-      {
-        "folder": "~/.config/app/themes",
-        "files": [
-          {
-            "file": {
-              "profile": "base",
-              "path": "~/.config/app/themes/dark.toml",
-              "repo_path": "base/.config/app/themes/dark.toml",
-              "live": {
-                "kind": "file",
-                "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac",
-                "mode": "0644"
-              },
-              "snapshot": null,
-              "state": {
-                "kind": "untracked"
-              },
-              "changed_by": null
+  "undecided": [
+    {
+      "folder": "~/.config/app/themes",
+      "files": [
+        {
+          "file": {
+            "profile": "base",
+            "path": "~/.config/app/themes/dark.toml",
+            "repo_path": "base/.config/app/themes/dark.toml",
+            "live": {
+              "kind": "file",
+              "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac",
+              "mode": "0644"
             },
-            "actions": [
-              "track",
-              "ignore"
-            ],
-            "capture": null,
-            "restore": null
-          }
-        ]
-      }
-    ],
-    "suggested": [
-      {
-        "profile": "base",
-        "entry": "~/.pi/agent",
-        "folder": "~/.pi/agent/prompts",
-        "recipe": "pi",
-        "files": [
-          "~/.pi/agent/prompts/review.md"
-        ]
-      }
-    ]
-  },
+            "snapshot": null,
+            "state": {
+              "kind": "untracked"
+            },
+            "changed_by": null
+          },
+          "actions": [
+            "track",
+            "ignore"
+          ],
+          "capture": null,
+          "restore": null
+        }
+      ]
+    }
+  ],
   "in_sync": [
     {
       "file": {

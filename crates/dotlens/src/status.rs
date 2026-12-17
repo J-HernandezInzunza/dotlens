@@ -47,7 +47,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
         return Ok(());
     }
 
-    let overview = Overview::new(ctx, &status)?;
+    let overview = Overview::new(ctx, &status);
     let rows_of = |rows: Vec<&Row>| -> Vec<(String, String)> {
         rows.iter()
             .map(|row| (row.file.path.to_string(), state(&row.file)))
@@ -57,7 +57,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     let mut capture: Vec<&Row> = overview
         .capture
         .iter()
-        .chain(overview.undecided.groups.iter().flat_map(|g| &g.files))
+        .chain(overview.undecided.iter().flat_map(|g| &g.files))
         .collect();
     capture.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
     let to_capture = rows_of(capture);

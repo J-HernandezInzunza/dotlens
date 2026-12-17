@@ -1,6 +1,10 @@
 //! What a frontend shows, as plain data: the main screen's header and panels, with each row's
 //! offered actions and what a capture or restore run does with it by default. No display
 //! strings; the CLI, the TUI and the desktop app word it themselves.
+//!
+//! Sorting a status into panels reads nothing more. What costs git calls or scans (the commits
+//! to push and pull, recipe suggestions) are separate calls, made by the frontends that show
+//! them, so a command that doesn't can't fail on them.
 
 use std::collections::BTreeMap;
 
@@ -27,17 +31,17 @@ pub struct Overview {
     pub restore: Vec<Row>,
     /// Changed on both sides; the user always chooses.
     pub conflicts: Vec<Row>,
-    pub undecided: Undecided,
+    /// New files waiting for a track or ignore decision, in path order. Folders a recipe
+    /// suggests come from [`suggested`].
+    pub undecided: Vec<NewFiles>,
     pub in_sync: Vec<Row>,
 }
 
+/// The header's names; the commit counts come from [`upstream`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Header {
     pub machine: MachineName,
     pub profiles: Vec<ProfileName>,
-    /// `None` when the branch has no upstream (never pushed) or the repo isn't on a branch.
-    pub upstream: Option<Upstream>,
-    pub in_sync: usize,
 }
 
 /// Commits between HEAD and its upstream, as of the last fetch: reading it never touches the
@@ -57,14 +61,6 @@ pub struct Row {
     pub capture: Option<Action>,
     /// What a restore of everything does with the row; `None` leaves it out.
     pub restore: Option<Action>,
-}
-
-/// What waits for a track or ignore decision: new files in folders tracked as a whole, then
-/// folders a recipe suggests.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct Undecided {
-    pub groups: Vec<NewFiles>,
-    pub suggested: Vec<Suggested>,
 }
 
 /// New files under one first folder below their tracked folder, or one file directly in it.
@@ -154,19 +150,17 @@ impl Suggested {
 }
 
 impl Overview {
-    /// Sorts `status` into panels. Reads git for the header's upstream counts, nothing else.
-    pub fn new(ctx: &Context, status: &Status) -> Result<Overview> {
+    /// Sorts `status` into panels, from what's already loaded: no git, no scans.
+    pub fn new(ctx: &Context, status: &Status) -> Overview {
         let mut view = Overview {
             header: Header {
                 machine: ctx.config().machine.clone(),
                 profiles: ctx.config().profiles.clone(),
-                upstream: upstream(ctx)?,
-                in_sync: 0,
             },
             capture: Vec::new(),
             restore: Vec::new(),
             conflicts: Vec::new(),
-            undecided: Undecided::default(),
+            undecided: Vec::new(),
             in_sync: Vec::new(),
         };
         for file in &status.files {
@@ -182,12 +176,11 @@ impl Overview {
                     let folder = first_folder(ctx, &row.file.path);
                     match view
                         .undecided
-                        .groups
                         .iter_mut()
                         .find(|g| folder.is_some() && g.folder == folder)
                     {
                         Some(group) => group.files.push(row),
-                        None => view.undecided.groups.push(NewFiles {
+                        None => view.undecided.push(NewFiles {
                             folder,
                             files: vec![row],
                         }),
@@ -204,9 +197,21 @@ impl Overview {
             };
             panel.push(row);
         }
-        view.header.in_sync = view.in_sync.len();
-        view.undecided.suggested = suggested(ctx)?;
-        Ok(view)
+        view
+    }
+
+    /// Every row once, from every panel, in path order (the status's order).
+    pub fn rows(&self) -> Vec<&Row> {
+        let mut rows: Vec<&Row> = self
+            .capture
+            .iter()
+            .chain(&self.restore)
+            .chain(&self.conflicts)
+            .chain(self.undecided.iter().flat_map(|group| &group.files))
+            .chain(&self.in_sync)
+            .collect();
+        rows.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
+        rows
     }
 }
 
@@ -220,7 +225,7 @@ fn first_folder(ctx: &Context, path: &HomePath) -> Option<HomePath> {
 
 /// Each entry's recipe folders that exist here, aren't tracked, and hold files a scan would
 /// take once the folder is opted in.
-fn suggested(ctx: &Context) -> Result<Vec<Suggested>> {
+pub fn suggested(ctx: &Context) -> Result<Vec<Suggested>> {
     let mut suggested = Vec::new();
     let entries = ctx
         .manifest()
@@ -283,7 +288,8 @@ fn chosen_by_entry(ctx: &Context, file: &FileStatus) -> bool {
     })
 }
 
-fn upstream(ctx: &Context) -> Result<Option<Upstream>> {
+/// `None` when the branch has no upstream (never pushed) or the repo isn't on a branch.
+pub fn upstream(ctx: &Context) -> Result<Option<Upstream>> {
     let (env, repo) = (ctx.env(), ctx.repo());
     // Fails (exit 128) with no upstream, or with HEAD not on a branch.
     match git::run(env, repo, &["rev-parse", "--verify", "-q", "@{u}"]) {
@@ -353,7 +359,15 @@ ignore = []
     fn overview(fx: &Fixture) -> Overview {
         let ctx = Context::load(fx.env.clone()).unwrap();
         let status = ctx.status().unwrap();
-        Overview::new(&ctx, &status).unwrap()
+        Overview::new(&ctx, &status)
+    }
+
+    fn suggestions(fx: &Fixture) -> Vec<Suggested> {
+        suggested(&Context::load(fx.env.clone()).unwrap()).unwrap()
+    }
+
+    fn upstream_of(fx: &Fixture) -> Option<Upstream> {
+        upstream(&Context::load(fx.env.clone()).unwrap()).unwrap()
     }
 
     #[test]
@@ -453,17 +467,44 @@ ignore = []
                 ),
             ])
         );
-        assert_eq!(view.undecided.groups.len(), 1);
-        assert_eq!(view.undecided.groups[0].folder, None);
+        assert_eq!(view.undecided.len(), 1);
+        assert_eq!(view.undecided[0].folder, None);
         assert_eq!(
-            rows(&view.undecided.groups[0].files),
+            rows(&view.undecided[0].files),
             expect(vec![(".config/app/new", vec![Track, Ignore], None, None)])
         );
         assert_eq!(
             rows(&view.in_sync),
             expect(vec![(".config/app/clean", vec![], None, None)])
         );
-        assert_eq!(view.header.in_sync, 1);
+    }
+
+    #[test]
+    fn rows_lists_every_row_once_in_path_order() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/a-new", "x");
+        fx.live(".config/app/b-changed", "B")
+            .snapshot("base/.config/app/b-changed", "A")
+            .base("base/.config/app/b-changed", Some("A"));
+        fx.live(".config/app/c-clean", "A")
+            .snapshot("base/.config/app/c-clean", "A")
+            .base("base/.config/app/c-clean", Some("A"));
+        fx.snapshot("base/.config/app/d-incoming", "A");
+        fx.live(".config/app/e/new", "x");
+        fx.live(".gitconfig", "[user]\n");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+
+        let view = Overview::new(&ctx, &status);
+
+        let paths: Vec<&str> = view
+            .rows()
+            .iter()
+            .map(|r| r.file.repo_path.as_str())
+            .collect();
+        let expected: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
+        assert_eq!(paths, expected);
+        assert_eq!(paths.len(), 6);
     }
 
     #[test]
@@ -497,24 +538,23 @@ ignore = []
             header.profiles,
             [ProfileName::try_from("base".to_string()).unwrap()]
         );
-        assert_eq!(header.in_sync, 0);
     }
 
     #[test]
     fn the_header_counts_commits_against_the_upstream_from_the_last_fetch() {
         let fx = Fixture::new(MANIFEST, &["base"]);
-        assert_eq!(overview(&fx).header.upstream, None, "no remote yet");
+        assert_eq!(upstream_of(&fx), None, "no remote yet");
 
         let hub = fx.dir.path().join("hub.git");
         let hub = hub.to_str().unwrap();
         git(fx.dir.path(), &["init", "-q", "--bare", "-b", "main", hub]);
         git(&fx.repo, &["remote", "add", "origin", hub]);
-        assert_eq!(overview(&fx).header.upstream, None, "never pushed");
+        assert_eq!(upstream_of(&fx), None, "never pushed");
 
         git(&fx.repo, &["push", "-q", "-u", "origin", "main"]);
         git(&fx.repo, &["commit", "-q", "--allow-empty", "-m", "local"]);
         assert_eq!(
-            overview(&fx).header.upstream,
+            upstream_of(&fx),
             Some(Upstream {
                 ahead: 1,
                 behind: 0
@@ -524,7 +564,7 @@ ignore = []
         git(&fx.repo, &["push", "-q"]);
         git(&fx.repo, &["reset", "-q", "--hard", "HEAD~1"]);
         assert_eq!(
-            overview(&fx).header.upstream,
+            upstream_of(&fx),
             Some(Upstream {
                 ahead: 0,
                 behind: 1
@@ -554,7 +594,6 @@ ignore = []
 
         let groups: Vec<(Option<String>, Vec<String>)> = overview(&fx)
             .undecided
-            .groups
             .iter()
             .map(|group| {
                 (
@@ -606,7 +645,7 @@ ignore = []
         // Left out by the built-in lists, so not part of what tracking the folder takes.
         fx.live(".pi/agent/prompts/.DS_Store", "x");
 
-        let suggested = overview(&fx).undecided.suggested;
+        let suggested = suggestions(&fx);
 
         assert_eq!(
             suggested,
@@ -632,14 +671,11 @@ ignore = []
         let fx = Fixture::new(&manifest, &["base"]);
         fx.live(".pi/agent/prompts/review.md", "x");
         fx.live(".pi/agent/themes/dark.json", "x");
-        assert!(overview(&fx).undecided.suggested.is_empty());
+        assert!(suggestions(&fx).is_empty());
 
         let fx = Fixture::new(MANIFEST, &["base"]);
         fx.live(".pi/agent/themes/.DS_Store", "x");
-        assert!(
-            overview(&fx).undecided.suggested.is_empty(),
-            "nothing to take"
-        );
+        assert!(suggestions(&fx).is_empty(), "nothing to take");
     }
 
     #[test]
@@ -649,7 +685,7 @@ ignore = []
         fx.live(".pi/agent/prompts/review.md", "x");
         fx.live(".pi/agent/prompts/draft.md", "x");
 
-        let suggested = overview(&fx).undecided.suggested;
+        let suggested = suggestions(&fx);
 
         assert_eq!(suggested.len(), 1);
         assert_eq!(suggested[0].files, [home("~/.pi/agent/prompts/draft.md")]);
@@ -699,5 +735,6 @@ ignore = []
         fx.live(".pi/agent/prompts/review.md", "x\n");
 
         insta::assert_json_snapshot!(overview(&fx));
+        insta::assert_json_snapshot!("suggested_as_json", suggestions(&fx));
     }
 }

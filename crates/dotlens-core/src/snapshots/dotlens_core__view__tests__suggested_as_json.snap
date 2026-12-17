@@ -1,0 +1,15 @@
+---
+source: crates/dotlens-core/src/view.rs
+expression: suggestions(&fx)
+---
+[
+  {
+    "profile": "base",
+    "entry": "~/.pi/agent",
+    "folder": "~/.pi/agent/prompts",
+    "recipe": "pi",
+    "files": [
+      "~/.pi/agent/prompts/review.md"
+    ]
+  }
+]

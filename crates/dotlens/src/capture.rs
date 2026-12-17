@@ -1,7 +1,7 @@
 //! `dotlens capture`: choose what to capture, show the plan with diffs, ask once, apply.
 
 use dotlens_core::{
-    Action, CaptureView, Context, FileStatus, HomePath, LeftOutReason, Overview, Pick, Row, State,
+    Action, CaptureView, Context, FileStatus, HomePath, LeftOutReason, Overview, Pick, State,
     Warning,
 };
 
@@ -36,21 +36,13 @@ pub(crate) fn capture(
     let named = |file: &FileStatus| choice.paths.contains(&file.path);
     let kept = |file: &FileStatus| choice.keep_live.iter().any(|path| covers(path, &file.path));
 
-    let overview = Overview::new(ctx, &status)?;
-    // Every row once, in path order, so the first named file needing a choice is the one named.
-    let mut rows: Vec<&Row> = overview
-        .capture
-        .iter()
-        .chain(&overview.restore)
-        .chain(&overview.conflicts)
-        .chain(overview.undecided.groups.iter().flat_map(|g| &g.files))
-        .collect();
-    rows.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
+    let overview = Overview::new(ctx, &status);
 
     let mut picks: Vec<(&FileStatus, Action)> = Vec::new();
     let mut needs_choice = 0;
     let mut to_restore = 0;
-    for row in rows {
+    // In path order, so the first named file needing a choice is the one named.
+    for row in overview.rows() {
         let file = &row.file;
         match file.state {
             State::Conflict { .. } | State::DeletedThere if kept(file) => {
@@ -81,7 +73,7 @@ pub(crate) fn capture(
 
     let mut ignores: Vec<HomePath> = Vec::new();
     let mut skipped_new = 0;
-    for group in &overview.undecided.groups {
+    for group in &overview.undecided {
         let files: Vec<&FileStatus> = group
             .files
             .iter()
