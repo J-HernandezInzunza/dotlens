@@ -2,6 +2,8 @@
 source: crates/dotlens/tests/cli.rs
 expression: out
 ---
+If git can't merge a file on its own, it opens a merge tool. None is set, so git picks one from its own list (opendiff on macOS). To choose: git config --global merge.tool <tool>
+
 Write onto this machine, after a backup:
 
   ~/.zshrc  merges this machine's and the data repo's versions
