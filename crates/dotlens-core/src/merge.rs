@@ -114,7 +114,7 @@ impl Context {
             let (Some(live), Some(snapshot)) = (&file.live, &file.snapshot) else {
                 unreachable!("a mergeable file exists on both sides");
             };
-            if *live != result.live {
+            if *live != result.live || *snapshot != result.snapshot {
                 return Err(Error::ChangedSincePlan(vec![result.repo_path.clone()]));
             }
             let mode = match live {
@@ -231,7 +231,14 @@ impl Context {
         let commit = if captured.is_empty() {
             None
         } else {
-            Some(self.commit_merge(&plan, &captured, &contents)?)
+            match self.commit_merge(&plan, &captured, &contents) {
+                Ok(commit) => Some(commit),
+                // Nothing was written: a backup of it would only hide the one before.
+                Err(err) => {
+                    backup::discard(&self.env, &backup)?;
+                    return Err(err);
+                }
+            }
         };
         fault(Stage::AfterCommit)?;
         for (item, content) in plan.items.iter().zip(&contents) {
@@ -571,6 +578,10 @@ target = "~/.config/app"
 
         assert!(ctx.apply_merge(plan).is_err());
 
+        assert!(
+            self::ctx(&f).backups().unwrap().is_empty(),
+            "a backup of nothing written would hide the one before it"
+        );
         assert_eq!(head(&f), before);
         assert_eq!(
             f.read_live(".config/app/a").as_deref(),
@@ -623,6 +634,21 @@ target = "~/.config/app"
         let err = ctx.plan_merge(&[other]).unwrap_err();
 
         assert!(matches!(err, Error::NotOffered { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_result_merged_against_an_older_snapshot_is_refused() {
+        let (f, result) = clean();
+        // A pull while the merge tool was open brought a newer version from the other machine.
+        f.snapshot_uncommitted(A, "one\ntwo\nTHREE!\n");
+        git(
+            &f.repo,
+            &["commit", "-q", "-am", "newer\n\nMachine: laptop"],
+        );
+
+        let err = ctx(&f).plan_merge(&[result]).unwrap_err();
+
+        assert!(matches!(err, Error::ChangedSincePlan(_)), "{err:?}");
     }
 
     #[test]

@@ -412,6 +412,7 @@ mod tests {
         let merged = Merged {
             repo_path: "base/.zshrc".into(),
             live: file.live.clone().unwrap(),
+            snapshot: file.snapshot.clone().unwrap(),
             content: b"A\nB\n".to_vec(),
         };
         let plan = ctx.plan_merge(&[merged]).unwrap();

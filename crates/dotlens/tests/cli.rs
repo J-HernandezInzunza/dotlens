@@ -733,6 +733,30 @@ fn capture_leaves_conflicts_alone_unless_told_to_keep_live() {
 }
 
 #[test]
+fn keep_live_on_a_folder_removes_a_file_new_elsewhere_only_when_named() {
+    let fx = every_state();
+    let only_there = fx.repo.join("base/.config/app/only-there.toml");
+
+    fx.ok(&["capture", "--yes", "--keep-live", "~/.config/app"]);
+    assert!(
+        only_there.exists(),
+        "a folder doesn't remove another machine's new files"
+    );
+    assert_eq!(
+        fs::read_to_string(fx.repo.join("base/.config/app/theirs.toml")).unwrap(),
+        "b = 1\n"
+    );
+
+    fx.ok(&[
+        "capture",
+        "--yes",
+        "--keep-live",
+        "~/.config/app/only-there.toml",
+    ]);
+    assert!(!only_there.exists());
+}
+
+#[test]
 fn capture_of_an_untracked_path_is_an_error() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".bashrc", "x\n");

@@ -69,8 +69,11 @@ pub enum MergeTool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {
     pub repo_path: String,
-    /// What was live when merged; the restore refuses if it changed since.
+    /// What was live when merged; the merge plan refuses if it changed since.
     pub live: FileState,
+    /// The data repo's version it was merged with; the merge plan refuses if a pull brought a
+    /// newer one since, so the result never drops the other machine's latest edit.
+    pub snapshot: FileState,
     pub content: Vec<u8>,
 }
 
@@ -342,6 +345,10 @@ impl Context {
         Ok(Some(Merged {
             repo_path: repo_path.to_string(),
             live: file.live.clone().expect("a mergeable file exists here"),
+            snapshot: file
+                .snapshot
+                .clone()
+                .expect("a mergeable file exists in the repo"),
             content,
         }))
     }

@@ -36,7 +36,7 @@ pub(crate) fn capture(
     let in_scope =
         |file: &FileStatus| scope.is_empty() || scope.iter().any(|path| covers(path, &file.path));
     let named = |file: &FileStatus| choice.paths.contains(&file.path);
-    let kept = |file: &FileStatus| choice.keep_live.iter().any(|path| covers(path, &file.path));
+    let kept = |file: &FileStatus| choice.keep_live.iter().any(|path| keeps(path, file));
 
     let overview = Overview::new(ctx, &status);
 
@@ -232,6 +232,12 @@ fn ask_until(term: &mut Terminal, question: &str, choices: &[&str]) -> Result<St
     }
 }
 
+/// Whether `--keep-live path` reaches `file`. Removing a file another machine added takes its
+/// exact path; naming a folder doesn't remove them.
+fn keeps(path: &HomePath, file: &FileStatus) -> bool {
+    path == &file.path || (file.state != State::MissingHere && path.contains(&file.path))
+}
+
 /// Every named path must be tracked on this machine, and every `--keep-live` path must have
 /// something to keep.
 fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(), CliError> {
@@ -246,9 +252,9 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
         }
     }
     for path in &choice.keep_live {
-        let any = files.iter().any(|file| {
-            covers(path, &file.path) && file.state.actions().contains(&Action::KeepLive)
-        });
+        let any = files
+            .iter()
+            .any(|file| keeps(path, file) && file.state.actions().contains(&Action::KeepLive));
         if !any {
             return Err(CliError::Message(format!(
                 "--keep-live {path}: nothing there is changed elsewhere or on both sides"

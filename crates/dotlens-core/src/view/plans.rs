@@ -235,7 +235,9 @@ fn left_out_entry(status: &Status, left_out: &LeftOut) -> Result<LeftOutEntry> {
 }
 
 /// Lines `side` added to `base` that `result` doesn't have, each counted once per time it was
-/// added. Masked as the diffs are.
+/// added. Masked as the diffs are. Every text is split by `str::lines`, as the masking is, so
+/// the indexes agree (a lone carriage return stays inside its line). An added line that equals
+/// one the result keeps from elsewhere (`fi`, `}`) isn't caught.
 fn dropped(base: &[u8], side: &[u8], result: &[u8]) -> Vec<String> {
     let (base, side, result) = (
         String::from_utf8_lossy(base),
@@ -247,13 +249,14 @@ fn dropped(base: &[u8], side: &[u8], result: &[u8]) -> Vec<String> {
         *kept.entry(line).or_default() += 1;
     }
     let masked = mask_lines(&side);
+    let base_lines: Vec<&str> = base.lines().collect();
+    let side_lines: Vec<&str> = side.lines().collect();
     let mut dropped = Vec::new();
-    for change in TextDiff::from_lines(base.as_ref(), side.as_ref()).iter_all_changes() {
+    for change in TextDiff::from_slices(&base_lines, &side_lines).iter_all_changes() {
         let (ChangeTag::Insert, Some(index)) = (change.tag(), change.new_index()) else {
             continue;
         };
-        let line = change.value().trim_end_matches(['\n', '\r']);
-        match kept.get_mut(line) {
+        match kept.get_mut(change.value()) {
             Some(count) if *count > 0 => *count -= 1,
             _ => dropped.push(masked[index].clone()),
         }
@@ -578,6 +581,14 @@ target = "~/.config/app"
             view,
             { ".id" => "[id]", ".items[].since.commit" => "[commit]" }
         );
+    }
+
+    #[test]
+    fn dropped_lines_split_every_side_the_same_way() {
+        // A lone carriage return isn't a line end for the masking; it mustn't be for the diff.
+        let dropped = dropped(b"x\n", b"x\na\rb\nc\n", b"x\n");
+
+        assert_eq!(dropped, ["a\rb", "c"]);
     }
 
     #[test]

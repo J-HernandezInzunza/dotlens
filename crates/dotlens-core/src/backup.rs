@@ -167,16 +167,20 @@ impl Context {
     /// The newest commit touching `repo_path` after `head`. `None` when there's none, or when
     /// git no longer has `head` (history rewritten since).
     fn since(&self, head: &str, repo_path: &str) -> Result<Option<Since>> {
+        let exists = format!("{head}^{{commit}}");
+        match git::run(&self.env, &self.repo, &["cat-file", "-e", &exists]) {
+            Ok(_) => {}
+            Err(Error::Git { .. }) => return Ok(None),
+            Err(err) => return Err(err),
+        }
         let range = format!("{head}..HEAD");
-        let commit = match git::run(
+        let commit = git::run(
             &self.env,
             &self.repo,
             &["rev-list", "-1", &range, "--", repo_path],
-        ) {
-            Ok(out) => out.trim().to_string(),
-            Err(Error::Git { .. }) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+        )?
+        .trim()
+        .to_string();
         if commit.is_empty() {
             return Ok(None);
         }
@@ -304,6 +308,15 @@ pub(crate) fn create(
     let json = serde_json::to_string_pretty(&file).expect("backup serializes");
     fs_util::write_atomic(&folder.join(BACKUP_FILE), &json)?;
     Ok(id)
+}
+
+/// Removes backup `id`, for a write that failed before changing anything.
+pub(crate) fn discard(env: &Env, id: &str) -> Result<()> {
+    let folder = backups_dir(env).join(id);
+    fs::remove_dir_all(&folder).map_err(|source| Error::Write {
+        path: folder,
+        source,
+    })
 }
 
 /// Removes complete backups beyond the newest [`KEEP_BACKUPS`].
@@ -515,6 +528,18 @@ target = "~/.config/app"
         let since = plan.items[0].since.clone().unwrap();
         assert_eq!(since.machine.as_deref(), Some("laptop"));
         assert_eq!(plan.items[1].since, None, "new wasn't touched since");
+    }
+
+    #[test]
+    fn a_backup_whose_head_git_no_longer_has_reports_nothing_since() {
+        let (f, id) = restored();
+        git(&f.repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
+        git(&f.repo, &["reflog", "expire", "--expire=now", "--all"]);
+        git(&f.repo, &["gc", "-q", "--prune=now"]);
+
+        let plan = ctx(&f).plan_undo(&id).unwrap();
+
+        assert!(plan.items.iter().all(|item| item.since.is_none()));
     }
 
     #[test]
