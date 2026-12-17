@@ -14,7 +14,7 @@ use crate::content::{Content, read_live};
 use crate::context::Context;
 use crate::manifest::{
     Entry, MANIFEST_FILE, Manifest, RecipePin, edited, edited_text, entry_table, push_entry,
-    set_list, show_lists, with_modes,
+    remove_entry, set_list, show_lists, with_modes,
 };
 use crate::paths::Mode;
 use crate::paths::{HomePath, ProfileName};
@@ -83,6 +83,31 @@ impl TrackPlan {
     /// `capture_on_track` is off.
     pub fn capture(&self) -> Option<&CaptureView> {
         self.capture.as_ref().map(|(_, view)| view)
+    }
+}
+
+/// What untracking an entry will do, for the frontend to show before applying. Read-only
+/// outside the engine, so what's applied is what was planned.
+#[derive(Debug, Clone)]
+pub struct UntrackPlan {
+    /// The repo's HEAD when planned; apply refuses if it moved.
+    head: String,
+    entry: Entry,
+    /// The manifest without the entry or its files' `[modes]` lines.
+    text: String,
+    /// Snapshots of the entry in the data repo, removed in the same commit.
+    removed: Vec<String>,
+    removed_paths: Vec<HomePath>,
+}
+
+impl UntrackPlan {
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+
+    /// The files whose snapshots leave the data repo; the files here stay.
+    pub fn removed(&self) -> &[HomePath] {
+        &self.removed_paths
     }
 }
 
@@ -731,6 +756,95 @@ impl Context {
             subject,
             profile: entry.profile,
         })
+    }
+
+    /// What untracking `path`, one of this machine's entries, will do: the entry leaves
+    /// `dotlens.toml` and its snapshots leave the data repo, in one commit; the files here stay,
+    /// and other machines stop syncing it rather than deleting anything. Reads only. A path
+    /// inside an entry is refused (that's [`Context::ignore`]).
+    pub fn plan_untrack(&self, path: &HomePath) -> Result<UntrackPlan> {
+        let entry = self
+            .manifest
+            .entries
+            .iter()
+            .filter(|entry| self.config.profiles.contains(&entry.profile))
+            .find(|entry| entry.target == *path)
+            .cloned();
+        let Some(entry) = entry else {
+            return Err(match self.entry_containing(path) {
+                Some(outer) => Error::InsideEntry {
+                    path: path.clone(),
+                    entry: outer.target.clone(),
+                },
+                None => Error::NotAnEntry(path.clone()),
+            });
+        };
+        let head = self.head()?;
+        let removed = self.committed_under(&format!("{}/{}", entry.profile, path.relative()))?;
+        let without = edited(&self.repo, |doc| {
+            remove_entry(doc, &entry.profile, &entry.target)
+        })?;
+        let modes: Vec<(&str, Option<Mode>)> = removed
+            .iter()
+            .filter(|repo_path| self.manifest.modes.contains_key(*repo_path))
+            .map(|repo_path| (repo_path.as_str(), None))
+            .collect();
+        let text = if modes.is_empty() {
+            without
+        } else {
+            with_modes(&Manifest::path(&self.repo), &without, &modes)?
+        };
+        let profile_prefix = format!("{}/", entry.profile);
+        let removed_paths = removed
+            .iter()
+            .map(|repo_path| {
+                let relative = repo_path.strip_prefix(&profile_prefix).unwrap_or(repo_path);
+                HomePath::try_from(format!("~/{relative}"))
+            })
+            .collect::<std::result::Result<_, _>>()
+            .expect("snapshot paths are home paths under their profile");
+        Ok(UntrackPlan {
+            head,
+            entry,
+            text,
+            removed,
+            removed_paths,
+        })
+    }
+
+    /// Commits the plan: the manifest without the entry, the snapshots removed, their sync
+    /// records dropped. Refuses, writing nothing, if HEAD moved since the plan.
+    pub fn apply_untrack(&mut self, plan: UntrackPlan) -> Result<String> {
+        let mut txn = self.begin(Some(&plan.head))?;
+        let absent = Content::Absent;
+        let mut changes = vec![(MANIFEST_FILE, Change::Manifest(&plan.text))];
+        changes.extend(
+            plan.removed
+                .iter()
+                .map(|repo_path| (repo_path.as_str(), Change::Snapshot(&absent))),
+        );
+        let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
+        self.check_repo_ready(&paths)?;
+        let lines: String = plan
+            .removed
+            .iter()
+            .map(|repo_path| format!("- {repo_path} (removed)\n"))
+            .collect();
+        let body = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{lines}\n")
+        };
+        let message = format!(
+            "Stop tracking {} in {}\n\n{body}Machine: {}\n",
+            plan.entry.target, plan.entry.profile, &*self.config.machine
+        );
+        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        for repo_path in &plan.removed {
+            txn.state.entries.remove(repo_path);
+        }
+        self.finish(txn)?;
+        Ok(commit)
     }
 
     /// Files and links committed at `repo_path` or under it in the data repo.
@@ -1932,6 +2046,64 @@ include = ["settings.json", "old.json"]
             .map(|s| s.folder)
             .collect();
         assert_eq!(suggested, [home("~/.pi/agent/themes")]);
+    }
+
+    #[test]
+    fn untrack_removes_the_entry_and_its_snapshots_in_one_commit() {
+        let manifest = format!("{MANIFEST}\n[modes]\n\"base/.config/app/run.sh\" = \"0700\"\n");
+        let f = Fixture::new(&manifest, &["base"]);
+        f.live(".config/app/a.toml", "a")
+            .snapshot("base/.config/app/a.toml", "a")
+            .base("base/.config/app/a.toml", Some("a"));
+        f.live(".config/app/run.sh", "r")
+            .snapshot("base/.config/app/run.sh", "r")
+            .base("base/.config/app/run.sh", Some("r"));
+        let before = git(&f.repo, &["rev-parse", "HEAD"]);
+
+        let plan = ctx(&f).plan_untrack(&home("~/.config/app")).unwrap();
+        assert_eq!(plan.entry().target, home("~/.config/app"));
+        assert_eq!(
+            plan.removed(),
+            [home("~/.config/app/a.toml"), home("~/.config/app/run.sh")]
+        );
+        assert_eq!(
+            git(&f.repo, &["rev-parse", "HEAD"]),
+            before,
+            "planning writes nothing"
+        );
+        let mut ctx = ctx(&f);
+        ctx.apply_untrack(plan).unwrap();
+
+        assert_eq!(
+            git(&f.repo, &["log", "-1", "--format=%B"]),
+            "Stop tracking ~/.config/app in base\n\n- base/.config/app/a.toml (removed)\n- base/.config/app/run.sh (removed)\n\nMachine: test-mac\n\n"
+        );
+        let manifest = Manifest::load(&f.repo).unwrap();
+        assert!(manifest.entries.is_empty(), "{manifest:?}");
+        assert!(manifest.modes.is_empty(), "{manifest:?}");
+        assert!(manifest_text(&f).contains("[profiles.base]"));
+        assert!(!f.repo.join("base/.config/app/a.toml").exists());
+        assert!(
+            f.env.home.join(".config/app/a.toml").exists(),
+            "the files here stay"
+        );
+        assert!(ctx.state().entries.is_empty());
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn untrack_refuses_a_path_inside_a_folder_and_one_not_tracked() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a").live(".zshrc", "x");
+
+        let inside = ctx(&f)
+            .plan_untrack(&home("~/.config/app/a.toml"))
+            .unwrap_err();
+        let untracked = ctx(&f).plan_untrack(&home("~/.zshrc")).unwrap_err();
+
+        assert!(matches!(inside, Error::InsideEntry { .. }), "{inside}");
+        assert!(inside.to_string().contains("ignore"), "{inside}");
+        assert!(matches!(untracked, Error::NotAnEntry(_)), "{untracked}");
     }
 
     #[test]

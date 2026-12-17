@@ -211,3 +211,36 @@ pub(crate) fn ignore(
     }
     Ok(())
 }
+
+pub(crate) fn untrack(
+    ctx: &mut Context,
+    term: &mut Terminal,
+    path: &HomePath,
+    yes: bool,
+) -> Result<(), CliError> {
+    let plan = ctx.plan_untrack(path)?;
+    let out = &mut *term.out;
+    writeln!(
+        out,
+        "Stop tracking {path} in {}. The files here stay; other machines stop syncing it and keep their copies.",
+        plan.entry().profile
+    )?;
+    if !plan.removed().is_empty() {
+        writeln!(
+            out,
+            "\nRemoved from the data repo ({}):",
+            count(plan.removed().len(), "file")
+        )?;
+        for removed in plan.removed() {
+            writeln!(out, "  {removed}")?;
+        }
+    }
+    writeln!(out)?;
+    if !term.confirm(&format!("Stop tracking {path}?"), yes)? {
+        writeln!(term.out, "Nothing changed.")?;
+        return Ok(());
+    }
+    ctx.apply_untrack(plan)?;
+    writeln!(term.out, "Stopped tracking {path}.")?;
+    Ok(())
+}

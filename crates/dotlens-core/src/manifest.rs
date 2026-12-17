@@ -301,6 +301,31 @@ pub(crate) fn push_entry(
 }
 
 /// The `[[entry]]` table for `profile` and `target`.
+/// Removes the `[[entry]]` table for `profile` and `target`; the rest of the file stays.
+pub(crate) fn remove_entry(
+    doc: &mut toml_edit::DocumentMut,
+    profile: &ProfileName,
+    target: &HomePath,
+) -> std::result::Result<(), String> {
+    let target = target.to_string();
+    let entries = doc
+        .get_mut("entry")
+        .and_then(|item| item.as_array_of_tables_mut())
+        .ok_or_else(|| format!("no [[entry]] for `{target}` in `{profile}`"))?;
+    let index = entries
+        .iter()
+        .position(|table| {
+            table.get("profile").and_then(|v| v.as_str()) == Some(profile.as_str())
+                && table.get("target").and_then(|v| v.as_str()) == Some(target.as_str())
+        })
+        .ok_or_else(|| format!("no [[entry]] for `{target}` in `{profile}`"))?;
+    entries.remove(index);
+    if entries.is_empty() {
+        doc.remove("entry");
+    }
+    Ok(())
+}
+
 pub(crate) fn entry_table<'a>(
     doc: &'a mut toml_edit::DocumentMut,
     profile: &ProfileName,

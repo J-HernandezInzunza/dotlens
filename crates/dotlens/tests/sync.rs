@@ -354,6 +354,29 @@ fn two_machines_round_trip_through_the_cli() {
 }
 
 #[test]
+fn untracking_on_one_machine_stops_syncing_on_the_other_without_deleting() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n")
+        .live(".gitconfig", "[user]\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["restore", "--yes"]);
+
+    mini.ok(&["untrack", "~/.zshrc", "--yes"]);
+    mini.ok(&["push"]);
+    laptop.ok(&["pull"]);
+    let status = laptop.ok(&["status", "--all"]);
+
+    assert!(!status.contains(".zshrc"), "{status}");
+    assert!(status.contains(".gitconfig"), "{status}");
+    assert_eq!(laptop.read_live(".zshrc").as_deref(), Some("export A=1\n"));
+    assert_eq!(mini.read_live(".zshrc").as_deref(), Some("export A=1\n"));
+    assert!(!laptop.ok(&["restore", "--yes"]).contains(".zshrc"));
+}
+
+#[test]
 fn push_when_the_remote_moved_on_says_to_pull_first() {
     let world = World::new();
     let mini = world.machine("mini");

@@ -397,6 +397,47 @@ fn track_stops_offering_a_suggested_folder_once_ignored() {
 }
 
 #[test]
+fn untrack_shows_what_leaves_the_data_repo_and_asks_once() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/a.toml", "a = 1\n")
+        .live(".config/app/b.toml", "b = 1\n");
+    fx.ok(&[
+        "capture",
+        "~/.config/app/a.toml",
+        "~/.config/app/b.toml",
+        "--yes",
+    ]);
+    assert!(fx.repo.join("base/.config/app/a.toml").exists());
+
+    let declined = fx.answer(&["untrack", "~/.config/app"], "n\n");
+    let accepted = fx.answer(&["untrack", "~/.config/app"], "y\n");
+
+    insta::assert_snapshot!(declined.out);
+    insta::assert_snapshot!(accepted.out);
+    assert_eq!(accepted.err, None);
+    assert!(
+        !fx.manifest().contains("~/.config/app"),
+        "{}",
+        fx.manifest()
+    );
+    assert!(!fx.repo.join("base/.config/app/a.toml").exists());
+    assert_eq!(
+        fx.read_live(".config/app/a.toml").as_deref(),
+        Some("a = 1\n")
+    );
+}
+
+#[test]
+fn untrack_of_a_path_inside_a_folder_points_to_ignore() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/a.toml", "a = 1\n");
+
+    let run = fx.run(&["untrack", "~/.config/app/a.toml", "--yes"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+}
+
+#[test]
 fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
     let fx = Fixture::new(
         "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",

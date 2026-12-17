@@ -45,7 +45,7 @@ pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
-pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning};
+pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning, UntrackPlan};
 pub use view::{
     CaptureEntry, CaptureView, Choice, ChoiceSummary, Choices, Header, LeftOutEntry, Mark,
     NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested, Upstream,

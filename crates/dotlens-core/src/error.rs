@@ -86,6 +86,12 @@ pub enum Error {
     #[error("`{0}` isn't inside a folder this machine tracks")]
     NotInTrackedFolder(HomePath),
 
+    #[error("`{0}` isn't tracked on this machine")]
+    NotAnEntry(HomePath),
+
+    #[error("`{path}` is inside `{entry}`, which stays tracked; ignore it to leave it out")]
+    InsideEntry { path: HomePath, entry: HomePath },
+
     #[error("`{0}` isn't in this machine's status")]
     NotInStatus(String),
 

@@ -1,0 +1,11 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: accepted.out
+---
+Stop tracking ~/.config/app in base. The files here stay; other machines stop syncing it and keep their copies.
+
+Removed from the data repo (2 files):
+  ~/.config/app/a.toml
+  ~/.config/app/b.toml
+
+Stop tracking ~/.config/app? [y/N] Stopped tracking ~/.config/app.

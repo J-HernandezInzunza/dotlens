@@ -71,7 +71,7 @@ pub enum Command {
         /// The profile to keep it in; needed when this machine uses more than one
         #[arg(long)]
         profile: Option<String>,
-        /// Accept a newer recipe without asking
+        /// Track, capture what tracking adds, or accept a newer recipe, without asking
         #[arg(long, short)]
         yes: bool,
     },
@@ -79,6 +79,13 @@ pub enum Command {
     Ignore {
         #[arg(required = true)]
         paths: Vec<String>,
+    },
+    /// Stop tracking a whole file or folder; the files here stay
+    Untrack {
+        path: String,
+        /// Untrack without asking
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Copy this machine's changes into the data repo and commit them
     Capture {
@@ -262,6 +269,10 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
         Command::Ignore { paths } => {
             let paths = args::home_paths(&paths, &ctx.env().home, cwd)?;
             track::ignore(&mut ctx, term, &paths)
+        }
+        Command::Untrack { path, yes } => {
+            let path = args::home_path(&path, &ctx.env().home, cwd)?;
+            track::untrack(&mut ctx, term, &path, yes)
         }
         Command::Capture {
             paths,
