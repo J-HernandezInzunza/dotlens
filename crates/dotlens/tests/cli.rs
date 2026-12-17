@@ -799,13 +799,60 @@ fn restore_merge_writes_a_clean_merge() {
     fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
     fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
 
+    let commits = fx.commits();
+
     let out = fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
 
     insta::assert_snapshot!(out);
+    let both = "ONE\ntwo\nthree\nfour\nFIVE\n";
+    assert_eq!(fx.read_live(".zshrc").unwrap(), both);
     assert_eq!(
-        fx.read_live(".zshrc").unwrap(),
-        "ONE\ntwo\nthree\nfour\nFIVE\n"
+        fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
+        both
     );
+    assert_eq!(
+        fx.commits(),
+        commits + 1,
+        "written here and captured in one commit"
+    );
+    assert!(fx.ok(&["status"]).contains("Everything is in sync"));
+}
+
+#[test]
+fn restore_merge_names_the_lines_the_merge_drops() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\n");
+    fx.ok(&["capture", "--yes"]);
+    fx.live(".zshrc", "one\nmine\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\nlaptop\n");
+    let env = keeping_mine(&fx);
+
+    let run = run_cli(
+        &env,
+        &env.home,
+        &["restore", "--yes", "--merge", "~/.zshrc"],
+        None,
+        fx.dir.path(),
+    );
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    assert_eq!(fx.read_live(".zshrc").unwrap(), "one\nmine\n");
+}
+
+/// A `git` whose merge tool keeps this machine's side, so a conflict resolves without a person.
+fn keeping_mine(fx: &Fixture) -> Env {
+    let git = fx.dir.path().join("git-keeping-mine");
+    let script = r#"#!/bin/sh
+export GIT_CONFIG_PARAMETERS="'merge.tool=mine' 'mergetool.mine.cmd=cp \"\$LOCAL\" \"\$MERGED\"' 'mergetool.mine.trustexitcode=true'"
+exec git "$@"
+"#;
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    Env {
+        git,
+        ..fx.env.clone()
+    }
 }
 
 #[test]
@@ -821,18 +868,7 @@ fn restore_merge_says_when_the_base_is_gone() {
     fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
     fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
 
-    // A merge tool that keeps this machine's side, so the conflict resolves without a person.
-    let git = fx.dir.path().join("git-keeping-mine");
-    let script = r#"#!/bin/sh
-export GIT_CONFIG_PARAMETERS="'merge.tool=mine' 'mergetool.mine.cmd=cp \"\$LOCAL\" \"\$MERGED\"' 'mergetool.mine.trustexitcode=true'"
-exec git "$@"
-"#;
-    fs::write(&git, script).unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let env = Env {
-        git,
-        ..fx.env.clone()
-    };
+    let env = keeping_mine(&fx);
 
     let run = run_cli(
         &env,

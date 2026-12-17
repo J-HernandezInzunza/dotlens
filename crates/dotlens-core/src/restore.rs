@@ -9,8 +9,7 @@ use crate::capture::{Adopt, Pick, adopts, record_adopts};
 use crate::compare::{Action, FileState};
 use crate::content::{Content, read_live, write_content};
 use crate::context::Context;
-use crate::paths::{HomePath, Mode};
-use crate::scan::sha256_hex;
+use crate::paths::HomePath;
 use crate::state::Op;
 use crate::{Error, Result, fs_util, git};
 
@@ -47,8 +46,6 @@ pub struct RestoreItem {
     pub snapshot: Option<FileState>,
     /// What gets written; `None` deletes the live path.
     pub write: Option<FileState>,
-    /// For a merge: the merged bytes to write.
-    merged: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +65,7 @@ pub enum MergeTool {
     Command(String),
 }
 
-/// A merge result, ready for [`Context::plan_restore`] with [`Action::Merge`].
+/// A merge result, ready for [`Context::plan_merge`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {
     pub repo_path: String,
@@ -85,10 +82,10 @@ pub(crate) enum Stage {
 }
 
 impl Context {
-    /// Checks each pick against status and builds what apply will write. Reads only. A merge
-    /// pick needs its result in `merged`. Refuses picks whose snapshot has uncommitted changes
-    /// in the repo, so half-merged or hand-edited files never reach this machine.
-    pub fn plan_restore(&self, picks: &[Pick], merged: &[Merged]) -> Result<RestorePlan> {
+    /// Checks each pick against status and builds what apply will write. Reads only. Refuses
+    /// picks whose snapshot has uncommitted changes in the repo, so half-merged or hand-edited
+    /// files never reach this machine. A merge is [`Context::plan_merge`]: it captures too.
+    pub fn plan_restore(&self, picks: &[Pick]) -> Result<RestorePlan> {
         let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
         self.check_repo_ready(&picked)?;
         let status = self.status()?;
@@ -114,27 +111,9 @@ impl Context {
                 });
             }
 
-            let (write, content) = match pick.action {
-                Action::Merge => {
-                    let result = merged
-                        .iter()
-                        .find(|m| m.repo_path == pick.repo_path)
-                        .ok_or_else(|| Error::MergeMissing(pick.repo_path.clone()))?;
-                    if file.live.as_ref() != Some(&result.live) {
-                        return Err(Error::ChangedSincePlan(vec![pick.repo_path.clone()]));
-                    }
-                    let mode = match &result.live {
-                        FileState::File { mode, .. } => *mode,
-                        FileState::Symlink { .. } => Mode::from_bits(0o644),
-                    };
-                    let write = FileState::File {
-                        sha256: sha256_hex(&result.content),
-                        mode,
-                    };
-                    (Some(write), Some(result.content.clone()))
-                }
-                Action::DeleteHere => (None, None),
-                _ => (file.snapshot.clone(), None),
+            let write = match pick.action {
+                Action::DeleteHere => None,
+                _ => file.snapshot.clone(),
             };
             items.push(RestoreItem {
                 path: file.path.clone(),
@@ -143,7 +122,6 @@ impl Context {
                 live: file.live.clone(),
                 snapshot: file.snapshot.clone(),
                 write,
-                merged: content,
             });
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
@@ -181,18 +159,13 @@ impl Context {
             if live.state() != item.live || snapshot_state != item.snapshot {
                 moved.push(item.repo_path.clone());
             }
-            let write = match (&item.merged, &item.write) {
-                (Some(bytes), Some(FileState::File { mode, .. })) => {
-                    Content::File(bytes.clone(), *mode)
-                }
+            let write = match (snapshot, &item.write) {
                 (_, None) => Content::Absent,
                 // A restore writes the snapshot with its stored mode.
-                _ => match (snapshot, &item.write) {
-                    (Content::File(bytes, _), Some(FileState::File { mode, .. })) => {
-                        Content::File(bytes, *mode)
-                    }
-                    (other, _) => other,
-                },
+                (Content::File(bytes, _), Some(FileState::File { mode, .. })) => {
+                    Content::File(bytes, *mode)
+                }
+                (other, _) => other,
             };
             lives.push(live);
             writes.push(write);
@@ -236,8 +209,7 @@ impl Context {
 
         let at = self.env.clock.now();
         for item in &plan.items {
-            // The base is the snapshot this machine now agrees with; after a merge, live differs
-            // from it, so status offers to capture the merged file.
+            // The base is the snapshot this machine now agrees with.
             txn.state.record(
                 &item.repo_path,
                 item.snapshot.clone(),
@@ -375,7 +347,7 @@ impl Context {
     /// The base's bytes from the commit the last sync recorded, or empty with no base (a
     /// first-sync merge is two-way). The recorded commit comes back too when git no longer has
     /// it, so the merge can say it went two-way.
-    fn base_content(&self, repo_path: &str) -> Result<(Vec<u8>, Option<String>)> {
+    pub(crate) fn base_content(&self, repo_path: &str) -> Result<(Vec<u8>, Option<String>)> {
         let Some(record) = self.state.entries.get(repo_path) else {
             return Ok((Vec::new(), None));
         };
@@ -391,12 +363,7 @@ impl Context {
     }
 }
 
-const RESTORE_ACTIONS: [Action; 4] = [
-    Action::Restore,
-    Action::TakeSnapshot,
-    Action::DeleteHere,
-    Action::Merge,
-];
+const RESTORE_ACTIONS: [Action; 3] = [Action::Restore, Action::TakeSnapshot, Action::DeleteHere];
 
 #[cfg(test)]
 mod tests {
@@ -435,7 +402,7 @@ target = "~/.config/app"
 
     fn restore(f: &Fixture, picks: &[Pick]) -> RestoreOutcome {
         let mut ctx = ctx(f);
-        let plan = ctx.plan_restore(picks, &[]).unwrap();
+        let plan = ctx.plan_restore(picks).unwrap();
         ctx.apply_restore(plan).unwrap()
     }
 
@@ -562,18 +529,18 @@ target = "~/.config/app"
 
         for name in ["first", "both"] {
             let err = ctx
-                .plan_restore(&[pick(name, Action::Restore)], &[])
+                .plan_restore(&[pick(name, Action::Restore)])
                 .unwrap_err();
             assert!(matches!(err, Error::NotOffered { .. }), "{name}: {err:?}");
         }
         let err = ctx
-            .plan_restore(&[pick("both", Action::KeepLive)], &[])
+            .plan_restore(&[pick("both", Action::KeepLive)])
             .unwrap_err();
         assert!(matches!(err, Error::NotARestoreAction { .. }), "{err:?}");
 
         let mut ctx = ctx;
         let plan = ctx
-            .plan_restore(&[pick("first", Action::TakeSnapshot)], &[])
+            .plan_restore(&[pick("first", Action::TakeSnapshot)])
             .unwrap();
         ctx.apply_restore(plan).unwrap();
         assert_eq!(live(&f, "first").as_deref(), Some("theirs"));
@@ -587,9 +554,7 @@ target = "~/.config/app"
         f.base("base/.config/app/a", Some("old"))
             .live(".config/app/a", "old");
         let mut ctx = ctx(&f);
-        let plan = ctx
-            .plan_restore(&[pick("a", Action::Restore)], &[])
-            .unwrap();
+        let plan = ctx.plan_restore(&[pick("a", Action::Restore)]).unwrap();
         f.live(".config/app/a", "edited during review");
 
         let err = ctx.apply_restore(plan).unwrap_err();
@@ -616,7 +581,7 @@ target = "~/.config/app"
         );
 
         let err = ctx(&f)
-            .plan_restore(&[pick("a", Action::Restore)], &[])
+            .plan_restore(&[pick("a", Action::Restore)])
             .unwrap_err();
 
         assert!(
@@ -634,7 +599,7 @@ target = "~/.config/app"
         fs::write(merge_head, "0000000000000000000000000000000000000000\n").unwrap();
 
         let err = ctx(&f)
-            .plan_restore(&[pick("a", Action::Restore)], &[])
+            .plan_restore(&[pick("a", Action::Restore)])
             .unwrap_err();
 
         assert!(
@@ -705,10 +670,7 @@ target = "~/.config/app"
             .live(".config/app/b", "old-b");
         let mut ctx = ctx(&f);
         let plan = ctx
-            .plan_restore(
-                &[pick("a", Action::Restore), pick("b", Action::Restore)],
-                &[],
-            )
+            .plan_restore(&[pick("a", Action::Restore), pick("b", Action::Restore)])
             .unwrap();
 
         // Dies after writing the first file.
@@ -740,9 +702,7 @@ target = "~/.config/app"
         f.base("base/.config/app/a", Some("old"))
             .live(".config/app/a", "old");
         let mut ctx = ctx(&f);
-        let plan = ctx
-            .plan_restore(&[pick("a", Action::Restore)], &[])
-            .unwrap();
+        let plan = ctx.plan_restore(&[pick("a", Action::Restore)]).unwrap();
 
         let crash = |stage| match stage {
             Stage::AfterBackup => Err(Error::HomeNotSet),
@@ -772,7 +732,7 @@ target = "~/.config/app"
     }
 
     #[test]
-    fn the_merge_tool_gets_base_live_and_snapshot_and_its_result_is_restored() {
+    fn the_merge_tool_gets_base_live_and_snapshot() {
         let f = setup();
         record_base_at_commit(&f, "a", "base\n");
         f.live(".config/app/a", "mine\n");
@@ -785,21 +745,14 @@ target = "~/.config/app"
             }
         ));
 
-        let mut ctx = ctx(&f);
         let tool = MergeTool::Command(r#"cat "$BASE" "$LOCAL" "$REMOTE" > "$MERGED""#.into());
-        let merged = ctx.merge("base/.config/app/a", &tool).unwrap().unwrap();
+        let merged = ctx(&f).merge("base/.config/app/a", &tool).unwrap().unwrap();
+
         assert_eq!(merged.content, b"base\nmine\ntheirs\n");
-
-        let plan = ctx
-            .plan_restore(&[pick("a", Action::Merge)], &[merged])
-            .unwrap();
-        ctx.apply_restore(plan).unwrap();
-
-        assert_eq!(live(&f, "a").as_deref(), Some("base\nmine\ntheirs\n"));
         assert_eq!(
-            state_of(&f, "a"),
-            State::ChangedHere { mode_only: false },
-            "the merged file is ready to capture"
+            live(&f, "a").as_deref(),
+            Some("mine\n"),
+            "merging writes nothing"
         );
     }
 
@@ -817,17 +770,17 @@ target = "~/.config/app"
     }
 
     #[test]
-    fn a_merge_pick_needs_its_merge_result() {
+    fn restore_never_merges_on_its_own() {
         let f = setup();
         record_base_at_commit(&f, "a", "base\n");
         f.live(".config/app/a", "mine\n");
         commit_snapshot(&f, "a", "theirs\n");
 
         let err = ctx(&f)
-            .plan_restore(&[pick("a", Action::Merge)], &[])
+            .plan_restore(&[pick("a", Action::Merge)])
             .unwrap_err();
 
-        assert!(matches!(err, Error::MergeMissing(_)), "{err:?}");
+        assert!(matches!(err, Error::NotARestoreAction { .. }), "{err:?}");
     }
 
     #[test]

@@ -23,7 +23,7 @@ To restore, with `dotlens restore`:
   Or keep this machine's: dotlens capture --keep-live <path>
 
 Changed on both sides; choose for each:
-  ~/.zshrc  changed here and in the data repo
+  ~/.zshrc  changed here and on laptop
   Keep this machine's:  dotlens capture --keep-live <path>
   Take the data repo's: dotlens restore --take-snapshot <path>
   Merge the two:        dotlens restore --merge <path>
@@ -92,6 +92,8 @@ Writes show their plan and ask once. Pass `--yes` in scripts; without a terminal
 When a file changed on both sides, dotlens never picks for you. Keep this machine's version, take
 the repo's, or merge the two: `restore --merge` runs a real three-way merge against the version
 both machines last agreed on, and opens your git `merge.tool` only if git can't merge on its own.
+It shows what changes here and what the other machines get, names any line the merge drops, then
+writes the result here (after a backup) and captures it in one commit.
 
 ## How it works
 

@@ -2,14 +2,19 @@
 //! what's left out and how to let it in, the commit message. Built next to the engine's plan,
 //! which stays opaque so what's applied is what was checked.
 
-use serde::Serialize;
+use std::collections::BTreeMap;
 
-use crate::capture::{CapturePlan, IgnoreItem, LeftOutReason, Warning};
+use serde::Serialize;
+use similar::{ChangeTag, TextDiff};
+
+use crate::capture::{CapturePlan, IgnoreItem, LeftOut, LeftOutReason, Warning};
 use crate::compare::Action;
 use crate::context::{Context, FileStatus, Status};
 use crate::diff::{Direction, FileDiff};
 use crate::manifest::AllowedSecret;
-use crate::restore::{Merged, RestorePlan};
+use crate::merge::MergePlan;
+use crate::restore::RestorePlan;
+use crate::secrets::mask_lines;
 use crate::sync::{CommitInfo, PushFinding, PushPlan};
 use crate::{Error, Result};
 
@@ -54,6 +59,31 @@ pub struct RestoreEntry {
     pub diff: FileDiff,
 }
 
+/// A merge: written here after a backup and captured in one commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MergeView {
+    pub items: Vec<MergeEntry>,
+    /// Results written here but kept out of the commit; they wait in Capture.
+    pub left_out: Vec<LeftOutEntry>,
+    /// `None` when nothing is committed: every result is left out, or already the data repo's.
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MergeEntry {
+    pub file: FileStatus,
+    pub warnings: Vec<Warning>,
+    /// From this machine's file to the result: what lands here.
+    pub here: FileDiff,
+    /// From the data repo's version to the result: what the other machines get.
+    pub there: FileDiff,
+    /// Lines this machine added since the last sync that the result doesn't keep, secrets
+    /// masked.
+    pub dropped_here: Vec<String>,
+    /// Lines the data repo's version added since the last sync that the result doesn't keep.
+    pub dropped_there: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushView {
     pub remote: String,
@@ -83,24 +113,7 @@ impl CaptureView {
         let left_out = plan
             .left_out()
             .iter()
-            .map(|left_out| -> Result<LeftOutEntry> {
-                let allow = match &left_out.reason {
-                    LeftOutReason::Secrets { findings } => findings
-                        .iter()
-                        .map(|finding| AllowedSecret {
-                            file: left_out.repo_path.clone(),
-                            rule: finding.rule.to_string(),
-                            fingerprint: finding.fingerprint.clone(),
-                        })
-                        .collect(),
-                    LeftOutReason::TooLarge { .. } => Vec::new(),
-                };
-                Ok(LeftOutEntry {
-                    file: planned(status, &left_out.repo_path)?.clone(),
-                    reason: left_out.reason.clone(),
-                    allow,
-                })
-            })
+            .map(|left_out| left_out_entry(status, left_out))
             .collect::<Result<_>>()?;
         Ok(CaptureView {
             items,
@@ -112,30 +125,106 @@ impl CaptureView {
 }
 
 impl RestoreView {
-    /// `status` is the one the plan's picks came from; `merged` the merge results it was planned
-    /// with.
-    pub fn new(
-        ctx: &Context,
-        plan: &RestorePlan,
-        status: &Status,
-        merged: &[Merged],
-    ) -> Result<RestoreView> {
+    /// `status` is the one the plan's picks came from.
+    pub fn new(ctx: &Context, plan: &RestorePlan, status: &Status) -> Result<RestoreView> {
         let mut items = Vec::new();
         for item in plan.items() {
             let file = planned(status, &item.repo_path)?;
-            let diff = match merged.iter().find(|m| m.repo_path == item.repo_path) {
-                Some(result) => ctx.diff_merged(file, result)?,
-                None => ctx.diff(file, Direction::ToHome)?,
-            };
             items.push(RestoreEntry {
                 file: file.clone(),
                 action: item.action,
                 deletes: item.write.is_none(),
-                diff,
+                diff: ctx.diff(file, Direction::ToHome)?,
             });
         }
         Ok(RestoreView { items })
     }
+}
+
+impl MergeView {
+    /// `status` is the one the plan's results came from.
+    pub fn new(ctx: &Context, plan: &MergePlan, status: &Status) -> Result<MergeView> {
+        let mut items = Vec::new();
+        for item in plan.items() {
+            let file = planned(status, &item.repo_path)?;
+            let (here, there) = ctx.diff_merge(item)?;
+            let (base, _) = ctx.base_content(&item.repo_path)?;
+            let live = fs_read(&item.path.under(&ctx.env().home))?;
+            let snapshot = fs_read(&ctx.repo().join(&item.repo_path))?;
+            items.push(MergeEntry {
+                file: file.clone(),
+                warnings: item.warnings.clone(),
+                here,
+                there,
+                dropped_here: dropped(&base, &live, &item.content),
+                dropped_there: dropped(&base, &snapshot, &item.content),
+            });
+        }
+        let left_out = plan
+            .left_out()
+            .iter()
+            .map(|left_out| left_out_entry(status, left_out))
+            .collect::<Result<_>>()?;
+        Ok(MergeView {
+            items,
+            left_out,
+            message: plan.commits().then(|| plan.message().to_string()),
+        })
+    }
+}
+
+/// A left-out file with the `[[secrets.allow]]` entries that let each finding in.
+fn left_out_entry(status: &Status, left_out: &LeftOut) -> Result<LeftOutEntry> {
+    let allow = match &left_out.reason {
+        LeftOutReason::Secrets { findings } => findings
+            .iter()
+            .map(|finding| AllowedSecret {
+                file: left_out.repo_path.clone(),
+                rule: finding.rule.to_string(),
+                fingerprint: finding.fingerprint.clone(),
+            })
+            .collect(),
+        LeftOutReason::TooLarge { .. } => Vec::new(),
+    };
+    Ok(LeftOutEntry {
+        file: planned(status, &left_out.repo_path)?.clone(),
+        reason: left_out.reason.clone(),
+        allow,
+    })
+}
+
+/// Lines `side` added to `base` that `result` doesn't have, each counted once per time it was
+/// added. Masked as the diffs are.
+fn dropped(base: &[u8], side: &[u8], result: &[u8]) -> Vec<String> {
+    let (base, side, result) = (
+        String::from_utf8_lossy(base),
+        String::from_utf8_lossy(side),
+        String::from_utf8_lossy(result),
+    );
+    let mut kept: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in result.lines() {
+        *kept.entry(line).or_default() += 1;
+    }
+    let masked = mask_lines(&side);
+    let mut dropped = Vec::new();
+    for change in TextDiff::from_lines(base.as_ref(), side.as_ref()).iter_all_changes() {
+        let (ChangeTag::Insert, Some(index)) = (change.tag(), change.new_index()) else {
+            continue;
+        };
+        let line = change.value().trim_end_matches(['\n', '\r']);
+        match kept.get_mut(line) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => dropped.push(masked[index].clone()),
+        }
+    }
+    dropped
+}
+
+fn fs_read(path: &std::path::Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 impl PushView {
@@ -168,7 +257,6 @@ mod tests {
     use crate::context::tests::Fixture;
     use crate::diff::{LineKind, Side};
     use crate::git::tests::git;
-    use crate::restore::MergeTool;
 
     const MANIFEST: &str = r#"version = 1
 [profiles.base]
@@ -282,7 +370,7 @@ target = "~/.config/app"
             .plan_capture(&[pick("base/.config/app/rc", Action::Capture)])
             .unwrap();
         let restore = ctx
-            .plan_restore(&[pick("base/.config/app/gone", Action::DeleteHere)], &[])
+            .plan_restore(&[pick("base/.config/app/gone", Action::DeleteHere)])
             .unwrap();
 
         assert!(matches!(
@@ -290,38 +378,29 @@ target = "~/.config/app"
             Err(Error::NotInStatus(path)) if path == "base/.config/app/rc"
         ));
         assert!(matches!(
-            RestoreView::new(&ctx, &restore, &stale, &[]),
+            RestoreView::new(&ctx, &restore, &stale),
             Err(Error::NotInStatus(path)) if path == "base/.config/app/gone"
         ));
     }
 
     #[test]
-    fn a_restore_view_flags_deletions_and_diffs_merges_against_the_result() {
+    fn a_restore_view_flags_deletions() {
         let fx = Fixture::new(MANIFEST, &["base"]);
         fx.live(".config/app/rc", "a = 1\n")
             .snapshot("base/.config/app/rc", "a = 2\n")
             .base("base/.config/app/rc", Some("a = 1\n"));
         fx.live(".config/app/gone", "old\n")
             .base("base/.config/app/gone", Some("old\n"));
-        fx.live(".config/app/both", "here\n")
-            .snapshot("base/.config/app/both", "there\n")
-            .base("base/.config/app/both", Some("before\n"));
         let ctx = Context::load(fx.env.clone()).unwrap();
         let status = ctx.status().unwrap();
-        let tool = MergeTool::Command(r#"cat "$LOCAL" "$REMOTE" > "$MERGED""#.into());
-        let merged = ctx.merge("base/.config/app/both", &tool).unwrap().unwrap();
         let plan = ctx
-            .plan_restore(
-                &[
-                    pick("base/.config/app/rc", Action::Restore),
-                    pick("base/.config/app/gone", Action::DeleteHere),
-                    pick("base/.config/app/both", Action::Merge),
-                ],
-                std::slice::from_ref(&merged),
-            )
+            .plan_restore(&[
+                pick("base/.config/app/rc", Action::Restore),
+                pick("base/.config/app/gone", Action::DeleteHere),
+            ])
             .unwrap();
 
-        let view = RestoreView::new(&ctx, &plan, &status, &[merged]).unwrap();
+        let view = RestoreView::new(&ctx, &plan, &status).unwrap();
 
         let items: Vec<(&str, Action, bool, Vec<String>)> = view
             .items
@@ -339,12 +418,6 @@ target = "~/.config/app"
             items,
             [
                 (
-                    "base/.config/app/both",
-                    Action::Merge,
-                    false,
-                    vec!["+there".to_string()]
-                ),
-                (
                     "base/.config/app/gone",
                     Action::DeleteHere,
                     true,
@@ -358,6 +431,58 @@ target = "~/.config/app"
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_merge_view_shows_both_sides_and_the_lines_that_dont_survive() {
+        use crate::merge::tests::{A, both_changed, merged};
+
+        let fx = both_changed("one\ntwo\n", "one\ntwo\nmine\n", "one\ntwo\ntheirs\n");
+        // Both added a last line; the tool keeps this machine's.
+        let result = merged(&fx, r#"cp "$LOCAL" "$MERGED""#);
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+        let plan = ctx.plan_merge(&[result]).unwrap();
+
+        let view = MergeView::new(&ctx, &plan, &status).unwrap();
+
+        let item = &view.items[0];
+        assert_eq!(item.file.repo_path, A);
+        assert!(item.here.hunks.is_empty(), "nothing changes here");
+        assert_eq!(changes(&item.there), ["-theirs", "+mine"]);
+        assert!(item.dropped_here.is_empty());
+        assert_eq!(item.dropped_there, ["theirs"]);
+        assert!(view.left_out.is_empty());
+        assert!(
+            view.message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Merge 1 file on test-mac"))
+        );
+        insta::assert_json_snapshot!("merge_view", view);
+    }
+
+    #[test]
+    fn a_merge_view_masks_dropped_secrets_and_lists_what_is_left_out() {
+        use crate::merge::tests::{both_changed, merged};
+
+        let fx = both_changed(
+            "one\n",
+            &format!("one\nTOKEN={}\n", token()),
+            "one\ntheirs\n",
+        );
+        // The tool drops this machine's new line and keeps the other side.
+        let result = merged(&fx, r#"cp "$REMOTE" "$MERGED""#);
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+        let plan = ctx.plan_merge(&[result]).unwrap();
+
+        let view = MergeView::new(&ctx, &plan, &status).unwrap();
+
+        let dropped = &view.items[0].dropped_here;
+        assert_eq!(dropped.len(), 1);
+        assert!(dropped[0].starts_with("TOKEN="), "{dropped:?}");
+        assert!(!dropped[0].contains(&token()), "{dropped:?}");
+        assert_eq!(view.message, None, "the result is the data repo's version");
     }
 
     #[test]
@@ -428,11 +553,11 @@ target = "~/.config/app"
         );
 
         let plan = ctx
-            .plan_restore(&[pick("base/.config/app/gone", Action::DeleteHere)], &[])
+            .plan_restore(&[pick("base/.config/app/gone", Action::DeleteHere)])
             .unwrap();
         insta::assert_json_snapshot!(
             "restore_view",
-            RestoreView::new(&ctx, &plan, &status, &[]).unwrap()
+            RestoreView::new(&ctx, &plan, &status).unwrap()
         );
 
         let hub = fx.dir.path().join("hub.git");

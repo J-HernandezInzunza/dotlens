@@ -16,7 +16,7 @@ To restore, with `dotlens restore`:
   Or keep this machine's: dotlens capture --keep-live <path>
 
 Changed on both sides; choose for each:
-  ~/.config/app/both.toml  changed here and in the data repo
+  ~/.config/app/both.toml  changed here and on laptop
   Keep this machine's:  dotlens capture --keep-live <path>
   Take the data repo's: dotlens restore --take-snapshot <path>
   Merge the two:        dotlens restore --merge <path>

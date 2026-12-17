@@ -19,7 +19,10 @@ use crate::{Error, Result, git};
 
 mod plans;
 
-pub use plans::{CaptureEntry, CaptureView, LeftOutEntry, PushView, RestoreEntry, RestoreView};
+pub use plans::{
+    CaptureEntry, CaptureView, LeftOutEntry, MergeEntry, MergeView, PushView, RestoreEntry,
+    RestoreView,
+};
 
 /// The main screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

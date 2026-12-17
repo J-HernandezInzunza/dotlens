@@ -3,8 +3,8 @@
 use std::io::Write;
 
 use dotlens_core::{
-    Action, CaptureView, Context, FileStatus, HomePath, LeftOutReason, Overview, Pick, State,
-    Warning,
+    Action, CaptureView, Context, FileStatus, HomePath, LeftOutEntry, LeftOutReason, Overview,
+    Pick, State, Warning,
 };
 
 use crate::render::{self, count};
@@ -144,7 +144,7 @@ pub(crate) fn capture(
         }
     }
     if let Some(view) = &view {
-        render_left_out(out, view)?;
+        render_left_out(out, "Left out:", &view.left_out)?;
     }
 
     let mut not_now = Vec::new();
@@ -307,13 +307,18 @@ pub(crate) fn render_items(out: &mut dyn Write, view: &CaptureView) -> Result<()
     Ok(())
 }
 
-/// Files a capture leaves out and how to let each in; nothing when there are none.
-pub(crate) fn render_left_out(out: &mut dyn Write, view: &CaptureView) -> Result<(), CliError> {
-    if view.left_out.is_empty() {
+/// Files a capture leaves out and how to let each in, under `title`; nothing when there are
+/// none.
+pub(crate) fn render_left_out(
+    out: &mut dyn Write,
+    title: &str,
+    left_out: &[LeftOutEntry],
+) -> Result<(), CliError> {
+    if left_out.is_empty() {
         return Ok(());
     }
-    writeln!(out, "\nLeft out:")?;
-    for left_out in &view.left_out {
+    writeln!(out, "\n{title}")?;
+    for left_out in left_out {
         let path = &left_out.file.path;
         match &left_out.reason {
             LeftOutReason::Secrets { findings } => {

@@ -154,11 +154,7 @@ impl Context {
         self.check_repo_ready(&picked)?;
         let status = self.status()?;
         let head = self.head()?;
-        let limit = self
-            .manifest
-            .limits
-            .max_file_kib
-            .map_or(DEFAULT_MAX_BYTES, |kib| kib * 1024);
+        let limit = self.capture_limit();
 
         let mut items = Vec::new();
         let mut left_out = Vec::new();
@@ -191,6 +187,7 @@ impl Context {
             let path = file.path.under(&self.env.home);
             let mut warnings = Vec::new();
             // Read now rather than trust status, so the scan and the plan see the same bytes.
+            // A file over the limit isn't read at all.
             let live = match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_file() && metadata.len() > limit => {
                     left_out.push(LeftOut {
@@ -205,25 +202,15 @@ impl Context {
                 _ => read_live(&path)?,
             };
             if let Content::File(bytes, _) = &live {
-                let head_bytes = &bytes[..bytes.len().min(BINARY_CHECK_BYTES)];
-                if head_bytes.contains(&0) {
-                    warnings.push(Warning::Binary);
-                }
-                if bytes.len() as u64 > WARN_BYTES {
-                    warnings.push(Warning::Large {
-                        bytes: bytes.len() as u64,
-                    });
-                }
-                let findings: Vec<Finding> = scan_text(&String::from_utf8_lossy(bytes))
-                    .into_iter()
-                    .filter(|f| !f.is_allowed(&pick.repo_path, &self.manifest.secrets.allow))
-                    .collect();
-                if !findings.is_empty() {
-                    left_out.push(LeftOut {
-                        repo_path: pick.repo_path.clone(),
-                        reason: LeftOutReason::Secrets { findings },
-                    });
-                    continue;
+                match self.check_bytes(&pick.repo_path, bytes) {
+                    Ok(found) => warnings = found,
+                    Err(reason) => {
+                        left_out.push(LeftOut {
+                            repo_path: pick.repo_path.clone(),
+                            reason,
+                        });
+                        continue;
+                    }
                 }
             }
 
@@ -340,9 +327,50 @@ impl Context {
         })
     }
 
+    /// The largest file a capture takes: 2 MiB unless `[limits] max_file_kib` says otherwise.
+    pub(crate) fn capture_limit(&self) -> u64 {
+        self.manifest
+            .limits
+            .max_file_kib
+            .map_or(DEFAULT_MAX_BYTES, |kib| kib * 1024)
+    }
+
+    /// Checks bytes about to be captured at `repo_path`: their warnings (binary, large), or why
+    /// they're left out (over the limit, or secret findings `[[secrets.allow]]` doesn't allow).
+    pub(crate) fn check_bytes(
+        &self,
+        repo_path: &str,
+        bytes: &[u8],
+    ) -> std::result::Result<Vec<Warning>, LeftOutReason> {
+        let size = bytes.len() as u64;
+        let limit = self.capture_limit();
+        if size > limit {
+            return Err(LeftOutReason::TooLarge { bytes: size, limit });
+        }
+        let findings: Vec<Finding> = scan_text(&String::from_utf8_lossy(bytes))
+            .into_iter()
+            .filter(|f| !f.is_allowed(repo_path, &self.manifest.secrets.allow))
+            .collect();
+        if !findings.is_empty() {
+            return Err(LeftOutReason::Secrets { findings });
+        }
+        let mut warnings = Vec::new();
+        if bytes[..bytes.len().min(BINARY_CHECK_BYTES)].contains(&0) {
+            warnings.push(Warning::Binary);
+        }
+        if size > WARN_BYTES {
+            warnings.push(Warning::Large { bytes: size });
+        }
+        Ok(warnings)
+    }
+
     /// The `[modes]` change capturing `live` needs: an entry only where the mode differs from
     /// what git implies.
-    fn mode_edit(&self, repo_path: &str, live: Option<&FileState>) -> Option<Option<Mode>> {
+    pub(crate) fn mode_edit(
+        &self,
+        repo_path: &str,
+        live: Option<&FileState>,
+    ) -> Option<Option<Mode>> {
         let wanted = match live {
             Some(FileState::File { mode, .. }) if *mode != mode.git_implied() => Some(*mode),
             _ => None,
@@ -1167,7 +1195,7 @@ target = "~/.config/app"
 
         let mut other = ctx(&f);
         let plan = other
-            .plan_restore(&[pick("restored", Action::Restore)], &[])
+            .plan_restore(&[pick("restored", Action::Restore)])
             .unwrap();
         other.apply_restore(plan).unwrap();
         // Edited after the restore, so the early run's stale view has nothing to adopt there.

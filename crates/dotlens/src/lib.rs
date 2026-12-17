@@ -106,7 +106,8 @@ pub enum Command {
         /// For a file changed on both sides, or deleted here: take the data repo's version
         #[arg(long, value_name = "PATH")]
         take_snapshot: Vec<String>,
-        /// For a file changed on both sides: merge the two, with git's merge tool if needed
+        /// For a file changed on both sides: merge the two (git's merge tool if needed), write
+        /// the result here and capture it
         #[arg(long, value_name = "PATH")]
         merge: Vec<String>,
         /// Restore without asking

@@ -14,6 +14,7 @@ pub mod git;
 pub mod listing;
 pub mod machine;
 pub mod manifest;
+pub mod merge;
 pub mod paths;
 pub mod recipes;
 pub mod restore;
@@ -41,6 +42,7 @@ pub use git::RepoState;
 pub use listing::{Listing, Node, NodeKind, NodeStatus};
 pub use machine::{MachineConfig, MachineName, RepoPath, Theme};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
+pub use merge::{MergeItem, MergeOutcome, MergePlan};
 pub use paths::{HomePath, Mode, ProfileName};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
@@ -51,5 +53,6 @@ pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
 pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning, UntrackPlan};
 pub use view::{
     CaptureEntry, CaptureView, Choice, ChoiceSummary, Choices, Header, LeftOutEntry, Mark,
-    NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested, Upstream,
+    MergeEntry, MergeView, NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested,
+    Upstream,
 };

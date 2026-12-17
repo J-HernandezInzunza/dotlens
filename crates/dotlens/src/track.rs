@@ -104,7 +104,7 @@ pub(crate) fn track(
 
     writeln!(term.out)?;
     render_items(term.out, &view)?;
-    render_left_out(term.out, &view)?;
+    render_left_out(term.out, "Left out:", &view.left_out)?;
     writeln!(term.out)?;
     let question = match view.items.len() {
         0 => format!("Track {target}?"),

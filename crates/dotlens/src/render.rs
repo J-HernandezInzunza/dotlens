@@ -32,7 +32,7 @@ pub(crate) fn state(file: &FileStatus) -> String {
             mode(mode_only)
         ),
         State::Conflict { mode_only, .. } => {
-            format!("{}changed here and in the data repo", mode(mode_only))
+            format!("{}changed here and {}", mode(mode_only), there())
         }
     }
 }
