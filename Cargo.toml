@@ -5,7 +5,8 @@ members = ["crates/dotlens-core", "crates/dotlens"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# Not published until the name is claimed and a license is picked.
+license = "MIT"
+# Not published until launch: both crates go out together as a real first release.
 publish = false
 
 [workspace.lints.rust]
