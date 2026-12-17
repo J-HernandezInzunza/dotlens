@@ -4,6 +4,7 @@ use std::io::Write;
 
 use dotlens_core::{Context, HomePath, ProfileName, TrackOutcome, TrackWarning};
 
+use crate::render::count;
 use crate::{CliError, Terminal};
 
 pub(crate) fn track(
@@ -154,8 +155,18 @@ pub(crate) fn ignore(
     paths: &[HomePath],
 ) -> Result<(), CliError> {
     for path in paths {
-        ctx.ignore(path)?;
+        let outcome = ctx.ignore(path)?;
         writeln!(term.out, "Ignoring {path} from now on.")?;
+        if !outcome.removed.is_empty() {
+            writeln!(
+                term.out,
+                "Removed from the data repo, left on this machine ({}):",
+                count(outcome.removed.len(), "file")
+            )?;
+            for removed in &outcome.removed {
+                writeln!(term.out, "  {removed}")?;
+            }
+        }
     }
     Ok(())
 }

@@ -1,0 +1,8 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Ignoring ~/.config/app/themes from now on.
+Removed from the data repo, left on this machine (2 files):
+  ~/.config/app/themes/dark.toml
+  ~/.config/app/themes/light.toml

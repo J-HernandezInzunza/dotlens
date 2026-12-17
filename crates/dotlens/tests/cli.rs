@@ -354,6 +354,30 @@ fn ignore_leaves_a_new_file_out_of_status() {
     assert!(!fx.ok(&["status"]).contains("cache.db"));
 }
 
+#[test]
+fn ignore_says_which_snapshots_it_removed() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".config/app/settings.toml", "a = 1\n")
+        .live(".config/app/themes/dark.toml", "x")
+        .live(".config/app/themes/light.toml", "y");
+    // New files in a folder are only captured unasked when named.
+    fx.ok(&[
+        "capture",
+        "--yes",
+        "~/.config/app/settings.toml",
+        "~/.config/app/themes/dark.toml",
+        "~/.config/app/themes/light.toml",
+    ]);
+
+    let out = fx.ok(&["ignore", "~/.config/app/themes"]);
+
+    insta::assert_snapshot!(out);
+    let left = git(&fx.repo, &["ls-files", "base"]);
+    assert_eq!(left, "base/.config/app/settings.toml\n");
+    assert!(fx.read_live(".config/app/themes/dark.toml").is_some());
+    assert!(!fx.ok(&["status"]).contains("themes"));
+}
+
 // Capture
 
 #[test]
