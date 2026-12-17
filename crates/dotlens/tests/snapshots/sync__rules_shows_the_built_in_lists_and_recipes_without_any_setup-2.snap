@@ -7,7 +7,7 @@ The pi recipe, version 1, for ~/.pi/agent
     settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md,
     APPEND_SYSTEM.md, models.json, mcp.json
   Offered, not tracked (add one with `dotlens track ~/.pi/agent/<folder>`):
-    extensions/, skills/, prompts/, themes/
+    prompts/, themes/
   Ignores:
     none
   Always left out of this folder, on top of the lists every folder gets (`dotlens rules`):

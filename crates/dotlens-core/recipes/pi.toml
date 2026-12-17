@@ -17,4 +17,6 @@ include = [
 ]
 # node_modules/ under extensions/ is left out by the built-in lists, at any depth.
 ignore = []
-optional = ["extensions/", "skills/", "prompts/", "themes/"]
+# Offered: plain prompt and theme files. extensions/ and skills/ hold code, so they're left for
+# the user to opt in to with `dotlens track`.
+optional = ["prompts/", "themes/"]
