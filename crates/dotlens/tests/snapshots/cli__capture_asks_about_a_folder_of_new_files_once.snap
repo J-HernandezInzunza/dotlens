@@ -1,0 +1,22 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.out
+---
+New folder ~/.config/app/dist (2 files): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each? New file ~/.config/app/notes/only.md: [t]rack, [i]gnore or [s]kip? New folder ~/.config/app/plugins (2 files): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each? New file ~/.config/app/plugins/x/1.toml: [t]rack, [i]gnore or [s]kip? New file ~/.config/app/plugins/x/2.toml: [t]rack, [i]gnore or [s]kip? New file ~/.config/app/top.toml: [t]rack, [i]gnore or [s]kip? Capture into the data repo:
+
+  ~/.config/app/plugins/x/1.toml  new
+    @@ -0,0 +1 @@
+    +one
+
+  ~/.config/app/top.toml  new
+    @@ -0,0 +1 @@
+    +t = 1
+
+Ignore from now on:
+  ~/.config/app/dist
+
+Not part of this capture:
+  2 new files in tracked folders (skipped)
+
+Capture 2 files and ignore 1 path? [y/N] Captured 2 files.
+Ignoring ~/.config/app/dist from now on.

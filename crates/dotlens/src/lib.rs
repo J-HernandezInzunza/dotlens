@@ -5,6 +5,7 @@ mod args;
 mod capture;
 mod render;
 mod restore;
+mod rules;
 mod setup;
 mod status;
 mod sync;
@@ -112,6 +113,11 @@ pub enum Command {
     },
     /// Bring in other machines' commits; only fast-forwards
     Pull,
+    /// Show what dotlens always leaves out, and the recipes; with a name, one recipe
+    Rules {
+        /// A recipe's name, such as `pi`
+        recipe: Option<String>,
+    },
     /// Put back what a restore replaced
     Undo {
         /// Which backup (default: the newest)
@@ -231,6 +237,7 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
             let repo = args::folder(&path, &env.home, cwd);
             return setup::clone(env, term, &url, &repo, machine, profile);
         }
+        Command::Rules { recipe } => return rules::rules(term, recipe),
         other => other,
     };
     let config = MachineConfig::path(&env);
@@ -242,7 +249,9 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
     }
     let mut ctx = Context::load(env)?;
     match command {
-        Command::Init { .. } | Command::Clone { .. } => unreachable!("handled above"),
+        Command::Init { .. } | Command::Clone { .. } | Command::Rules { .. } => {
+            unreachable!("handled above")
+        }
         Command::Push { yes } => sync::push(&ctx, term, yes),
         Command::Pull => sync::pull(&mut ctx, term),
         Command::Status { all } => status::status(&ctx, term, all),

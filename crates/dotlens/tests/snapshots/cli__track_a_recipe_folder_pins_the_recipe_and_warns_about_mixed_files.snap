@@ -3,7 +3,7 @@ source: crates/dotlens/tests/cli.rs
 expression: out
 ---
 Tracking ~/.pi/agent in base with the pi recipe (version 1).
-  Tracks:  settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md, APPEND_SYSTEM.md, models.json, mcp.json, extensions/, skills/, prompts/, themes/
-  Ignores: extensions/**/node_modules/
+  Tracks:  settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md, APPEND_SYSTEM.md, models.json, mcp.json
+  Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
 Warning: ~/.pi/agent/models.json holds `apiKey` and `headers` values; use `$NAME` or `!command` values.
 Capture its files with `dotlens capture`.

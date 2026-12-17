@@ -269,6 +269,7 @@ mod tests {
             target_linux: None,
             recipe: None,
             include: Vec::new(),
+            added: Vec::new(),
             ignore: Vec::new(),
         }
     }

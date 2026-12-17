@@ -67,22 +67,44 @@ pub(crate) fn capture(
         }
     }
 
-    let mut ignores: Vec<&HomePath> = Vec::new();
+    let mut ignores: Vec<HomePath> = Vec::new();
     let mut skipped_new = 0;
-    for file in new_files {
-        if !term.interactive {
-            skipped_new += 1;
-            continue;
-        }
-        loop {
-            let question = format!("New file {}: [t]rack, [i]gnore or [s]kip?", file.path);
-            match term.ask(&question)?.to_lowercase().as_str() {
-                "t" | "track" => picks.push((file, Action::Track)),
-                "i" | "ignore" => ignores.push(&file.path),
-                "s" | "skip" | "" => skipped_new += 1,
-                _ => continue,
+    if !term.interactive {
+        skipped_new = new_files.len();
+    } else {
+        for group in by_folder(ctx, &new_files) {
+            let files = match &group.folder {
+                Some(folder) => {
+                    let question = format!(
+                        "New folder {folder} ({}): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each?",
+                        count(group.files.len(), "file")
+                    );
+                    match ask_until(term, &question, &["t", "i", "s", "a"])?.as_str() {
+                        "t" => {
+                            picks.extend(group.files.iter().map(|f| (*f, Action::Track)));
+                            continue;
+                        }
+                        "i" => {
+                            ignores.push(folder.clone());
+                            continue;
+                        }
+                        "s" => {
+                            skipped_new += group.files.len();
+                            continue;
+                        }
+                        _ => group.files,
+                    }
+                }
+                None => group.files,
+            };
+            for file in files {
+                let question = format!("New file {}: [t]rack, [i]gnore or [s]kip?", file.path);
+                match ask_until(term, &question, &["t", "i", "s"])?.as_str() {
+                    "t" => picks.push((file, Action::Track)),
+                    "i" => ignores.push(file.path.clone()),
+                    _ => skipped_new += 1,
+                }
             }
-            break;
         }
     }
 
@@ -222,7 +244,6 @@ pub(crate) fn capture(
         return Ok(());
     }
 
-    let ignores: Vec<HomePath> = ignores.into_iter().cloned().collect();
     if let Some(plan) = plan
         && items > 0
     {
@@ -239,6 +260,57 @@ pub(crate) fn capture(
         writeln!(term.out, "Ignoring {path} from now on.")?;
     }
     Ok(())
+}
+
+/// New files sharing a first folder below their tracked folder. `folder` is `None` for a file
+/// at the top, or the only new file in its folder; those are asked about one by one.
+struct Group<'a> {
+    folder: Option<HomePath>,
+    files: Vec<&'a FileStatus>,
+}
+
+fn by_folder<'a>(ctx: &Context, files: &[&'a FileStatus]) -> Vec<Group<'a>> {
+    let mut groups: Vec<Group<'a>> = Vec::new();
+    for file in files {
+        let folder = ctx.entry_containing(&file.path).and_then(|entry| {
+            let inside = &file.path.relative()[entry.target.relative().len() + 1..];
+            let (first, _) = inside.split_once('/')?;
+            HomePath::try_from(format!("{}/{first}", entry.target)).ok()
+        });
+        match groups
+            .iter_mut()
+            .find(|g| folder.is_some() && g.folder == folder)
+        {
+            Some(group) => group.files.push(file),
+            None => groups.push(Group {
+                folder,
+                files: vec![file],
+            }),
+        }
+    }
+    // A folder with one new file reads better as that file.
+    for group in &mut groups {
+        if group.files.len() == 1 {
+            group.folder = None;
+        }
+    }
+    groups
+}
+
+/// Asks until the answer's first letter is one of `choices`; an empty answer or the end of
+/// input means skip.
+fn ask_until(term: &mut Terminal, question: &str, choices: &[&str]) -> Result<String, CliError> {
+    loop {
+        let answer = term.ask(question)?.to_lowercase();
+        let first = answer
+            .chars()
+            .next()
+            .map(String::from)
+            .unwrap_or_else(|| "s".into());
+        if choices.contains(&first.as_str()) {
+            return Ok(first);
+        }
+    }
 }
 
 /// Every named path must be tracked on this machine, and every `--keep-live` path must have

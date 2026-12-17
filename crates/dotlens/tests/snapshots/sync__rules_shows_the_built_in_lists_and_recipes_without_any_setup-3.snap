@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: unknown.err.unwrap()
+---
+there's no `emacs` recipe; the recipes are claude, pi, vscode

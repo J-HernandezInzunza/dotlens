@@ -2,6 +2,7 @@
 name = "pi"
 version = 1
 target = ".pi/agent"
+# The config files at the top. Folders are offered below; tracking one opts in to it.
 include = [
     "settings.json",
     "keybindings.json",
@@ -13,9 +14,7 @@ include = [
     # Both can hold API keys; tracking them warns, and the secret scan guards each capture.
     "models.json",
     "mcp.json",
-    "extensions/",
-    "skills/",
-    "prompts/",
-    "themes/",
 ]
-ignore = ["extensions/**/node_modules/"]
+# node_modules/ under extensions/ is left out by the built-in lists, at any depth.
+ignore = []
+optional = ["extensions/", "skills/", "prompts/", "themes/"]

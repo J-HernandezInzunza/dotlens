@@ -10,60 +10,86 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::manifest::Entry;
 use crate::{Error, Result};
 
-/// Applied under every tracked folder (or next to a tracked file), at any depth.
-pub const GENERIC_DENY: &[&str] = &[
-    // secrets
-    ".env",
-    ".env.*",
-    "!.env.example",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "*.keystore",
-    "*.jks",
-    "id_rsa*",
-    "id_ed25519*",
-    "id_ecdsa*",
-    "id_dsa*",
-    "*credentials*",
-    "auth.json",
-    "*-auth.json",
-    ".netrc",
-    ".pgpass",
-    "*secret*",
-    // a nested repo's own data; its files are tracked as plain files
-    ".git",
-    // logs, caches, runtime
-    "*.log",
-    "*.log.[0-9]*",
-    "logs/",
-    "cache/",
-    ".cache/",
-    "tmp/",
-    "node_modules/",
-    "__pycache__/",
-    "*.pyc",
-    ".DS_Store",
-    // state databases
-    "*.sqlite",
-    "*.sqlite3",
-    "*.sqlite-*",
-    "*.db",
-    "*.db-shm",
-    "*.db-wal",
-    "*.vscdb*",
-    // locks and temp; lockfiles that pin packages are config, so bun.lock stays
-    "*.lock",
-    "!bun.lock",
-    "*.pid",
-    "*.sock",
-    "*.tmp",
-    "*.tmp.*",
-    "*~",
-    "*.swp",
-    "*.swo",
-    "*.bak",
+/// One category of the lists every tracked folder gets.
+pub struct DenyGroup {
+    /// What the patterns are, for showing the user.
+    pub what: &'static str,
+    pub patterns: &'static [&'static str],
+}
+
+/// Applied under every tracked folder (or next to a tracked file), at any depth. Order matters
+/// across groups: a `!` pattern brings back what an earlier one left out.
+pub const GENERIC_DENY: &[DenyGroup] = &[
+    DenyGroup {
+        what: "Secrets",
+        patterns: &[
+            ".env",
+            ".env.*",
+            "!.env.example",
+            "*.pem",
+            "*.key",
+            "*.p12",
+            "*.pfx",
+            "*.keystore",
+            "*.jks",
+            "id_rsa*",
+            "id_ed25519*",
+            "id_ecdsa*",
+            "id_dsa*",
+            "*credentials*",
+            "auth.json",
+            "*-auth.json",
+            ".netrc",
+            ".pgpass",
+            "*secret*",
+        ],
+    },
+    DenyGroup {
+        what: "A nested repo's own data (its files are tracked as plain files)",
+        patterns: &[".git"],
+    },
+    DenyGroup {
+        what: "Logs, caches and runtime files",
+        patterns: &[
+            "*.log",
+            "*.log.[0-9]*",
+            "logs/",
+            "cache/",
+            ".cache/",
+            "tmp/",
+            "node_modules/",
+            "__pycache__/",
+            "*.pyc",
+            ".DS_Store",
+        ],
+    },
+    DenyGroup {
+        what: "State databases",
+        patterns: &[
+            "*.sqlite",
+            "*.sqlite3",
+            "*.sqlite-*",
+            "*.db",
+            "*.db-shm",
+            "*.db-wal",
+            "*.vscdb*",
+        ],
+    },
+    DenyGroup {
+        what: "Locks and temp files (bun.lock pins packages, so it stays)",
+        patterns: &[
+            "*.lock",
+            "!bun.lock",
+            "*.pid",
+            "*.sock",
+            "*.tmp",
+            "*.tmp.*",
+            "*~",
+            "*.swp",
+            "*.swo",
+            "*.bak",
+        ],
+    },
 ];
 
 /// A tool's deny list, rooted at the folder the tool owns. Patterns starting with `/` match only
@@ -188,7 +214,11 @@ impl Rules {
             target.parent().unwrap_or(home).to_path_buf()
         };
 
-        let mut excludes = vec![(folder.clone(), compile(&folder, GENERIC_DENY)?)];
+        let generic: Vec<&str> = GENERIC_DENY
+            .iter()
+            .flat_map(|group| group.patterns.iter().copied())
+            .collect();
+        let mut excludes = vec![(folder.clone(), compile(&folder, &generic)?)];
         for list in TOOL_DENY {
             for root in list.roots {
                 let root = home.join(root);
@@ -202,8 +232,13 @@ impl Rules {
             excludes.push((target.clone(), compile(&target, &ignore)?));
             if !entry.include.is_empty() {
                 // An allowlist names paths from the target's top: `settings.json` means the one
-                // at the top, not any `settings.json` below it.
-                let anchored: Vec<String> = entry.include.iter().map(|p| anchor(p)).collect();
+                // at the top, not any `settings.json` below it. Opt-ins extend it.
+                let anchored: Vec<String> = entry
+                    .include
+                    .iter()
+                    .chain(&entry.added)
+                    .map(|p| anchor(p))
+                    .collect();
                 let anchored: Vec<&str> = anchored.iter().map(String::as_str).collect();
                 include = Some((target.clone(), compile(&target, &anchored)?));
             }
@@ -225,12 +260,17 @@ impl Rules {
 
     /// True when the entry has no `include` list, or the file matches it.
     pub(crate) fn includes(&self, path: &Path) -> bool {
+        self.includes_path(path, false)
+    }
+
+    /// [`Rules::includes`] for a file or a folder.
+    pub(crate) fn includes_path(&self, path: &Path, is_dir: bool) -> bool {
         let Some((root, matcher)) = &self.include else {
             return true;
         };
         relative_to(root, path).is_some_and(|relative| {
             matcher
-                .matched_path_or_any_parents(relative, false)
+                .matched_path_or_any_parents(relative, is_dir)
                 .is_ignore()
         })
     }
@@ -272,7 +312,9 @@ mod tests {
 
     #[test]
     fn built_in_patterns_compile() {
-        compile(Path::new("/h"), GENERIC_DENY).unwrap();
+        for group in GENERIC_DENY {
+            compile(Path::new("/h"), group.patterns).unwrap();
+        }
         for list in TOOL_DENY {
             compile(Path::new("/h"), list.patterns).unwrap();
         }

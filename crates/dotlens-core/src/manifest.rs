@@ -68,6 +68,10 @@ pub struct Entry {
     /// what's captured.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
+    /// Paths the user opted in to beyond `include`, kept apart so a newer recipe's lists never
+    /// replace them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
 }
@@ -237,9 +241,11 @@ pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Resul
 }
 
 /// Appends `entry` as a new `[[entry]]` table.
+/// Appends `entry`; a folder's entry shows all its lists (see [`show_lists`]).
 pub(crate) fn push_entry(
     doc: &mut toml_edit::DocumentMut,
     entry: &Entry,
+    is_dir: bool,
 ) -> std::result::Result<(), String> {
     let mut table = toml_edit::Table::new();
     table["profile"] = toml_edit::value(entry.profile.as_str());
@@ -253,8 +259,12 @@ pub(crate) fn push_entry(
         recipe.insert("version", i64::from(pin.version).into());
         table["recipe"] = toml_edit::value(recipe);
     }
-    set_list(&mut table, "include", &entry.include);
-    set_list(&mut table, "ignore", &entry.ignore);
+    if is_dir {
+        set_list(&mut table, "include", &entry.include);
+        set_list(&mut table, "added", &entry.added);
+        set_list(&mut table, "ignore", &entry.ignore);
+        show_lists(&mut table);
+    }
     match doc.get_mut("entry") {
         Some(item) => item
             .as_array_of_tables_mut()
@@ -289,11 +299,52 @@ pub(crate) fn entry_table<'a>(
 
 /// Sets a list key, or removes it when the list is empty.
 pub(crate) fn set_list(table: &mut toml_edit::Table, key: &str, list: &[String]) {
-    if list.is_empty() {
-        table.remove(key);
-    } else {
-        let array: toml_edit::Array = list.iter().map(String::as_str).collect();
-        table[key] = toml_edit::value(array);
+    let array: toml_edit::Array = list.iter().map(String::as_str).collect();
+    table[key] = toml_edit::value(array);
+}
+
+/// Writes every list a folder entry can hold, empty ones too, so a reader sees each place they
+/// can put a path: `include`, then `added` (only with an allowlist, where it does something),
+/// then `ignore`. An empty `include` means the whole folder, which a comment says.
+pub(crate) fn show_lists(table: &mut toml_edit::Table) {
+    let mut take = |key: &str| table.remove(key).and_then(|item| item.into_value().ok());
+    let include = take("include");
+    let added = take("added");
+    let ignore = take("ignore");
+    let empty = || toml_edit::Value::Array(toml_edit::Array::new());
+
+    let mut include = include.unwrap_or_else(empty);
+    let allowlist = include.as_array().is_some_and(|array| !array.is_empty());
+    if !allowlist {
+        include
+            .decor_mut()
+            .set_suffix(" # empty: everything in the folder");
+    }
+    table.insert("include", toml_edit::Item::Value(include));
+    if allowlist
+        || added
+            .as_ref()
+            .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        table.insert("added", toml_edit::Item::Value(added.unwrap_or_else(empty)));
+    }
+    table.insert(
+        "ignore",
+        toml_edit::Item::Value(ignore.unwrap_or_else(empty)),
+    );
+
+    // A recipe's lists say where they came from.
+    if let Some(recipe) = table.get_mut("recipe").and_then(|item| item.as_value_mut()) {
+        let name = recipe
+            .as_inline_table()
+            .and_then(|pin| pin.get("name"))
+            .and_then(|name| name.as_str())
+            .map(String::from);
+        if let Some(name) = name {
+            recipe.decor_mut().set_suffix(format!(
+                " # lists from the {name} recipe; see it with `dotlens rules {name}`"
+            ));
+        }
     }
 }
 

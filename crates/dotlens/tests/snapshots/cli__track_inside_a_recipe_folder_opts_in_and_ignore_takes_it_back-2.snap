@@ -1,0 +1,6 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: opted_in
+---
+Tracking ~/.pi/agent/skills in base, as part of ~/.pi/agent.
+Capture its files with `dotlens capture`.

@@ -59,9 +59,14 @@ pub(crate) fn track(
         };
     }
 
-    let profile = match profile {
-        Some(name) => ProfileName::try_from(name).map_err(CliError::Message)?,
-        None => match ctx.config().profiles.as_slice() {
+    // A path inside a tracked folder opts in to it, in that folder's profile.
+    let containing = ctx
+        .entry_containing(target)
+        .map(|entry| entry.profile.clone());
+    let profile = match (profile, containing) {
+        (Some(name), _) => ProfileName::try_from(name).map_err(CliError::Message)?,
+        (None, Some(profile)) => profile,
+        (None, None) => match ctx.config().profiles.as_slice() {
             [only] => only.clone(),
             several => {
                 let names: Vec<&str> = several.iter().map(|p| p.as_str()).collect();
@@ -74,7 +79,8 @@ pub(crate) fn track(
     };
 
     let outcome = ctx.track(target, &profile)?;
-    print_tracked(term.out, target, &profile, &outcome)?;
+    let is_dir = target.under(&ctx.env().home).is_dir();
+    print_tracked(term.out, target, &profile, &outcome, is_dir)?;
     writeln!(term.out, "Capture its files with `dotlens capture`.")?;
     Ok(())
 }
@@ -85,20 +91,37 @@ pub(crate) fn print_tracked(
     target: &HomePath,
     profile: &ProfileName,
     outcome: &TrackOutcome,
+    is_dir: bool,
 ) -> Result<(), CliError> {
-    match &outcome.entry.recipe {
-        Some(recipe) => writeln!(
+    let entry = &outcome.entry;
+    if &entry.target != target {
+        // Opted in to a path inside a tracked folder.
+        writeln!(
             out,
-            "Tracking {target} in {profile} with the {} recipe (version {}).",
-            recipe.name, recipe.version
-        )?,
-        None => writeln!(out, "Tracking {target} in {profile}.")?,
-    }
-    if !outcome.entry.include.is_empty() {
-        writeln!(out, "  Tracks:  {}", outcome.entry.include.join(", "))?;
-    }
-    if !outcome.entry.ignore.is_empty() {
-        writeln!(out, "  Ignores: {}", outcome.entry.ignore.join(", "))?;
+            "Tracking {target} in {profile}, as part of {}.",
+            entry.target
+        )?;
+    } else {
+        match &entry.recipe {
+            Some(recipe) => writeln!(
+                out,
+                "Tracking {target} in {profile} with the {} recipe (version {}).",
+                recipe.name, recipe.version
+            )?,
+            None => writeln!(out, "Tracking {target} in {profile}.")?,
+        }
+        if !entry.include.is_empty() {
+            writeln!(out, "  Tracks:  {}", entry.include.join(", "))?;
+        }
+        if !entry.ignore.is_empty() {
+            writeln!(out, "  Ignores: {}", entry.ignore.join(", "))?;
+        }
+        if is_dir {
+            writeln!(
+                out,
+                "  Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`)."
+            )?;
+        }
     }
     for warning in &outcome.warnings {
         match warning {
@@ -111,6 +134,15 @@ pub(crate) fn print_tracked(
                 out,
                 "Warning: {path} links to {target}, outside home; it may not mean the same on another machine."
             )?,
+        }
+    }
+    if !outcome.available.is_empty() {
+        writeln!(
+            out,
+            "  Not tracked, but available here (add with `dotlens track <path>`):"
+        )?;
+        for path in &outcome.available {
+            writeln!(out, "    {path}")?;
         }
     }
     Ok(())
