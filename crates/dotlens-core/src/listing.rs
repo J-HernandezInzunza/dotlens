@@ -432,7 +432,7 @@ ignore = []
             [
                 "app Folder Tracked",
                 // This machine's own dotlens config, from the fixture.
-                "dotlens Folder NotTracked",
+                "dotlens Folder left out (dotlens's own config and state)",
                 "gh Folder NotTracked",
                 "other Folder NotTracked"
             ]

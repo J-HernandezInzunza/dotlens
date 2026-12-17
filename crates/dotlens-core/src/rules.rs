@@ -200,6 +200,11 @@ pub const TOOL_DENY: &[ToolDeny] = &[
         roots: &[""],
         patterns: &["/.Trash/"],
     },
+    ToolDeny {
+        tool: "dotlens's own config and state",
+        roots: &[""],
+        patterns: &["/.config/dotlens/", "/.local/state/dotlens/"],
+    },
 ];
 
 /// Folders in home that hold a toolchain: hidden in the track-more tree until it shows

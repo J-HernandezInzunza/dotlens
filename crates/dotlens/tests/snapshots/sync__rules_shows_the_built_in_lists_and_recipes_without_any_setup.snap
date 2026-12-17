@@ -35,6 +35,8 @@ Also left out of each app's own folder (paths from its top):
     .gnupg/*, except .gnupg/gpg.conf, except .gnupg/gpg-agent.conf
   Trash (~):
     .Trash/
+  dotlens's own config and state (~):
+    .config/dotlens/, .local/state/dotlens/
 
 Toolchains, hidden in the track-more tree until it shows everything (still trackable):
   ~/.cargo, ~/.rustup

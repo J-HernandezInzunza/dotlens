@@ -2150,6 +2150,25 @@ include = ["settings.json", "old.json"]
     }
 
     #[test]
+    fn dotlens_own_config_and_state_are_never_tracked() {
+        let f = setup();
+        f.live(".local/state/dotlens/backups/x", "x");
+
+        for path in [
+            "~/.config/dotlens",
+            "~/.config/dotlens/config.toml",
+            "~/.local/state/dotlens",
+            "~/.local/state/dotlens/backups/x",
+        ] {
+            let tracked = ctx(&f).track(&home(path), &profile("base"));
+            assert!(
+                matches!(tracked, Err(Error::TargetDenied(_))),
+                "{path}: {tracked:?}"
+            );
+        }
+    }
+
+    #[test]
     fn trash_is_never_tracked_but_a_toolchain_folder_is() {
         let f = setup();
         f.live(".Trash/old.toml", "x")
