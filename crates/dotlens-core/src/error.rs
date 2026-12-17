@@ -57,6 +57,9 @@ pub enum Error {
     #[error("`git {args}` failed: {stderr}")]
     Git { args: String, stderr: String },
 
+    #[error("git printed something dotlens can't read: `{0}`")]
+    GitOutput(String),
+
     #[error("the data repo `{0}` has no commits yet")]
     RepoHasNoCommits(PathBuf),
 

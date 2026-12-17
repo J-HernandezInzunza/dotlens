@@ -302,11 +302,15 @@ pub fn upstream(ctx: &Context) -> Result<Option<Upstream>> {
         repo,
         &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
     )?;
-    let mut counts = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
-    Ok(Some(Upstream {
-        ahead: counts.next().unwrap_or(0),
-        behind: counts.next().unwrap_or(0),
-    }))
+    let unreadable = || Error::GitOutput(counts.trim().to_string());
+    let parsed: Vec<usize> = counts
+        .split_whitespace()
+        .map(|n| n.parse().map_err(|_| unreadable()))
+        .collect::<Result<_>>()?;
+    let [ahead, behind] = parsed[..] else {
+        return Err(unreadable());
+    };
+    Ok(Some(Upstream { ahead, behind }))
 }
 
 #[cfg(test)]
