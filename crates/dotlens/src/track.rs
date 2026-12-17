@@ -176,6 +176,30 @@ pub(crate) fn print_tracked(
                 out,
                 "Warning: {path} links to {target}, outside home; it may not mean the same on another machine."
             )?,
+            TrackWarning::Scripts { path, scripts } => {
+                let names: Vec<&str> = scripts
+                    .iter()
+                    .map(|script| {
+                        script
+                            .relative()
+                            .strip_prefix(path.relative())
+                            .map_or(script.relative(), |rest| rest.trim_start_matches('/'))
+                    })
+                    .map(|name| {
+                        if name.is_empty() {
+                            script_name(path)
+                        } else {
+                            name
+                        }
+                    })
+                    .collect();
+                writeln!(
+                    out,
+                    "Note: {path} holds {}: {}. Scripts sync as they are to every machine that uses {profile}. Read them first.",
+                    count(scripts.len(), "script"),
+                    names.join(", ")
+                )?;
+            }
         }
     }
     if !available.is_empty() {
@@ -243,4 +267,9 @@ pub(crate) fn untrack(
     ctx.apply_untrack(plan)?;
     writeln!(term.out, "Stopped tracking {path}.")?;
     Ok(())
+}
+
+/// A tracked file's own name, when it is the script.
+fn script_name(path: &HomePath) -> &str {
+    path.relative().rsplit('/').next().unwrap_or_default()
 }

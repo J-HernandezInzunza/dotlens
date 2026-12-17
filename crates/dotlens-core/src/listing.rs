@@ -1,7 +1,7 @@
 //! The home folder as a frontend's tree shows it: one folder at a time, each path with what
-//! dotlens does with it. Reads names and file types only, never file contents, and never goes
-//! into folders that aren't config: non-dot folders are listed only on the way to something
-//! tracked or a recipe's folder, and links are never followed.
+//! dotlens does with it. Reads names, types and modes, and a file's first two bytes (a `#!`),
+//! never more; never goes into folders that aren't config: non-dot folders are listed only on
+//! the way to something tracked or a recipe's folder, and links are never followed.
 
 use std::fs;
 use std::io;
@@ -14,6 +14,7 @@ use crate::manifest::Entry;
 use crate::paths::HomePath;
 use crate::recipes::recipes;
 use crate::rules::{Rules, TOOLCHAINS};
+use crate::scripts::is_script;
 use crate::{Error, Result};
 
 /// What's in one folder.
@@ -37,6 +38,8 @@ pub struct Node {
     /// Hidden until the frontend shows everything: at home's top, what the built-in lists leave
     /// out and toolchain folders.
     pub hidden: bool,
+    /// A file that's a script (see [`Context::scripts_in`] for a folder's).
+    pub script: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -202,6 +205,7 @@ impl Context {
                 .iter()
                 .find(|(target, _)| *target == path)
                 .map(|(_, name)| name.to_string());
+            let script = kind == NodeKind::File && is_script(&live);
             nodes.push(Node {
                 path,
                 kind,
@@ -209,6 +213,7 @@ impl Context {
                 entry,
                 recipe,
                 hidden,
+                script,
             });
         }
         nodes.sort_by_key(|node| {
@@ -359,6 +364,9 @@ ignore = []
                 if let Some(recipe) = &node.recipe {
                     line.push_str(&format!(" recipe={recipe}"));
                 }
+                if node.script {
+                    line.push_str(" script");
+                }
                 line
             })
             .collect()
@@ -459,6 +467,18 @@ ignore = []
                 .all(|node| node.entry == Some(home("~/.pi/agent")))
         );
         assert_eq!(pi.count, 4);
+    }
+
+    #[test]
+    fn a_script_file_says_so() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/run.sh", "x")
+            .live(".config/app/a.toml", "x");
+
+        assert_eq!(
+            summary(&list(&f, Some("~/.config/app"))),
+            ["a.toml File Included", "run.sh File Included script"]
+        );
     }
 
     #[test]

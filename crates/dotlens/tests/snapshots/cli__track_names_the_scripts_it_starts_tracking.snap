@@ -1,0 +1,8 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Tracking ~/.dots in base.
+  Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
+Note: ~/.dots holds 2 scripts: bin/run.sh, hooks/pre. Scripts sync as they are to every machine that uses base. Read them first.
+Capture its files with `dotlens capture`.

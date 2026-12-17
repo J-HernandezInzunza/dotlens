@@ -438,6 +438,19 @@ fn untrack_of_a_path_inside_a_folder_points_to_ignore() {
 }
 
 #[test]
+fn track_names_the_scripts_it_starts_tracking() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false)
+        .live(".dots/rc.toml", "a = 1\n")
+        .live(".dots/bin/run.sh", "echo hi\n")
+        .live(".dots/hooks/pre", "#!/bin/sh\n");
+
+    let out = fx.ok(&["track", "~/.dots"]);
+
+    insta::assert_snapshot!(out);
+}
+
+#[test]
 fn track_inside_a_folder_needs_no_profile_on_a_machine_with_several() {
     let fx = Fixture::new(
         "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",

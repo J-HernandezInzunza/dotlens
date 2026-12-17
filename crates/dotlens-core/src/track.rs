@@ -21,6 +21,7 @@ use crate::paths::{HomePath, ProfileName};
 use crate::recipes::{Recipe, mixed_files, recipe_for, recipes};
 use crate::rules::Rules;
 use crate::scan::{ItemKind, scan};
+use crate::scripts::is_script;
 use crate::state::Op;
 use crate::view::CaptureView;
 use crate::{Error, Result, git};
@@ -147,6 +148,12 @@ pub enum TrackWarning {
     /// A tracked link that points outside home won't mean the same thing on another machine
     ///.
     LinkOutsideHome { path: HomePath, target: String },
+    /// Scripts the change starts tracking: they sync as they are to every machine that uses
+    /// the profile. `path` is what was tracked.
+    Scripts {
+        path: HomePath,
+        scripts: Vec<HomePath>,
+    },
 }
 
 /// A built-in recipe newer than the one pinned in an entry. Nothing changes until it's
@@ -480,7 +487,11 @@ impl Context {
         self.config.check_profiles(&manifest, &self.env)?;
 
         let rules = Rules::for_entry(&entry, home, true)?;
-        let warnings = self.track_warnings(&entry, &rules)?;
+        let warnings = self
+            .track_warnings(&entry, &rules)?
+            .into_iter()
+            .filter_map(|warning| scoped(warning, path))
+            .collect();
         let text = edited(&self.repo, |doc| push_entry(doc, &entry, true))?;
         let available = self.available(&entry);
         Ok(ManifestChange {
@@ -567,13 +578,7 @@ impl Context {
         let warnings = self
             .track_warnings(&updated, &new_rules)?
             .into_iter()
-            .filter(|warning| {
-                let at = match warning {
-                    TrackWarning::MixedFile { path, .. } => path,
-                    TrackWarning::LinkOutsideHome { path, .. } => path,
-                };
-                at == path || path.contains(at) || at.contains(path)
-            })
+            .filter_map(|warning| scoped(warning, path))
             .collect();
         let text = edited(&self.repo, |doc| {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
@@ -961,7 +966,20 @@ impl Context {
                 });
             }
         }
-        for item in scan(entry, home)?.items {
+        let items = scan(entry, home)?.items;
+        let scripts: Vec<HomePath> = items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::File { .. }))
+            .filter(|item| is_script(&item.path.under(home)))
+            .map(|item| item.path.clone())
+            .collect();
+        if !scripts.is_empty() {
+            warnings.push(TrackWarning::Scripts {
+                path: entry.target.clone(),
+                scripts,
+            });
+        }
+        for item in items {
             let ItemKind::Symlink { target, .. } = &item.kind else {
                 continue;
             };
@@ -986,6 +1004,31 @@ impl Context {
         let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
         self.finish(txn)?;
         Ok(commit)
+    }
+}
+
+/// `warning` as it concerns tracking `path` inside a folder: scripts narrowed to those at or
+/// under it, other warnings kept when they're about it, inside it or around it.
+fn scoped(warning: TrackWarning, path: &HomePath) -> Option<TrackWarning> {
+    let near = |at: &HomePath| at == path || path.contains(at) || at.contains(path);
+    match warning {
+        TrackWarning::Scripts { scripts, .. } => {
+            let scripts: Vec<HomePath> = scripts
+                .into_iter()
+                .filter(|script| script == path || path.contains(script))
+                .collect();
+            (!scripts.is_empty()).then(|| TrackWarning::Scripts {
+                path: path.clone(),
+                scripts,
+            })
+        }
+        TrackWarning::MixedFile { path: ref at, .. }
+        | TrackWarning::LinkOutsideHome { path: ref at, .. }
+            if !near(at) =>
+        {
+            None
+        }
+        other => Some(other),
     }
 }
 
@@ -2121,6 +2164,46 @@ include = ["settings.json", "old.json"]
         assert!(matches!(trash, Err(Error::TargetDenied(_))), "{trash:?}");
         assert!(matches!(inside, Err(Error::TargetDenied(_))), "{inside:?}");
         assert_eq!(last_entry(&f).target, home("~/.cargo"));
+    }
+
+    #[test]
+    fn tracking_scripts_warns_with_the_scripts_it_takes() {
+        let f = setup();
+        f.live(".dots/rc.toml", "x")
+            .live(".dots/bin/run.sh", "x")
+            .live(".dots/hooks/pre", "#!/bin/sh\n");
+
+        let outcome = ctx(&f).track(&home("~/.dots"), &profile("base")).unwrap();
+
+        assert!(
+            outcome.warnings.contains(&TrackWarning::Scripts {
+                path: home("~/.dots"),
+                scripts: vec![home("~/.dots/bin/run.sh"), home("~/.dots/hooks/pre")],
+            }),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+
+    #[test]
+    fn opting_in_warns_only_about_the_scripts_inside_the_path() {
+        let f = setup();
+        f.live(".config/app/a.sh", "x")
+            .live(".config/app/skills/deploy/run.sh", "x")
+            .live(".config/app/skills/deploy/SKILL.md", "x");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+
+        let outcome = ctx(&f)
+            .track(&home("~/.config/app/skills/deploy"), &profile("base"))
+            .unwrap();
+
+        assert_eq!(
+            outcome.warnings,
+            [TrackWarning::Scripts {
+                path: home("~/.config/app/skills/deploy"),
+                scripts: vec![home("~/.config/app/skills/deploy/run.sh")],
+            }]
+        );
     }
 
     #[test]

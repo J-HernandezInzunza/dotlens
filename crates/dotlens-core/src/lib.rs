@@ -19,6 +19,7 @@ pub mod recipes;
 pub mod restore;
 pub mod rules;
 pub mod scan;
+mod scripts;
 pub mod secrets;
 pub mod setup;
 pub mod state;
