@@ -77,6 +77,12 @@ pub(crate) fn restore(
         ));
     }
 
+    if !choice.merge.is_empty() && !ctx.merge_tool_set()? {
+        writeln!(
+            term.out,
+            "If git can't merge a file on its own, it opens a merge tool. None is set, so git picks one from its own list (opendiff on macOS). To choose: git config --global merge.tool <tool>\n"
+        )?;
+    }
     let mut merged: Vec<Merged> = Vec::new();
     for (file, action) in &picks {
         if *action == Action::Merge {
