@@ -1,0 +1,40 @@
+# Written by dotlens's release workflow from packaging/homebrew/dotlens.rb.in; edit it there.
+class Dotlens < Formula
+  desc "See your dotfiles before you sync them"
+  homepage "https://github.com/J-HernandezInzunza/dotlens"
+  version "@VERSION@"
+  license "MIT"
+
+  # dotlens runs git for every change it records.
+  uses_from_macos "git"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/J-HernandezInzunza/dotlens/releases/download/v#{version}/dotlens-#{version}-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256_aarch64-apple-darwin@" # aarch64-apple-darwin
+    end
+    on_intel do
+      url "https://github.com/J-HernandezInzunza/dotlens/releases/download/v#{version}/dotlens-#{version}-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256_x86_64-apple-darwin@" # x86_64-apple-darwin
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/J-HernandezInzunza/dotlens/releases/download/v#{version}/dotlens-#{version}-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256_aarch64-unknown-linux-gnu@" # aarch64-unknown-linux-gnu
+    end
+    on_intel do
+      url "https://github.com/J-HernandezInzunza/dotlens/releases/download/v#{version}/dotlens-#{version}-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256_x86_64-unknown-linux-gnu@" # x86_64-unknown-linux-gnu
+    end
+  end
+
+  def install
+    bin.install "dotlens"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/dotlens --version")
+  end
+end
