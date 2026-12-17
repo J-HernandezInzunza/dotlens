@@ -2,12 +2,15 @@
 //! offered actions and what a capture or restore run does with it by default. No display
 //! strings; the CLI, the TUI and the desktop app word it themselves.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::compare::{Action, State};
 use crate::context::{Context, FileStatus, Status};
 use crate::machine::MachineName;
-use crate::paths::ProfileName;
+use crate::paths::{HomePath, ProfileName};
+use crate::scan::scan;
 use crate::{Error, Result, git};
 
 /// The main screen.
@@ -20,8 +23,7 @@ pub struct Overview {
     pub restore: Vec<Row>,
     /// Changed on both sides; the user always chooses.
     pub conflicts: Vec<Row>,
-    /// New files waiting for a track or ignore decision.
-    pub undecided: Vec<Row>,
+    pub undecided: Undecided,
     pub in_sync: Vec<Row>,
 }
 
@@ -54,6 +56,99 @@ pub struct Row {
     pub restore: Option<Action>,
 }
 
+/// What waits for a track or ignore decision: new files in folders tracked as a whole, then
+/// folders a recipe suggests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Undecided {
+    pub groups: Vec<NewFiles>,
+    pub suggested: Vec<Suggested>,
+}
+
+/// New files under one first folder below their tracked folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewFiles {
+    /// `None` for files directly in the tracked folder.
+    pub folder: Option<HomePath>,
+    pub files: Vec<Row>,
+}
+
+/// A folder the entry's recipe offers, here and not tracked or ignored yet, with the files
+/// tracking it would take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Suggested {
+    pub profile: ProfileName,
+    /// The tracked folder the suggestion belongs to.
+    pub entry: HomePath,
+    pub folder: HomePath,
+    pub recipe: String,
+    pub files: Vec<HomePath>,
+}
+
+/// A decision on one file, not saved yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Track,
+    Ignore,
+}
+
+/// Unsaved choices by path. Choosing a folder is choosing each file in it.
+pub type Choices = BTreeMap<HomePath, Choice>;
+
+/// What's chosen among a folder's files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ChoiceSummary {
+    pub track: usize,
+    pub ignore: usize,
+    pub open: usize,
+}
+
+/// How a folder row is marked: nothing chosen, all chosen to track, all chosen to ignore, or
+/// anything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    None,
+    Track,
+    Ignore,
+    Mixed,
+}
+
+impl ChoiceSummary {
+    pub fn of<'a>(files: impl IntoIterator<Item = &'a HomePath>, choices: &Choices) -> Self {
+        let mut summary = ChoiceSummary::default();
+        for file in files {
+            match choices.get(file) {
+                Some(Choice::Track) => summary.track += 1,
+                Some(Choice::Ignore) => summary.ignore += 1,
+                None => summary.open += 1,
+            }
+        }
+        summary
+    }
+
+    pub fn mark(&self) -> Mark {
+        match (self.track, self.ignore, self.open) {
+            (0, 0, _) => Mark::None,
+            (_, 0, 0) => Mark::Track,
+            (0, _, 0) => Mark::Ignore,
+            _ => Mark::Mixed,
+        }
+    }
+}
+
+impl NewFiles {
+    pub fn summary(&self, choices: &Choices) -> ChoiceSummary {
+        ChoiceSummary::of(self.files.iter().map(|row| &row.file.path), choices)
+    }
+}
+
+impl Suggested {
+    pub fn summary(&self, choices: &Choices) -> ChoiceSummary {
+        ChoiceSummary::of(&self.files, choices)
+    }
+}
+
 impl Overview {
     /// Sorts `status` into panels. Reads git for the header's upstream counts, nothing else.
     pub fn new(ctx: &Context, status: &Status) -> Result<Overview> {
@@ -67,7 +162,7 @@ impl Overview {
             capture: Vec::new(),
             restore: Vec::new(),
             conflicts: Vec::new(),
-            undecided: Vec::new(),
+            undecided: Undecided::default(),
             in_sync: Vec::new(),
         };
         for file in &status.files {
@@ -79,7 +174,22 @@ impl Overview {
             };
             let panel = match file.state {
                 State::Clean { .. } => &mut view.in_sync,
-                State::Untracked if row.capture.is_none() => &mut view.undecided,
+                State::Untracked if row.capture.is_none() => {
+                    let folder = first_folder(ctx, &row.file.path);
+                    match view
+                        .undecided
+                        .groups
+                        .iter_mut()
+                        .find(|g| g.folder == folder)
+                    {
+                        Some(group) => group.files.push(row),
+                        None => view.undecided.groups.push(NewFiles {
+                            folder,
+                            files: vec![row],
+                        }),
+                    }
+                    continue;
+                }
                 State::ChangedHere { .. } | State::DeletedHere | State::Untracked => {
                     &mut view.capture
                 }
@@ -91,8 +201,54 @@ impl Overview {
             panel.push(row);
         }
         view.header.in_sync = view.in_sync.len();
+        view.undecided.suggested = suggested(ctx)?;
         Ok(view)
     }
+}
+
+/// The first folder below the tracked folder holding `path`; `None` for a file directly in it.
+fn first_folder(ctx: &Context, path: &HomePath) -> Option<HomePath> {
+    let entry = ctx.entry_containing(path)?;
+    let inside = &path.relative()[entry.target.relative().len() + 1..];
+    let (first, _) = inside.split_once('/')?;
+    HomePath::try_from(format!("{}/{first}", entry.target)).ok()
+}
+
+/// Each entry's recipe folders that exist here, aren't tracked, and hold files a scan would
+/// take once the folder is opted in.
+fn suggested(ctx: &Context) -> Result<Vec<Suggested>> {
+    let mut suggested = Vec::new();
+    let entries = ctx
+        .manifest()
+        .entries
+        .iter()
+        .filter(|entry| ctx.config().profiles.contains(&entry.profile));
+    for entry in entries {
+        let Some(pin) = &entry.recipe else { continue };
+        for folder in ctx.available(entry) {
+            let inside = &folder.relative()[entry.target.relative().len() + 1..];
+            // The entry's ignore list still applies: ignored files leave the suggestion, and a
+            // folder with nothing left isn't suggested.
+            let mut opted_in = entry.clone();
+            opted_in.added.push(format!("{inside}/"));
+            let files: Vec<HomePath> = scan(&opted_in, &ctx.env().home)?
+                .items
+                .into_iter()
+                .map(|item| item.path)
+                .filter(|path| folder.contains(path))
+                .collect();
+            if !files.is_empty() {
+                suggested.push(Suggested {
+                    profile: entry.profile.clone(),
+                    entry: entry.target.clone(),
+                    folder,
+                    recipe: pin.name.to_string(),
+                    files,
+                });
+            }
+        }
+    }
+    Ok(suggested)
 }
 
 /// A new file is captured without asking when it's its entry's whole target (chosen when it was
@@ -167,10 +323,10 @@ ignore = []
 "#;
 
     /// A row as the tests compare it: path, offered actions, capture default, restore default.
-    type Summary = (String, Vec<Action>, Option<Action>, Option<Action>);
+    type Brief = (String, Vec<Action>, Option<Action>, Option<Action>);
     type Expected = (&'static str, Vec<Action>, Option<Action>, Option<Action>);
 
-    fn rows(rows: &[Row]) -> Vec<Summary> {
+    fn rows(rows: &[Row]) -> Vec<Brief> {
         rows.iter()
             .map(|row| {
                 (
@@ -183,7 +339,7 @@ ignore = []
             .collect()
     }
 
-    fn expect(expected: Vec<Expected>) -> Vec<Summary> {
+    fn expect(expected: Vec<Expected>) -> Vec<Brief> {
         expected
             .into_iter()
             .map(|(path, actions, capture, restore)| (path.to_string(), actions, capture, restore))
@@ -293,8 +449,10 @@ ignore = []
                 ),
             ])
         );
+        assert_eq!(view.undecided.groups.len(), 1);
+        assert_eq!(view.undecided.groups[0].folder, None);
         assert_eq!(
-            rows(&view.undecided),
+            rows(&view.undecided.groups[0].files),
             expect(vec![(".config/app/new", vec![Track, Ignore], None, None)])
         );
         assert_eq!(
@@ -368,5 +526,154 @@ ignore = []
                 behind: 1
             })
         );
+    }
+
+    fn home(path: &str) -> HomePath {
+        HomePath::try_from(path.to_string()).unwrap()
+    }
+
+    #[test]
+    fn new_files_group_by_their_first_folder_below_the_tracked_one() {
+        let manifest =
+            format!("{MANIFEST}[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/other\"\n");
+        let fx = Fixture::new(&manifest, &["base"]);
+        for path in [
+            ".config/app/top.toml",
+            ".config/app/themes/dark.toml",
+            ".config/app/themes/deep/night.toml",
+            ".config/app/keys/main.toml",
+            ".config/app/zz.toml",
+            ".config/other/themes/light.toml",
+        ] {
+            fx.live(path, "x");
+        }
+
+        let groups: Vec<(Option<String>, Vec<String>)> = overview(&fx)
+            .undecided
+            .groups
+            .iter()
+            .map(|group| {
+                (
+                    group.folder.as_ref().map(|f| f.to_string()),
+                    group
+                        .files
+                        .iter()
+                        .map(|row| row.file.path.to_string())
+                        .collect(),
+                )
+            })
+            .collect();
+
+        let group = |folder: Option<&str>, files: &[&str]| {
+            (
+                folder.map(String::from),
+                files.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            groups,
+            [
+                group(
+                    Some("~/.config/app/keys"),
+                    &["~/.config/app/keys/main.toml"]
+                ),
+                group(
+                    Some("~/.config/app/themes"),
+                    &[
+                        "~/.config/app/themes/dark.toml",
+                        "~/.config/app/themes/deep/night.toml"
+                    ]
+                ),
+                group(None, &["~/.config/app/top.toml", "~/.config/app/zz.toml"]),
+                group(
+                    Some("~/.config/other/themes"),
+                    &["~/.config/other/themes/light.toml"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recipe_suggests_its_folders_that_exist_here_with_their_files() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".pi/agent/prompts/review.md", "x");
+        fx.live(".pi/agent/prompts/deep/draft.md", "x");
+        // Left out by the built-in lists, so not part of what tracking the folder takes.
+        fx.live(".pi/agent/prompts/.DS_Store", "x");
+
+        let suggested = overview(&fx).undecided.suggested;
+
+        assert_eq!(
+            suggested,
+            [Suggested {
+                profile: ProfileName::try_from("base".to_string()).unwrap(),
+                entry: home("~/.pi/agent"),
+                folder: home("~/.pi/agent/prompts"),
+                recipe: "pi".into(),
+                files: vec![
+                    home("~/.pi/agent/prompts/deep/draft.md"),
+                    home("~/.pi/agent/prompts/review.md"),
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn folders_opted_in_ignored_missing_or_empty_are_not_suggested() {
+        let manifest = MANIFEST.replace(
+            "include = [\"settings.json\"]\nignore = []",
+            "include = [\"settings.json\"]\nadded = [\"prompts/\"]\nignore = [\"/themes/\"]",
+        );
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".pi/agent/prompts/review.md", "x");
+        fx.live(".pi/agent/themes/dark.json", "x");
+        assert!(overview(&fx).undecided.suggested.is_empty());
+
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".pi/agent/themes/.DS_Store", "x");
+        assert!(
+            overview(&fx).undecided.suggested.is_empty(),
+            "nothing to take"
+        );
+    }
+
+    #[test]
+    fn ignored_files_leave_a_suggested_folder() {
+        let manifest = MANIFEST.replace("ignore = []", "ignore = [\"/prompts/review.md\"]");
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".pi/agent/prompts/review.md", "x");
+        fx.live(".pi/agent/prompts/draft.md", "x");
+
+        let suggested = overview(&fx).undecided.suggested;
+
+        assert_eq!(suggested.len(), 1);
+        assert_eq!(suggested[0].files, [home("~/.pi/agent/prompts/draft.md")]);
+    }
+
+    #[test]
+    fn a_summary_counts_choices_and_marks_the_folder() {
+        let files = [home("~/a/1"), home("~/a/2"), home("~/a/3")];
+        let summary = |choices: &[(usize, Choice)]| {
+            let choices: Choices = choices
+                .iter()
+                .map(|(i, choice)| (files[*i].clone(), *choice))
+                .collect();
+            let summary = ChoiceSummary::of(&files, &choices);
+            (summary.track, summary.ignore, summary.open, summary.mark())
+        };
+        use Choice as C;
+
+        assert_eq!(summary(&[]), (0, 0, 3, Mark::None));
+        let all = [(0, C::Track), (1, C::Track), (2, C::Track)];
+        assert_eq!(summary(&all), (3, 0, 0, Mark::Track));
+        let all = [(0, C::Ignore), (1, C::Ignore), (2, C::Ignore)];
+        assert_eq!(summary(&all), (0, 3, 0, Mark::Ignore));
+        assert_eq!(summary(&[(1, C::Track)]), (1, 0, 2, Mark::Mixed));
+        assert_eq!(summary(&[(1, C::Ignore)]), (0, 1, 2, Mark::Mixed));
+        let both = [(0, C::Track), (1, C::Ignore), (2, C::Track)];
+        assert_eq!(summary(&both), (2, 1, 0, Mark::Mixed));
+        // A choice for a path outside the folder doesn't count.
+        let outside: Choices = [(home("~/b"), C::Track)].into();
+        assert_eq!(ChoiceSummary::of(&files, &outside).mark(), Mark::None);
     }
 }

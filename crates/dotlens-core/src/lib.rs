@@ -45,4 +45,7 @@ pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
 pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackWarning};
-pub use view::{Header, Overview, Row, Upstream};
+pub use view::{
+    Choice, ChoiceSummary, Choices, Header, Mark, NewFiles, Overview, Row, Suggested, Undecided,
+    Upstream,
+};

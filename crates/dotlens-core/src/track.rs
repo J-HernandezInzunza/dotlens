@@ -250,7 +250,7 @@ impl Context {
     }
 
     /// The entry's recipe folders that exist here and that it doesn't track yet.
-    fn available(&self, entry: &Entry) -> Vec<HomePath> {
+    pub(crate) fn available(&self, entry: &Entry) -> Vec<HomePath> {
         let Some(pin) = &entry.recipe else {
             return Vec::new();
         };
