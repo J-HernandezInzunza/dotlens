@@ -8,3 +8,4 @@ Data repo ~/dotfiles · machine laptop · profiles base
 
 To restore, with `dotlens restore`:
   ~/.zshrc  not on this machine yet
+  Or keep this machine's: dotlens capture --keep-live <path>

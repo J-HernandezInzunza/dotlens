@@ -3,13 +3,16 @@
 
 use serde::Serialize;
 
-use crate::Result;
+use std::path::Path;
+
 use crate::compare::FileState;
 use crate::content::{Content, read_live};
 use crate::context::{Context, FileStatus};
+use crate::manifest::{MANIFEST_FILE, Manifest};
+use crate::merge::MergeItem;
 use crate::paths::Mode;
-use crate::restore::Merged;
 use crate::secrets::mask_lines;
+use crate::{Result, fs_util};
 use similar::{ChangeTag, TextDiff};
 
 /// Lines of unchanged text shown around each change.
@@ -97,19 +100,32 @@ impl Context {
         Ok(diff_contents(&file.repo_path, old, new))
     }
 
-    /// What restoring a merge result would change in `file`'s live copy.
-    pub fn diff_merged(&self, file: &FileStatus, merged: &Merged) -> Result<FileDiff> {
-        let live = read_live(&file.path.under(&self.env.home))?;
-        let mode = match &merged.live {
-            FileState::File { mode, .. } => *mode,
-            FileState::Symlink { .. } => Mode::from_bits(0o644),
-        };
-        let result = Content::File(merged.content.clone(), mode);
-        Ok(diff_contents(&file.repo_path, &live, &result))
+    /// What a merge changes on each side: this machine's file to the result (what lands here),
+    /// and the data repo's version to the result (what the other machines get).
+    pub fn diff_merge(&self, item: &MergeItem) -> Result<(FileDiff, FileDiff)> {
+        let live = read_live(&item.path.under(&self.env.home))?;
+        let mut snapshot = read_live(&self.repo.join(&item.repo_path))?;
+        if let (Content::File(_, mode), FileState::File { mode: stored, .. }) =
+            (&mut snapshot, &item.snapshot)
+        {
+            *mode = *stored;
+        }
+        let result = Content::File(item.content.clone(), item.write_mode());
+        Ok((
+            diff_contents(&item.repo_path, &live, &result),
+            diff_contents(&item.repo_path, &snapshot, &result),
+        ))
     }
 }
 
-fn diff_contents(repo_path: &str, old: &Content, new: &Content) -> FileDiff {
+/// The change to `dotlens.toml`: its text in the repo now to `new`.
+pub(crate) fn manifest_diff(repo: &Path, new: &str) -> Result<FileDiff> {
+    let old = fs_util::read(&Manifest::path(repo))?;
+    let text = |text: &str| Content::File(text.as_bytes().to_vec(), Mode::from_bits(0o644));
+    Ok(diff_contents(MANIFEST_FILE, &text(&old), &text(new)))
+}
+
+pub(crate) fn diff_contents(repo_path: &str, old: &Content, new: &Content) -> FileDiff {
     let (old_side, old_text) = side(old);
     let (new_side, new_text) = side(new);
     let hunks = match (old_text, new_text) {
@@ -381,8 +397,9 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_result_diffs_against_the_live_file() {
+    fn a_merge_diffs_both_sides_against_the_result() {
         use crate::context::tests::Fixture;
+        use crate::restore::Merged;
 
         let fx = Fixture::new(
             "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n",
@@ -395,11 +412,14 @@ mod tests {
         let merged = Merged {
             repo_path: "base/.zshrc".into(),
             live: file.live.clone().unwrap(),
+            snapshot: file.snapshot.clone().unwrap(),
             content: b"A\nB\n".to_vec(),
         };
+        let plan = ctx.plan_merge(&[merged]).unwrap();
 
-        let diff = ctx.diff_merged(&file, &merged).unwrap();
+        let (here, there) = ctx.diff_merge(&plan.items()[0]).unwrap();
 
-        assert_eq!(lines(&diff), [" A", "-b", "+B"]);
+        assert_eq!(lines(&here), [" A", "-b", "+B"]);
+        assert_eq!(lines(&there), ["-a", "+A", " B"]);
     }
 }

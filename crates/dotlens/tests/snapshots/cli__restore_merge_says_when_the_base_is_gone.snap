@@ -4,8 +4,22 @@ expression: "run.out.replace(lost.trim(), \"[id]\")"
 ---
 ~/.zshrc: the version both machines last agreed on (commit [id]) is no longer in the data repo, so this merge can only compare the two versions. Check the result.
 
-Write onto this machine, after a backup:
+Merge: write onto this machine, after a backup, and capture into the data repo:
 
-  ~/.zshrc  merges this machine's and the data repo's versions
+  ~/.zshrc  changed here and on laptop
+    This machine's file → the merge:
+    (no change)
+    laptop's version → the merge:
+    @@ -1,5 +1,5 @@
+    -one
+    +ONE
+     two
+     three
+     four
+    -FIVE
+    +five
+    Not in the merge:
+      one  (from laptop)
+      FIVE  (from laptop)
 
-Restored 1 file. Backup 20251206T054640Z; put it back with `dotlens undo`.
+Merged and captured 1 file. Backup 20251206T054640Z; put it back with `dotlens undo`.

@@ -96,8 +96,9 @@ pub enum Action {
     CaptureDeletion,
     /// Delete the live file, after a backup.
     DeleteHere,
-    /// Put the last synced version back into the data repo after another machine deleted it.
-    Recapture,
+    /// Keep this machine's version over the data repo's: settles a conflict, or declines a
+    /// change, deletion or new file from another machine (a file missing here is removed from
+    /// the repo). Other machines get this version on their next restore.
     KeepLive,
     TakeSnapshot,
     Merge,
@@ -109,12 +110,12 @@ impl State {
         use Action::*;
         match self {
             State::Clean { .. } => &[],
-            State::MissingHere => &[Restore],
+            State::MissingHere => &[Restore, KeepLive],
             State::Untracked => &[Track, Ignore],
             State::ChangedHere { .. } => &[Capture],
             State::DeletedHere => &[CaptureDeletion, Restore],
-            State::ChangedThere { .. } => &[Restore],
-            State::DeletedThere => &[DeleteHere, Recapture],
+            State::ChangedThere { .. } => &[Restore, KeepLive],
+            State::DeletedThere => &[DeleteHere, KeepLive],
             State::Conflict {
                 mergeable: true, ..
             } => &[KeepLive, TakeSnapshot, Merge],
@@ -408,15 +409,15 @@ mod tests {
         };
 
         assert_eq!(State::Clean { record_base: true }.actions(), []);
-        assert_eq!(State::MissingHere.actions(), [Restore]);
+        assert_eq!(State::MissingHere.actions(), [Restore, KeepLive]);
         assert_eq!(State::Untracked.actions(), [Track, Ignore]);
         assert_eq!(State::ChangedHere { mode_only: true }.actions(), [Capture]);
         assert_eq!(State::DeletedHere.actions(), [CaptureDeletion, Restore]);
         assert_eq!(
             State::ChangedThere { mode_only: false }.actions(),
-            [Restore]
+            [Restore, KeepLive]
         );
-        assert_eq!(State::DeletedThere.actions(), [DeleteHere, Recapture]);
+        assert_eq!(State::DeletedThere.actions(), [DeleteHere, KeepLive]);
         assert_eq!(conflict(true).actions(), [KeepLive, TakeSnapshot, Merge]);
         assert_eq!(conflict(false).actions(), [KeepLive, TakeSnapshot]);
     }
@@ -481,6 +482,21 @@ mod tests {
 
             let already = base.as_ref() == Some(&live);
             prop_assert_eq!(state, State::Clean { record_base: !already });
+        }
+
+        #[test]
+        fn anything_coming_in_from_elsewhere_can_be_declined(
+            live in any_side(), snapshot in any_side(), base in any_base()
+        ) {
+            let state = classify(live.as_ref(), snapshot.as_ref(), base_of(&base));
+
+            let incoming = state.actions().contains(&Action::Restore)
+                || state.actions().contains(&Action::DeleteHere)
+                || state.actions().contains(&Action::TakeSnapshot);
+            let deleted_here = state == State::DeletedHere;
+            if incoming && !deleted_here {
+                prop_assert!(state.actions().contains(&Action::KeepLive), "{state:?}");
+            }
         }
 
         #[test]

@@ -32,7 +32,7 @@ pub(crate) fn state(file: &FileStatus) -> String {
             mode(mode_only)
         ),
         State::Conflict { mode_only, .. } => {
-            format!("{}changed here and in the data repo", mode(mode_only))
+            format!("{}changed here and {}", mode(mode_only), there())
         }
     }
 }
@@ -94,6 +94,12 @@ pub(crate) fn diff(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+/// The change to `dotlens.toml`, under its own heading.
+pub(crate) fn manifest(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> {
+    writeln!(out, "\nIn the data repo's dotlens.toml:")?;
+    self::diff(out, diff)
 }
 
 /// A hunk range as git writes it: the length only when it isn't 1.

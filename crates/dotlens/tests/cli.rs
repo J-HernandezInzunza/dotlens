@@ -733,6 +733,30 @@ fn capture_leaves_conflicts_alone_unless_told_to_keep_live() {
 }
 
 #[test]
+fn keep_live_on_a_folder_removes_a_file_new_elsewhere_only_when_named() {
+    let fx = every_state();
+    let only_there = fx.repo.join("base/.config/app/only-there.toml");
+
+    fx.ok(&["capture", "--yes", "--keep-live", "~/.config/app"]);
+    assert!(
+        only_there.exists(),
+        "a folder doesn't remove another machine's new files"
+    );
+    assert_eq!(
+        fs::read_to_string(fx.repo.join("base/.config/app/theirs.toml")).unwrap(),
+        "b = 1\n"
+    );
+
+    fx.ok(&[
+        "capture",
+        "--yes",
+        "--keep-live",
+        "~/.config/app/only-there.toml",
+    ]);
+    assert!(!only_there.exists());
+}
+
+#[test]
 fn capture_of_an_untracked_path_is_an_error() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".bashrc", "x\n");
@@ -799,13 +823,60 @@ fn restore_merge_writes_a_clean_merge() {
     fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
     fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
 
+    let commits = fx.commits();
+
     let out = fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
 
     insta::assert_snapshot!(out);
+    let both = "ONE\ntwo\nthree\nfour\nFIVE\n";
+    assert_eq!(fx.read_live(".zshrc").unwrap(), both);
     assert_eq!(
-        fx.read_live(".zshrc").unwrap(),
-        "ONE\ntwo\nthree\nfour\nFIVE\n"
+        fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
+        both
     );
+    assert_eq!(
+        fx.commits(),
+        commits + 1,
+        "written here and captured in one commit"
+    );
+    assert!(fx.ok(&["status"]).contains("Everything is in sync"));
+}
+
+#[test]
+fn restore_merge_names_the_lines_the_merge_drops() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\n");
+    fx.ok(&["capture", "--yes"]);
+    fx.live(".zshrc", "one\nmine\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\nlaptop\n");
+    let env = keeping_mine(&fx);
+
+    let run = run_cli(
+        &env,
+        &env.home,
+        &["restore", "--yes", "--merge", "~/.zshrc"],
+        None,
+        fx.dir.path(),
+    );
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    assert_eq!(fx.read_live(".zshrc").unwrap(), "one\nmine\n");
+}
+
+/// A `git` whose merge tool keeps this machine's side, so a conflict resolves without a person.
+fn keeping_mine(fx: &Fixture) -> Env {
+    let git = fx.dir.path().join("git-keeping-mine");
+    let script = r#"#!/bin/sh
+export GIT_CONFIG_PARAMETERS="'merge.tool=mine' 'mergetool.mine.cmd=cp \"\$LOCAL\" \"\$MERGED\"' 'mergetool.mine.trustexitcode=true'"
+exec git "$@"
+"#;
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    Env {
+        git,
+        ..fx.env.clone()
+    }
 }
 
 #[test]
@@ -821,18 +892,7 @@ fn restore_merge_says_when_the_base_is_gone() {
     fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
     fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
 
-    // A merge tool that keeps this machine's side, so the conflict resolves without a person.
-    let git = fx.dir.path().join("git-keeping-mine");
-    let script = r#"#!/bin/sh
-export GIT_CONFIG_PARAMETERS="'merge.tool=mine' 'mergetool.mine.cmd=cp \"\$LOCAL\" \"\$MERGED\"' 'mergetool.mine.trustexitcode=true'"
-exec git "$@"
-"#;
-    fs::write(&git, script).unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let env = Env {
-        git,
-        ..fx.env.clone()
-    };
+    let env = keeping_mine(&fx);
 
     let run = run_cli(
         &env,
@@ -882,6 +942,30 @@ fn undo_puts_back_what_the_last_restore_replaced() {
         "d = 1\n"
     );
     assert_eq!(fx.read_live(".config/app/only-there.toml"), None);
+}
+
+#[test]
+fn undo_of_a_merge_says_the_data_repo_keeps_the_merge() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
+    fx.ok(&["capture", "--yes"]);
+    fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
+    fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+
+    let list = fx.ok(&["undo", "--list"]);
+    let out = fx.ok(&["undo", "--yes"]);
+
+    assert!(list.contains("  merge  1 file"), "{list}");
+    insta::assert_snapshot!(out);
+    assert_eq!(
+        fx.read_live(".zshrc").unwrap(),
+        "ONE\ntwo\nthree\nfour\nfive\n"
+    );
+    assert!(
+        fx.ok(&["status"])
+            .contains("changed here and in the data repo")
+    );
 }
 
 #[test]

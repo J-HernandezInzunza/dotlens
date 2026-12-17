@@ -1,0 +1,12 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: kept
+---
+Capture into the data repo:
+
+  ~/.zshrc  changed on laptop; keeps this machine's version
+    @@ -1 +1 @@
+    -export A=from-laptop
+    +export A=1
+
+Captured 1 file.

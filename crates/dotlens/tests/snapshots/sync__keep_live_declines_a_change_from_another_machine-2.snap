@@ -1,0 +1,9 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: status
+---
+Data repo ~/dotfiles · machine laptop · profiles base
+
+To restore, with `dotlens restore`:
+  ~/.zshrc  changed on mini
+  Or keep this machine's: dotlens capture --keep-live <path>

@@ -111,9 +111,6 @@ pub enum Error {
     #[error("{action:?} isn't something restore does (`{repo_path}`)")]
     NotARestoreAction { repo_path: String, action: Action },
 
-    #[error("`{0}` was picked for a merge, but no merge result was given")]
-    MergeMissing(String),
-
     #[error("no complete backup named `{0}`")]
     BackupNotFound(String),
 

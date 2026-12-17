@@ -15,6 +15,14 @@ New folder ~/.config/app/dist (2 files): [t]rack all, [i]gnore the folder, [s]ki
 Ignore from now on:
   ~/.config/app/dist
 
+In the data repo's dotlens.toml:
+    @@ -9,3 +9,5 @@
+     [[entry]]
+     profile = "base"
+     target = "~/.config/app"
+    +include = [] # empty: everything in the folder
+    +ignore = ["/dist/"]
+
 Not part of this capture:
   2 new files in tracked folders (skipped)
 

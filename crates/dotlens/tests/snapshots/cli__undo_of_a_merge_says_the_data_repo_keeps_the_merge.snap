@@ -1,0 +1,16 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Put back what merge 20251206T054640Z replaced:
+
+  ~/.zshrc  the version from before the merge
+    @@ -2,4 +2,4 @@
+     two
+     three
+     four
+    -FIVE
+    +five
+    The data repo has a newer version since the merge (captured here, not pushed yet); after this, this machine differs from it.
+
+Put back 1 file.

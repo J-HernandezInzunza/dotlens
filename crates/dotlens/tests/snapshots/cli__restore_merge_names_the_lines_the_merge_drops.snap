@@ -1,0 +1,18 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: run.out
+---
+Merge: write onto this machine, after a backup, and capture into the data repo:
+
+  ~/.zshrc  changed here and on laptop
+    This machine's file → the merge:
+    (no change)
+    laptop's version → the merge:
+    @@ -1,2 +1,2 @@
+     one
+    -laptop
+    +mine
+    Not in the merge:
+      laptop  (from laptop)
+
+Merged and captured 1 file. Backup 20251206T054640Z; put it back with `dotlens undo`.

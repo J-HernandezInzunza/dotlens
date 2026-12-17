@@ -5,7 +5,7 @@ use std::io::Write;
 use dotlens_core::{Context, Entry, HomePath, ProfileName, TrackWarning};
 
 use crate::capture::{render_items, render_left_out};
-use crate::render::count;
+use crate::render::{self, count};
 use crate::{CliError, Terminal};
 
 pub(crate) fn track(
@@ -104,7 +104,8 @@ pub(crate) fn track(
 
     writeln!(term.out)?;
     render_items(term.out, &view)?;
-    render_left_out(term.out, &view)?;
+    render::manifest(term.out, plan.manifest())?;
+    render_left_out(term.out, "Left out:", &view.left_out)?;
     writeln!(term.out)?;
     let question = match view.items.len() {
         0 => format!("Track {target}?"),
@@ -259,6 +260,7 @@ pub(crate) fn untrack(
             writeln!(out, "  {removed}")?;
         }
     }
+    render::manifest(out, plan.manifest())?;
     writeln!(out)?;
     if !term.confirm(&format!("Stop tracking {path}?"), yes)? {
         writeln!(term.out, "Nothing changed.")?;

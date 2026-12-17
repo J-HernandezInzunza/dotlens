@@ -12,6 +12,7 @@ use crate::commit::Change;
 use crate::compare::{Action, State};
 use crate::content::{Content, read_live};
 use crate::context::Context;
+use crate::diff::{FileDiff, manifest_diff};
 use crate::manifest::{
     Entry, MANIFEST_FILE, Manifest, RecipePin, edited, edited_text, entry_table, push_entry,
     remove_entry, set_list, show_lists, with_modes,
@@ -58,6 +59,7 @@ pub struct TrackPlan {
     head: String,
     change: ManifestChange,
     capture: Option<(CapturePlan, CaptureView)>,
+    manifest: FileDiff,
 }
 
 impl TrackPlan {
@@ -80,8 +82,13 @@ impl TrackPlan {
         &self.change.available
     }
 
+    /// The change to `dotlens.toml`: the entry, and `[modes]` lines for captured files.
+    pub fn manifest(&self) -> &FileDiff {
+        &self.manifest
+    }
+
     /// The files captured with the change, with their diffs and what's left out; `None` when
-    /// `capture_on_track` is off.
+    /// `capture_on_track` is off. Its `manifest` is `None`: [`TrackPlan::manifest`] covers it.
     pub fn capture(&self) -> Option<&CaptureView> {
         self.capture.as_ref().map(|(_, view)| view)
     }
@@ -99,11 +106,17 @@ pub struct UntrackPlan {
     /// Snapshots of the entry in the data repo, removed in the same commit.
     removed: Vec<String>,
     removed_paths: Vec<HomePath>,
+    manifest: FileDiff,
 }
 
 impl UntrackPlan {
     pub fn entry(&self) -> &Entry {
         &self.entry
+    }
+
+    /// The change to `dotlens.toml`: the entry and its files' `[modes]` lines removed.
+    pub fn manifest(&self) -> &FileDiff {
+        &self.manifest
     }
 
     /// The files whose snapshots leave the data repo; the files here stay.
@@ -215,15 +228,35 @@ impl Context {
         let head = self.head()?;
         let change = self.change_for(target, profile)?;
         let capture = if capture {
-            Some(self.capture_after(&change.manifest, target)?)
+            let (plan, mut view) = self.capture_after(&change.manifest, target)?;
+            view.manifest = None;
+            Some((plan, view))
         } else {
             None
         };
+        let items = capture
+            .as_ref()
+            .map_or(&[] as &[CaptureItem], |(plan, _)| plan.items());
+        let manifest = manifest_diff(&self.repo, &self.track_text(&change, items)?)?;
         Ok(TrackPlan {
             head,
             change,
             capture,
+            manifest,
         })
+    }
+
+    /// `dotlens.toml` as tracking commits it: the change, and the captured files' `[modes]`
+    /// lines on top.
+    fn track_text(&self, change: &ManifestChange, items: &[CaptureItem]) -> Result<String> {
+        let modes: Vec<(&str, Option<Mode>)> = items
+            .iter()
+            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
+            .collect();
+        if modes.is_empty() {
+            return Ok(change.text.clone());
+        }
+        with_modes(&Manifest::path(&self.repo), &change.text, &modes)
     }
 
     /// A capture of the new files at or under `path`, as status reads them once `manifest` is
@@ -264,6 +297,7 @@ impl Context {
             head,
             change,
             capture,
+            manifest: _,
         } = plan;
         let mut txn = self.begin(Some(&head))?;
         let (items, adopt) = match &capture {
@@ -286,15 +320,7 @@ impl Context {
         paths.extend(items.iter().map(|item| item.repo_path.as_str()));
         self.check_repo_ready(&paths)?;
 
-        let modes: Vec<(&str, Option<Mode>)> = items
-            .iter()
-            .filter_map(|item| Some((item.repo_path.as_str(), item.mode_edit?)))
-            .collect();
-        let text = if modes.is_empty() {
-            change.text.clone()
-        } else {
-            with_modes(&Manifest::path(&self.repo), &change.text, &modes)?
-        };
+        let text = self.track_text(&change, items)?;
         let mut changes = vec![(MANIFEST_FILE, Change::Manifest(&text))];
         changes.extend(
             items
@@ -808,12 +834,14 @@ impl Context {
             })
             .collect::<std::result::Result<_, _>>()
             .expect("snapshot paths are home paths under their profile");
+        let manifest = manifest_diff(&self.repo, &text)?;
         Ok(UntrackPlan {
             head,
             entry,
             text,
             removed,
             removed_paths,
+            manifest,
         })
     }
 
@@ -1948,6 +1976,15 @@ include = ["settings.json", "old.json"]
             .collect();
         assert_eq!(items, ["base/.config/ghostty/config"]);
         assert_eq!(view.items[0].action, crate::Action::Track);
+        let lines = changed_lines(plan.manifest());
+        assert!(
+            lines.contains(&"+target = \"~/.config/ghostty\"".to_string()),
+            "{lines:?}"
+        );
+        assert_eq!(
+            view.manifest, None,
+            "the track plan's own lines cover dotlens.toml"
+        );
 
         let outcome = ctx(&f).apply_track(plan).unwrap();
 
@@ -2091,6 +2128,19 @@ include = ["settings.json", "old.json"]
         assert_eq!(suggested, [home("~/.pi/agent/themes")]);
     }
 
+    /// A diff's changed lines, marked `-` or `+`.
+    fn changed_lines(diff: &crate::FileDiff) -> Vec<String> {
+        diff.hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter_map(|line| match line.kind {
+                crate::LineKind::Context => None,
+                crate::LineKind::Removed => Some(format!("-{}", line.text)),
+                crate::LineKind::Added => Some(format!("+{}", line.text)),
+            })
+            .collect()
+    }
+
     #[test]
     fn untrack_removes_the_entry_and_its_snapshots_in_one_commit() {
         let manifest = format!("{MANIFEST}\n[modes]\n\"base/.config/app/run.sh\" = \"0700\"\n");
@@ -2113,6 +2163,15 @@ include = ["settings.json", "old.json"]
             git(&f.repo, &["rev-parse", "HEAD"]),
             before,
             "planning writes nothing"
+        );
+        let lines = changed_lines(plan.manifest());
+        assert!(
+            lines.contains(&"-target = \"~/.config/app\"".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"-\"base/.config/app/run.sh\" = \"0700\"".to_string()),
+            "{lines:?}"
         );
         let mut ctx = ctx(&f);
         ctx.apply_untrack(plan).unwrap();

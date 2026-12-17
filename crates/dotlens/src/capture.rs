@@ -3,8 +3,8 @@
 use std::io::Write;
 
 use dotlens_core::{
-    Action, CaptureView, Context, FileStatus, HomePath, LeftOutReason, Overview, Pick, State,
-    Warning,
+    Action, CaptureView, Context, FileStatus, HomePath, LeftOutEntry, LeftOutReason, Overview,
+    Pick, State, Warning,
 };
 
 use crate::render::{self, count};
@@ -14,7 +14,7 @@ use crate::{CliError, Terminal};
 pub(crate) struct Choice {
     /// Only these (each a file or a folder holding files); empty for everything.
     pub(crate) paths: Vec<HomePath>,
-    /// Conflicts and deletions elsewhere to settle by keeping this machine's version.
+    /// Conflicts and changes from elsewhere to settle by keeping this machine's version.
     pub(crate) keep_live: Vec<HomePath>,
 }
 
@@ -36,7 +36,7 @@ pub(crate) fn capture(
     let in_scope =
         |file: &FileStatus| scope.is_empty() || scope.iter().any(|path| covers(path, &file.path));
     let named = |file: &FileStatus| choice.paths.contains(&file.path);
-    let kept = |file: &FileStatus| choice.keep_live.iter().any(|path| covers(path, &file.path));
+    let kept = |file: &FileStatus| choice.keep_live.iter().any(|path| keeps(path, file));
 
     let overview = Overview::new(ctx, &status);
 
@@ -47,13 +47,8 @@ pub(crate) fn capture(
     for row in overview.rows() {
         let file = &row.file;
         match file.state {
-            State::Conflict { .. } | State::DeletedThere if kept(file) => {
-                let action = if file.state == State::DeletedThere {
-                    Action::Recapture
-                } else {
-                    Action::KeepLive
-                };
-                picks.push((file, action));
+            _ if kept(file) && file.state.actions().contains(&Action::KeepLive) => {
+                picks.push((file, Action::KeepLive));
             }
             _ if !in_scope(file) => {}
             // A new file waiting for a decision is asked about below, unless named outright.
@@ -149,7 +144,10 @@ pub(crate) fn capture(
         }
     }
     if let Some(view) = &view {
-        render_left_out(out, view)?;
+        if let Some(manifest) = &view.manifest {
+            render::manifest(out, manifest)?;
+        }
+        render_left_out(out, "Left out:", &view.left_out)?;
     }
 
     let mut not_now = Vec::new();
@@ -234,6 +232,12 @@ fn ask_until(term: &mut Terminal, question: &str, choices: &[&str]) -> Result<St
     }
 }
 
+/// Whether `--keep-live path` reaches `file`. Removing a file another machine added takes its
+/// exact path; naming a folder doesn't remove them.
+fn keeps(path: &HomePath, file: &FileStatus) -> bool {
+    path == &file.path || (file.state != State::MissingHere && path.contains(&file.path))
+}
+
 /// Every named path must be tracked on this machine, and every `--keep-live` path must have
 /// something to keep.
 fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(), CliError> {
@@ -248,13 +252,12 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
         }
     }
     for path in &choice.keep_live {
-        let any = files.iter().any(|file| {
-            covers(path, &file.path)
-                && matches!(file.state, State::Conflict { .. } | State::DeletedThere)
-        });
+        let any = files
+            .iter()
+            .any(|file| keeps(path, file) && file.state.actions().contains(&Action::KeepLive));
         if !any {
             return Err(CliError::Message(format!(
-                "--keep-live {path}: nothing there is changed on both sides or deleted elsewhere"
+                "--keep-live {path}: nothing there is changed elsewhere or on both sides"
             )));
         }
     }
@@ -293,8 +296,10 @@ pub(crate) fn render_items(out: &mut dyn Write, view: &CaptureView) -> Result<()
         let mut note = match item.action {
             Action::Track => "new".to_string(),
             Action::CaptureDeletion => "deleted here; removes it from the data repo".into(),
-            Action::KeepLive => "keeps this machine's version".into(),
-            Action::Recapture => format!("{}; keeps it", render::state(file)),
+            Action::KeepLive if file.live.is_none() => {
+                format!("{}; removes it from the data repo", render::state(file))
+            }
+            Action::KeepLive => format!("{}; keeps this machine's version", render::state(file)),
             _ => render::state(file),
         };
         for warning in &item.warnings {
@@ -311,13 +316,18 @@ pub(crate) fn render_items(out: &mut dyn Write, view: &CaptureView) -> Result<()
     Ok(())
 }
 
-/// Files a capture leaves out and how to let each in; nothing when there are none.
-pub(crate) fn render_left_out(out: &mut dyn Write, view: &CaptureView) -> Result<(), CliError> {
-    if view.left_out.is_empty() {
+/// Files a capture leaves out and how to let each in, under `title`; nothing when there are
+/// none.
+pub(crate) fn render_left_out(
+    out: &mut dyn Write,
+    title: &str,
+    left_out: &[LeftOutEntry],
+) -> Result<(), CliError> {
+    if left_out.is_empty() {
         return Ok(());
     }
-    writeln!(out, "\nLeft out:")?;
-    for left_out in &view.left_out {
+    writeln!(out, "\n{title}")?;
+    for left_out in left_out {
         let path = &left_out.file.path;
         match &left_out.reason {
             LeftOutReason::Secrets { findings } => {

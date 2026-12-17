@@ -11,6 +11,14 @@ New file ~/.config/app/keep.toml: [t]rack, [i]gnore or [s]kip? New file ~/.confi
 Ignore from now on:
   ~/.config/app/scratch.toml
 
+In the data repo's dotlens.toml:
+    @@ -9,3 +9,5 @@
+     [[entry]]
+     profile = "base"
+     target = "~/.config/app"
+    +include = [] # empty: everything in the folder
+    +ignore = ["/scratch.toml"]
+
 Not part of this capture:
   1 new file in tracked folders (skipped)
 

@@ -1,0 +1,89 @@
+---
+source: crates/dotlens-core/src/view/plans.rs
+expression: view
+---
+{
+  "items": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/a",
+        "repo_path": "base/.config/app/a",
+        "live": {
+          "kind": "file",
+          "sha256": "7bbb51f191269dfcb3a99638a4f21cc5a5afede4c1d15066a20cd62c91b28798",
+          "mode": "0644"
+        },
+        "snapshot": {
+          "kind": "file",
+          "sha256": "fbaf74f18d3578ac2aa27ebe65aac5908102dbb2801e61044a8cf690bab6610d",
+          "mode": "0644"
+        },
+        "state": {
+          "kind": "conflict",
+          "first_sync": false,
+          "mode_only": false,
+          "mergeable": true
+        },
+        "changed_by": "laptop"
+      },
+      "warnings": [],
+      "here": {
+        "repo_path": "base/.config/app/a",
+        "old": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "new": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "hunks": []
+      },
+      "there": {
+        "repo_path": "base/.config/app/a",
+        "old": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "new": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_len": 3,
+            "new_start": 1,
+            "new_len": 3,
+            "lines": [
+              {
+                "kind": "context",
+                "text": "one"
+              },
+              {
+                "kind": "context",
+                "text": "two"
+              },
+              {
+                "kind": "removed",
+                "text": "theirs"
+              },
+              {
+                "kind": "added",
+                "text": "mine"
+              }
+            ]
+          }
+        ]
+      },
+      "dropped_here": [],
+      "dropped_there": [
+        "theirs"
+      ]
+    }
+  ],
+  "left_out": [],
+  "manifest": null,
+  "message": "Merge 1 file on test-mac\n\n- base/.config/app/a\n\nMachine: test-mac\n"
+}

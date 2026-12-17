@@ -47,8 +47,9 @@ pub struct FileStatus {
     /// file in the repo folder.
     pub snapshot: Option<FileState>,
     pub state: State,
-    /// For changes and deletions there: the `Machine:` trailer of the last commit that touched
-    /// the snapshot.
+    /// For changes and deletions there, and changes on both sides: the `Machine:` trailer of
+    /// the last commit that touched the snapshot, unless it's this machine's own (a merge since
+    /// undone, say), when there's no other machine to name.
     pub changed_by: Option<String>,
 }
 
@@ -254,9 +255,12 @@ impl Context {
                     self.state.base(&repo_path),
                 );
                 let changed_by = match state {
-                    State::ChangedThere { .. } | State::DeletedThere => {
-                        git::last_machine(&self.env, &self.repo, &repo_path)?
-                    }
+                    State::ChangedThere { .. }
+                    | State::DeletedThere
+                    | State::Conflict {
+                        first_sync: false, ..
+                    } => git::last_machine(&self.env, &self.repo, &repo_path)?
+                        .filter(|machine| machine.as_str() != &*self.config.machine),
                     _ => None,
                 };
                 status.files.push(FileStatus {
@@ -379,6 +383,10 @@ target = "~/.gitconfig"
         pub(crate) fn live(&self, relative: &str, contents: &str) -> &Fixture {
             write(&self.env.home.join(relative), contents);
             self
+        }
+
+        pub(crate) fn read_live(&self, relative: &str) -> Option<String> {
+            fs::read_to_string(self.env.home.join(relative)).ok()
         }
 
         /// Writes and commits a snapshot file, as a capture on some machine would.

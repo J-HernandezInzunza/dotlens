@@ -91,7 +91,8 @@ pub enum Command {
     Capture {
         /// Only these files or folders (default: everything changed here)
         paths: Vec<String>,
-        /// For a file changed on both sides, or deleted elsewhere: keep this machine's version
+        /// For a file changed, deleted or new elsewhere, or changed on both sides: keep this
+        /// machine's version (a file new elsewhere leaves the data repo)
         #[arg(long, value_name = "PATH")]
         keep_live: Vec<String>,
         /// Capture without asking
@@ -105,7 +106,8 @@ pub enum Command {
         /// For a file changed on both sides, or deleted here: take the data repo's version
         #[arg(long, value_name = "PATH")]
         take_snapshot: Vec<String>,
-        /// For a file changed on both sides: merge the two, with git's merge tool if needed
+        /// For a file changed on both sides: merge the two (git's merge tool if needed), write
+        /// the result here and capture it
         #[arg(long, value_name = "PATH")]
         merge: Vec<String>,
         /// Restore without asking
@@ -125,7 +127,7 @@ pub enum Command {
         /// A recipe's name, such as `pi`
         recipe: Option<String>,
     },
-    /// Put back what a restore replaced
+    /// Put back what a restore or a merge replaced
     Undo {
         /// Which backup (default: the newest)
         backup: Option<String>,
