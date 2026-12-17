@@ -19,13 +19,15 @@ To capture, with `dotlens capture`:
   ~/.gitconfig  changed here
 
 To restore, with `dotlens restore`:
-  ~/.pi/agent/settings.json  changed on laptop
+  ~/.claude/settings.json  changed on laptop
 
 Changed on both sides; choose for each:
   ~/.zshrc  changed here and in the data repo
   Keep this machine's:  dotlens capture --keep-live <path>
   Take the data repo's: dotlens restore --take-snapshot <path>
   Merge the two:        dotlens restore --merge <path>
+
+1 file in sync.
 ```
 
 - **Plain files.** The data repo holds your files under their real names: `base/.zshrc`, not an
@@ -99,7 +101,8 @@ both machines last agreed on, and opens your git `merge.tool` only if git can't 
     dotlens.toml
     base/.zshrc
     base/.gitconfig
-    base/.pi/agent/settings.json
+    base/.claude/CLAUDE.md
+    base/.claude/settings.json
     work/.config/git/profile
   ```
 
@@ -117,11 +120,11 @@ both machines last agreed on, and opens your git `merge.tool` only if git can't 
 
   [[entry]]
   profile = "base"
-  target = "~/.pi/agent"
-  recipe = { name = "pi", version = 1 } # lists from the pi recipe; see it with `dotlens rules pi`
-  include = ["settings.json", "keybindings.json", "AGENTS.md", "models.json", "mcp.json"]
+  target = "~/.claude"
+  recipe = { name = "claude", version = 1 } # lists from the claude recipe; see it with `dotlens rules claude`
+  include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
   added = ["skills/"]
-  ignore = []
+  ignore = ["skills/synced/"]
   ```
 
 - **Sync state** stays on each machine (`~/.local/state/dotlens/`): the hash of every file as of
@@ -134,11 +137,12 @@ both machines last agreed on, and opens your git `merge.tool` only if git can't 
 
 Folders that apps rewrite as you use them (`~/.claude`, `~/.pi/agent`, VS Code's `User` folder)
 get a recipe: a short list of the config files worth sharing. Recipes start small. Tracking
-`~/.pi/agent` takes its settings and instruction files, then lists the folders you could add,
-such as `skills/`. Add one with `dotlens track ~/.pi/agent/skills`; take it back with
-`dotlens ignore`.
+`~/.claude` takes `CLAUDE.md`, `settings.json`, `keybindings.json` and your status line script,
+and never `.credentials.json`, `projects/` or `history.jsonl`. Then it lists the folders you
+could add, such as `skills/` or `agents/`. Add one with `dotlens track ~/.claude/skills`; take it
+back with `dotlens ignore`.
 
-`dotlens rules pi` shows a recipe in full, and `dotlens rules` shows the lists every folder gets
+`dotlens rules claude` shows a recipe in full, and `dotlens rules` shows the lists every folder gets
 (secrets, logs, caches, `node_modules/`, state files).
 
 ## Compared with
