@@ -1,0 +1,169 @@
+# dotlens
+
+See your dotfiles before you sync them.
+
+[![CI](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml/badge.svg)](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml)
+[![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-%E2%99%A5-ea4aaa)](https://github.com/sponsors/J-HernandezInzunza)
+
+dotlens keeps config files in sync across your machines through a git repo you own. It copies
+files, it doesn't link them, and it shows you every change as a diff before it writes anything,
+on this machine or in the repo.
+
+```
+$ dotlens status
+Data repo ~/dotfiles · machine mini · profiles base
+
+To capture, with `dotlens capture`:
+  ~/.gitconfig  changed here
+
+To restore, with `dotlens restore`:
+  ~/.claude/settings.json  changed on laptop
+
+Changed on both sides; choose for each:
+  ~/.zshrc  changed here and in the data repo
+  Keep this machine's:  dotlens capture --keep-live <path>
+  Take the data repo's: dotlens restore --take-snapshot <path>
+  Merge the two:        dotlens restore --merge <path>
+
+1 file in sync.
+```
+
+- **Plain files.** The data repo holds your files under their real names: `base/.zshrc`, not an
+  encoded name and not a template. You can open it and read your config.
+- **Three-way status.** Each machine remembers what it last synced, so dotlens can tell "changed
+  here" from "changed on laptop" from "changed on both", instead of just "different".
+- **Nothing written unseen.** Capture and restore show a plan with diffs and ask once. Restore
+  backs up whatever it replaces, and `dotlens undo` puts it back.
+- **No secrets in the repo.** Capture and push scan for keys and tokens and stop on a finding.
+  Known secret files (`auth.json`, private keys, history, caches) are always left out.
+
+dotlens is early: v1 is a command-line tool, used daily on macOS. It builds and tests on Linux,
+but per-OS paths (VS Code's settings folder, say) come later.
+
+## Install
+
+dotlens is not on crates.io yet. Build it from source with a recent stable Rust:
+
+```sh
+git clone https://github.com/J-HernandezInzunza/dotlens
+cargo install --path dotlens/crates/dotlens
+```
+
+It needs `git` on your `PATH`.
+
+## Quick start
+
+On your first machine:
+
+```sh
+dotlens init                 # creates ~/dotfiles and offers the config files it finds
+dotlens capture              # copies them into the data repo and commits
+git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git   # a private repo
+dotlens push                 # scans what's outgoing, then pushes
+```
+
+On every other machine:
+
+```sh
+dotlens clone git@github.com:you/dotfiles.git
+dotlens restore              # shows what lands here, backs up, writes
+```
+
+## Day to day
+
+| Command | What it does |
+| --- | --- |
+| `dotlens status` | Every tracked file that differs, grouped by what to do about it. `--all` lists clean ones too |
+| `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
+| `dotlens restore [paths]` | Write the data repo's changes onto this machine, after a backup |
+| `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull only fast-forwards |
+| `dotlens track <path>` | Start tracking a file or folder, or one more folder inside a tracked one |
+| `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
+| `dotlens undo` | Put back what the last restore replaced (`--list` shows the backups) |
+| `dotlens rules [recipe]` | Show what dotlens always leaves out, and the recipes |
+
+Writes show their plan and ask once. Pass `--yes` in scripts; without a terminal and without
+`--yes`, nothing is written.
+
+When a file changed on both sides, dotlens never picks for you. Keep this machine's version, take
+the repo's, or merge the two: `restore --merge` runs a real three-way merge against the version
+both machines last agreed on, and opens your git `merge.tool` only if git can't merge on its own.
+
+## How it works
+
+- **The data repo** is an ordinary git repo with `dotlens.toml` at the top and one folder per
+  profile. A machine picks the profiles it uses: `base` everywhere, `work` on the work laptop.
+
+  ```
+  ~/dotfiles/
+    dotlens.toml
+    base/.zshrc
+    base/.gitconfig
+    base/.claude/CLAUDE.md
+    base/.claude/settings.json
+    work/.config/git/profile
+  ```
+
+- **`dotlens.toml`** lists what's tracked, and you can edit it by hand: dotlens keeps your
+  comments. Every list a folder entry uses is written out, even when it's empty.
+
+  ```toml
+  version = 1
+
+  [profiles.base]
+
+  [[entry]]
+  profile = "base"
+  target = "~/.zshrc"
+
+  [[entry]]
+  profile = "base"
+  target = "~/.claude"
+  recipe = { name = "claude", version = 1 } # lists from the claude recipe; see it with `dotlens rules claude`
+  include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
+  added = ["skills/"]
+  ignore = ["skills/synced/"]
+  ```
+
+- **Sync state** stays on each machine (`~/.local/state/dotlens/`): the hash of every file as of
+  its last capture or restore. That's the base of the three-way compare, and it never goes in
+  the repo.
+- **Copies, not links.** Apps that save by replacing a file break symlinks, and links let app
+  caches leak into the repo. Live files stay real files.
+
+## Recipes
+
+Folders that apps rewrite as you use them (`~/.claude`, `~/.pi/agent`, VS Code's `User` folder)
+get a recipe: a short list of the config files worth sharing. Recipes start small. Tracking
+`~/.claude` takes `CLAUDE.md`, `settings.json`, `keybindings.json` and your status line script,
+and never `.credentials.json`, `projects/` or `history.jsonl`. Then it lists the folders you
+could add, such as `skills/` or `agents/`. Add one with `dotlens track ~/.claude/skills`; take it
+back with `dotlens ignore`.
+
+`dotlens rules claude` shows a recipe in full, and `dotlens rules` shows the lists every folder gets
+(secrets, logs, caches, `node_modules/`, state files).
+
+## Compared with
+
+| | dotlens | chezmoi | GNU Stow | yadm |
+| --- | --- | --- | --- | --- |
+| Files under their real names in the repo | Yes | No (`dot_zshrc`, `private_…`) | Yes | Yes |
+| Live files are real files, not symlinks | Yes | Yes | No | Yes (home is the work tree) |
+| Merge against the version both machines last synced | Yes | No (merges against the source) | No | Yes (it's git) |
+| Secret scan before commit and push | Yes | No | No | No |
+| Templates and encryption | No | Yes | No | Yes |
+
+If you need templates or encrypted files, chezmoi and yadm do that well. dotlens is for people
+who want to see their config, keep it as plain files, and never have it overwritten silently.
+
+## Support dotlens
+
+dotlens is free and open source. If it saves you time, you can
+[leave a one-time tip or sponsor it monthly](https://github.com/sponsors/J-HernandezInzunza) on
+GitHub (the **Sponsor** button at the top of this page). A few dollars helps.
+
+## License
+
+[MIT](LICENSE)
