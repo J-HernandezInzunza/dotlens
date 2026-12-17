@@ -99,7 +99,7 @@ pub fn scan(entry: &Entry, home: &Path) -> Result<Scan> {
         .follow_links(false)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|dent| !rules.excludes(dent.path(), dent.file_type().is_dir()));
+        .filter_entry(|dent| !rules.prunes(dent.path(), dent.file_type().is_dir()));
     while let Some(next) = walk.next() {
         let dent = match next {
             Ok(dent) => dent,
@@ -353,6 +353,50 @@ mod tests {
                 ".config/herdr/sub/history/kept.txt",
             ]
         );
+    }
+
+    #[test]
+    fn an_exception_brings_back_a_path_inside_an_ignored_folder_and_the_last_match_wins() {
+        let home = Home::new();
+        home.put_all(&[
+            ".app/top.md",
+            ".app/skills/other/b.md",
+            ".app/skills/review/a.md",
+            ".app/skills/review/deep/c.md",
+            ".app/skills/review/draft.md",
+            ".app/skills/review/node_modules/x.js",
+            ".app/notes/keep.md",
+            ".app/notes/skip.md",
+        ]);
+        let mut app = entry("~/.app");
+        app.ignore = strings(&[
+            "/skills/",
+            "!/skills/review/",
+            "/skills/review/draft.md",
+            "/notes/",
+            "!/notes/keep.md",
+        ]);
+
+        assert_eq!(
+            home.paths(&app),
+            [
+                ".app/notes/keep.md",
+                ".app/skills/review/a.md",
+                ".app/skills/review/deep/c.md",
+                ".app/top.md",
+            ],
+            "built-in lists still leave node_modules/ out"
+        );
+    }
+
+    #[test]
+    fn an_exception_never_brings_back_what_a_built_in_list_leaves_out() {
+        let home = Home::new();
+        home.put_all(&[".app/node_modules/pkg/index.js", ".app/a.toml"]);
+        let mut app = entry("~/.app");
+        app.ignore = strings(&["!/node_modules/"]);
+
+        assert_eq!(home.paths(&app), [".app/a.toml"]);
     }
 
     #[test]

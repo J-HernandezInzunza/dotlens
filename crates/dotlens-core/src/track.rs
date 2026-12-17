@@ -199,6 +199,11 @@ impl Context {
         updated
             .ignore
             .retain(|p| *p != format!("/{inside}") && *p != format!("/{inside}/"));
+        // Inside an ignored folder: an exception after the ignore brings the path back, since
+        // the last matching pattern wins.
+        if Rules::for_entry(&updated, home, true)?.ignored_by_entry(&live, is_dir) {
+            updated.ignore.push(format!("!/{pattern}"));
+        }
         let added = (!entry.include.is_empty() && !included).then(|| pattern.clone());
         if let Some(pattern) = &added {
             updated.added.push(pattern.clone());
@@ -297,12 +302,23 @@ impl Context {
             })?;
             (Some(text), format!("Stop tracking {path}"))
         } else {
+            // An exception for exactly this path is taken back first; that may be enough.
+            let mut ignore = entry.ignore.clone();
+            ignore.retain(|p| *p != format!("!/{opted_in}"));
+            let without = Entry {
+                ignore: ignore.clone(),
+                ..entry.clone()
+            };
+            let live = path.under(&self.env.home);
             let pattern = format!("/{opted_in}");
-            let text = if entry.ignore.contains(&pattern) {
+            if !Rules::for_entry(&without, &self.env.home, true)?.ignored_by_entry(&live, is_dir)
+                && !ignore.contains(&pattern)
+            {
+                ignore.push(pattern);
+            }
+            let text = if ignore == entry.ignore {
                 None
             } else {
-                let mut ignore = entry.ignore.clone();
-                ignore.push(pattern);
                 Some(edited(&self.repo, |doc| {
                     let table = entry_table(doc, &entry.profile, &entry.target)?;
                     set_list(table, "ignore", &ignore);
@@ -392,12 +408,13 @@ impl Context {
                 continue;
             }
             let include = recipe.include.clone();
-            // Patterns `ignore` wrote start with `/`; they're the user's, and stay.
+            // Patterns `ignore` and `track` wrote start with `/` or `!/`; they're the user's, and
+            // stay.
             let (own, from_recipe): (Vec<String>, Vec<String>) = entry
                 .ignore
                 .iter()
                 .cloned()
-                .partition(|p| p.starts_with('/'));
+                .partition(|p| p.starts_with('/') || p.starts_with("!/"));
             let ignore: Vec<String> = recipe.ignore.iter().cloned().chain(own).collect();
             offers.push(RecipeOffer {
                 profile: entry.profile.clone(),
@@ -1138,6 +1155,61 @@ include = ["settings.json", "old.json"]
     }
 
     #[test]
+    fn tracking_inside_an_ignored_folder_adds_an_exception() {
+        let f = setup();
+        f.live(".config/app/a.toml", "a")
+            .live(".config/app/skills/review/SKILL.md", "# review")
+            .live(".config/app/skills/other/SKILL.md", "# other")
+            .live(".config/app/skills/one.md", "one");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+
+        ctx(&f)
+            .track(&home("~/.config/app/skills/review"), &profile("base"))
+            .unwrap();
+        ctx(&f)
+            .track(&home("~/.config/app/skills/one.md"), &profile("base"))
+            .unwrap();
+
+        let entry = Manifest::load(&f.repo).unwrap().entries.remove(0);
+        assert_eq!(
+            entry.ignore,
+            ["/skills/", "!/skills/review/", "!/skills/one.md"]
+        );
+        let status = f.status();
+        assert_eq!(
+            status[".config/app/skills/review/SKILL.md"],
+            State::Untracked
+        );
+        assert_eq!(status[".config/app/skills/one.md"], State::Untracked);
+        assert!(!status.contains_key(".config/app/skills/other/SKILL.md"));
+        let message = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(message.trim(), "Track ~/.config/app/skills/one.md in base");
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn ignoring_an_exception_takes_it_back() {
+        let f = setup();
+        f.live(".config/app/skills/review/SKILL.md", "# review")
+            .live(".config/app/skills/other/SKILL.md", "# other");
+        ctx(&f).ignore(&home("~/.config/app/skills")).unwrap();
+        ctx(&f)
+            .track(&home("~/.config/app/skills/review"), &profile("base"))
+            .unwrap();
+
+        ctx(&f)
+            .ignore(&home("~/.config/app/skills/review"))
+            .unwrap();
+
+        let entry = Manifest::load(&f.repo).unwrap().entries.remove(0);
+        assert_eq!(entry.ignore, ["/skills/"]);
+        assert!(
+            !f.status()
+                .contains_key(".config/app/skills/review/SKILL.md")
+        );
+    }
+
+    #[test]
     fn a_newer_recipe_keeps_opt_ins_and_the_users_own_ignores() {
         let f = setup();
         f.live(".tool/settings.json", "{}")
@@ -1150,7 +1222,7 @@ target = "~/.tool"
 recipe = { name = "tool", version = 1 }
 include = ["settings.json", "scratch.json"]
 added = ["skills/"]
-ignore = ["cache/", "/scratch.json"]
+ignore = ["cache/", "/scratch.json", "!/cache/keep.json"]
 "#;
         write(
             &f.repo.join("dotlens.toml"),
@@ -1181,6 +1253,9 @@ ignore = ["cache/", "/scratch.json"]
         ctx(&f).accept_recipe_offer(offer).unwrap();
         let entry = Manifest::load(&f.repo).unwrap().entries.pop().unwrap();
         assert_eq!(entry.added, ["skills/"]);
-        assert_eq!(entry.ignore, ["state/", "/scratch.json"]);
+        assert_eq!(
+            entry.ignore,
+            ["state/", "/scratch.json", "!/cache/keep.json"]
+        );
     }
 }

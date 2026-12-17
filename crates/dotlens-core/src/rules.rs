@@ -201,6 +201,11 @@ pub const TOOL_DENY: &[ToolDeny] = &[
 pub(crate) struct Rules {
     /// Built-in deny lists, then the entry's `ignore`.
     excludes: Vec<(PathBuf, Gitignore)>,
+    /// How many of `excludes` are built-in lists, which no exception overrides.
+    built_in: usize,
+    target: PathBuf,
+    /// The entry's `!` patterns, without the `!`.
+    exceptions: Vec<String>,
     include: Option<(PathBuf, Gitignore)>,
 }
 
@@ -226,9 +231,16 @@ impl Rules {
             }
         }
 
+        let built_in = excludes.len();
         let mut include = None;
+        let mut exceptions = Vec::new();
         if target_is_dir {
             let ignore: Vec<&str> = entry.ignore.iter().map(String::as_str).collect();
+            exceptions = ignore
+                .iter()
+                .filter_map(|p| p.strip_prefix('!'))
+                .map(String::from)
+                .collect();
             excludes.push((target.clone(), compile(&target, &ignore)?));
             if !entry.include.is_empty() {
                 // An allowlist names paths from the target's top: `settings.json` means the one
@@ -244,18 +256,50 @@ impl Rules {
             }
         }
 
-        Ok(Rules { excludes, include })
+        Ok(Rules {
+            excludes,
+            built_in,
+            target,
+            exceptions,
+            include,
+        })
+    }
+
+    /// True when the entry's own `ignore` list leaves this path out, whatever the built-in lists
+    /// say.
+    pub(crate) fn ignored_by_entry(&self, path: &Path, is_dir: bool) -> bool {
+        matches_any(&self.excludes[self.built_in..], path, is_dir)
+    }
+
+    /// True when a walk can skip `path` and everything below it: a built-in list leaves it out,
+    /// or the entry's `ignore` does and no exception can sit below it. Like git, a path is
+    /// judged by its closest match, but an excepted path inside an ignored folder is still found.
+    pub(crate) fn prunes(&self, path: &Path, is_dir: bool) -> bool {
+        if !self.excludes(path, is_dir) {
+            return false;
+        }
+        let built_in = matches_any(&self.excludes[..self.built_in], path, is_dir);
+        built_in || !is_dir || !self.may_hold_exception(path)
+    }
+
+    /// An exception names a path at or below the folder `dir`. One that isn't anchored at the
+    /// target's top could match anywhere.
+    fn may_hold_exception(&self, dir: &Path) -> bool {
+        let Some(relative) = relative_to(&self.target, dir).and_then(Path::to_str) else {
+            return false;
+        };
+        let below = format!("{relative}/");
+        self.exceptions
+            .iter()
+            .any(|pattern| match pattern.strip_prefix('/') {
+                Some(anchored) => anchored.starts_with(&below),
+                None => true,
+            })
     }
 
     /// True when a built-in list or the entry's `ignore` leaves this path out.
     pub(crate) fn excludes(&self, path: &Path, is_dir: bool) -> bool {
-        self.excludes.iter().any(|(root, matcher)| {
-            relative_to(root, path).is_some_and(|relative| {
-                matcher
-                    .matched_path_or_any_parents(relative, is_dir)
-                    .is_ignore()
-            })
-        })
+        matches_any(&self.excludes, path, is_dir)
     }
 
     /// True when the entry has no `include` list, or the file matches it.
@@ -274,6 +318,17 @@ impl Rules {
                 .is_ignore()
         })
     }
+}
+
+/// True when one of `matchers` leaves `path` out: its closest match is an ignore pattern.
+fn matches_any(matchers: &[(PathBuf, Gitignore)], path: &Path, is_dir: bool) -> bool {
+    matchers.iter().any(|(root, matcher)| {
+        relative_to(root, path).is_some_and(|relative| {
+            matcher
+                .matched_path_or_any_parents(relative, is_dir)
+                .is_ignore()
+        })
+    })
 }
 
 /// `path` below `root`, or `None` when it's `root` itself or outside it.
