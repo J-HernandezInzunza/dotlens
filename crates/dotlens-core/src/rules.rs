@@ -195,7 +195,16 @@ pub const TOOL_DENY: &[ToolDeny] = &[
             "!/.gnupg/gpg-agent.conf",
         ],
     },
+    ToolDeny {
+        tool: "Trash",
+        roots: &[""],
+        patterns: &["/.Trash/"],
+    },
 ];
+
+/// Folders in home that hold a toolchain: hidden in the track-more tree until it shows
+/// everything, but still trackable (`~/.cargo/config.toml` is config). Kept short on purpose.
+pub const TOOLCHAINS: &[&str] = &[".cargo", ".rustup"];
 
 /// The compiled rules for one entry. Each matcher sees paths relative to its own root.
 pub(crate) struct Rules {
@@ -203,6 +212,9 @@ pub(crate) struct Rules {
     excludes: Vec<(PathBuf, Gitignore)>,
     /// How many of `excludes` are built-in lists, which no exception overrides.
     built_in: usize,
+    /// Each built-in group and tool list on its own, with what it is, to say why a path is left
+    /// out. The decision itself is `excludes`'.
+    reasons: Reasons,
     target: PathBuf,
     /// The entry's `!` patterns, without the `!`.
     exceptions: Vec<String>,
@@ -219,18 +231,7 @@ impl Rules {
             target.parent().unwrap_or(home).to_path_buf()
         };
 
-        let generic: Vec<&str> = GENERIC_DENY
-            .iter()
-            .flat_map(|group| group.patterns.iter().copied())
-            .collect();
-        let mut excludes = vec![(folder.clone(), compile(&folder, &generic)?)];
-        for list in TOOL_DENY {
-            for root in list.roots {
-                let root = home.join(root);
-                excludes.push((root.clone(), compile(&root, list.patterns)?));
-            }
-        }
-
+        let (mut excludes, reasons) = built_in(&folder, home)?;
         let built_in = excludes.len();
         let mut include = None;
         let mut exceptions = Vec::new();
@@ -259,10 +260,41 @@ impl Rules {
         Ok(Rules {
             excludes,
             built_in,
+            reasons,
             target,
             exceptions,
             include,
         })
+    }
+
+    /// The built-in lists alone, for paths in home outside every tracked folder; the generic
+    /// list applies from home down.
+    pub(crate) fn for_home(home: &Path) -> Result<Rules> {
+        let (excludes, reasons) = built_in(home, home)?;
+        Ok(Rules {
+            built_in: excludes.len(),
+            excludes,
+            reasons,
+            target: home.to_path_buf(),
+            exceptions: Vec::new(),
+            include: None,
+        })
+    }
+
+    /// What the built-in list leaving this path out is (a generic group, or a tool's name);
+    /// `None` when no built-in list leaves it out.
+    pub(crate) fn built_in_reason(&self, path: &Path, is_dir: bool) -> Option<&'static str> {
+        if !matches_any(&self.excludes[..self.built_in], path, is_dir) {
+            return None;
+        }
+        let reason = self.reasons.iter().find(|(root, matcher, _)| {
+            relative_to(root, path).is_some_and(|relative| {
+                matcher
+                    .matched_path_or_any_parents(relative, is_dir)
+                    .is_ignore()
+            })
+        });
+        Some(reason.map_or("built-in lists", |(_, _, what)| what))
     }
 
     /// True when the entry's own `ignore` list leaves this path out, whatever the built-in lists
@@ -318,6 +350,36 @@ impl Rules {
                 .is_ignore()
         })
     }
+}
+
+/// The built-in lists for an entry whose generic list applies from `folder`: the combined
+/// matchers that decide, and each group and tool list on its own with what it is.
+type Matchers = Vec<(PathBuf, Gitignore)>;
+/// Matchers with what each is, for saying why.
+type Reasons = Vec<(PathBuf, Gitignore, &'static str)>;
+fn built_in(folder: &Path, home: &Path) -> Result<(Matchers, Reasons)> {
+    let generic: Vec<&str> = GENERIC_DENY
+        .iter()
+        .flat_map(|group| group.patterns.iter().copied())
+        .collect();
+    let mut excludes = vec![(folder.to_path_buf(), compile(folder, &generic)?)];
+    let mut reasons = Vec::new();
+    for group in GENERIC_DENY {
+        reasons.push((
+            folder.to_path_buf(),
+            compile(folder, group.patterns)?,
+            group.what,
+        ));
+    }
+    for list in TOOL_DENY {
+        for root in list.roots {
+            let root = home.join(root);
+            let matcher = compile(&root, list.patterns)?;
+            reasons.push((root.clone(), matcher.clone(), list.tool));
+            excludes.push((root, matcher));
+        }
+    }
+    Ok((excludes, reasons))
 }
 
 /// True when one of `matchers` leaves `path` out: its closest match is an ignore pattern.

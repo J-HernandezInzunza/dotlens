@@ -2107,6 +2107,23 @@ include = ["settings.json", "old.json"]
     }
 
     #[test]
+    fn trash_is_never_tracked_but_a_toolchain_folder_is() {
+        let f = setup();
+        f.live(".Trash/old.toml", "x")
+            .live(".cargo/config.toml", "x");
+
+        let trash = ctx(&f).track(&home("~/.Trash"), &profile("base"));
+        let inside = ctx(&f).track(&home("~/.Trash/old.toml"), &profile("base"));
+        ctx(&f)
+            .track(&home("~/.cargo/config.toml"), &profile("base"))
+            .unwrap();
+
+        assert!(matches!(trash, Err(Error::TargetDenied(_))), "{trash:?}");
+        assert!(matches!(inside, Err(Error::TargetDenied(_))), "{inside:?}");
+        assert_eq!(last_entry(&f).target, home("~/.cargo"));
+    }
+
+    #[test]
     fn a_newer_recipe_keeps_opt_ins_and_the_users_own_ignores() {
         let f = setup();
         f.live(".tool/settings.json", "{}")

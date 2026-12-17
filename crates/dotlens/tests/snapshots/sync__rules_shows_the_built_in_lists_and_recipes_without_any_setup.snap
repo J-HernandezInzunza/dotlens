@@ -33,6 +33,11 @@ Also left out of each app's own folder (paths from its top):
     .zsh_history, .bash_history, .zsh_sessions/, .zcompdump*, .zshrc.bak*, .git-credentials,
     .config/git/credentials, .config/gh/hosts.yml, .npm/, .ssh/id_*, .ssh/*_key, .ssh/known_hosts*,
     .gnupg/*, except .gnupg/gpg.conf, except .gnupg/gpg-agent.conf
+  Trash (~):
+    .Trash/
+
+Toolchains, hidden in the track-more tree until it shows everything (still trackable):
+  ~/.cargo, ~/.rustup
 
 Recipes, used when you track exactly their folder (see one with `dotlens rules <name>`):
   claude  version 1  ~/.claude
