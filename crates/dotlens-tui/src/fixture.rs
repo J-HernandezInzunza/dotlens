@@ -1,0 +1,254 @@
+//! A main screen's data built by hand, shaped like the scenario the screens were designed on:
+//! two files to capture, three to restore, one conflict, new files in a tracked folder and a
+//! suggested folder.
+
+use std::collections::BTreeMap;
+
+use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
+use dotlens_core::{
+    FileDiff, FileState, FileStatus, HomePath, Hunk, Line, LineKind, Mode, Overview, Row, Side,
+    State,
+};
+
+use crate::app::Data;
+
+pub(crate) fn path(path: &str) -> HomePath {
+    HomePath::try_from(path.to_string()).unwrap()
+}
+
+fn file(path_: &str, state: State, changed_by: Option<&str>) -> FileStatus {
+    let present = || {
+        Some(FileState::File {
+            sha256: "0".repeat(64),
+            mode: Mode::try_from("0644".to_string()).unwrap(),
+        })
+    };
+    let (live, snapshot) = match state {
+        State::Untracked => (present(), None),
+        State::MissingHere | State::DeletedHere => (None, present()),
+        State::DeletedThere => (present(), None),
+        _ => (present(), present()),
+    };
+    FileStatus {
+        profile: "base".to_string().try_into().unwrap(),
+        path: path(path_),
+        repo_path: format!("base/{}", &path_[2..]),
+        live,
+        snapshot,
+        state,
+        changed_by: changed_by.map(str::to_string),
+    }
+}
+
+fn row(path: &str, state: State, changed_by: Option<&str>) -> Row {
+    let file = file(path, state, changed_by);
+    Row {
+        actions: file.state.actions().to_vec(),
+        capture: None,
+        restore: None,
+        file,
+    }
+}
+
+/// A diff from `lines`, each starting with ` `, `-` or `+`.
+pub(crate) fn diff(repo_path: &str, start: (usize, usize), lines: &[&str]) -> FileDiff {
+    let text = Side::Text {
+        mode: Mode::try_from("0644".to_string()).unwrap(),
+    };
+    let lines: Vec<Line> = lines
+        .iter()
+        .map(|line| {
+            let (mark, text) = line.split_at(1);
+            Line {
+                kind: match mark {
+                    "-" => LineKind::Removed,
+                    "+" => LineKind::Added,
+                    _ => LineKind::Context,
+                },
+                text: text.to_string(),
+            }
+        })
+        .collect();
+    let old_len = lines.iter().filter(|l| l.kind != LineKind::Added).count();
+    let new_len = lines.iter().filter(|l| l.kind != LineKind::Removed).count();
+    FileDiff {
+        repo_path: repo_path.to_string(),
+        old: if start.0 == 0 {
+            Side::Absent
+        } else {
+            text.clone()
+        },
+        new: if start.1 == 0 { Side::Absent } else { text },
+        hunks: vec![Hunk {
+            old_start: start.0,
+            old_len,
+            new_start: start.1,
+            new_len,
+            lines,
+        }],
+    }
+}
+
+pub(crate) fn scenario() -> Data {
+    let changed = State::ChangedHere { mode_only: false };
+    let there = State::ChangedThere { mode_only: false };
+    let conflict = State::Conflict {
+        first_sync: false,
+        mode_only: false,
+        mergeable: true,
+    };
+    let overview = Overview {
+        header: Header {
+            machine: "mini".to_string().try_into().unwrap(),
+            profiles: vec!["base".to_string().try_into().unwrap()],
+        },
+        capture: vec![
+            row("~/.config/gh/config.yml", changed, None),
+            row("~/.gitconfig", changed, None),
+        ],
+        restore: vec![
+            row("~/.claude/settings.json", there, Some("laptop")),
+            row(
+                "~/.config/herdr/config.toml",
+                State::MissingHere,
+                Some("laptop"),
+            ),
+            row("~/.npmrc", State::DeletedThere, Some("laptop")),
+        ],
+        conflicts: vec![row("~/.zshrc", conflict, Some("laptop"))],
+        undecided: vec![
+            NewFiles {
+                folder: None,
+                files: vec![row("~/.config/herdr/keys.toml", State::Untracked, None)],
+            },
+            NewFiles {
+                folder: Some(path("~/.config/herdr/themes")),
+                files: vec![
+                    row("~/.config/herdr/themes/dawn.toml", State::Untracked, None),
+                    row("~/.config/herdr/themes/dusk.toml", State::Untracked, None),
+                ],
+            },
+        ],
+        in_sync: [
+            "~/.bashrc",
+            "~/.claude/CLAUDE.md",
+            "~/.config/starship.toml",
+        ]
+        .into_iter()
+        .map(|p| row(p, State::Clean { record_base: false }, None))
+        .collect(),
+    };
+    let suggested = vec![Suggested {
+        profile: "base".to_string().try_into().unwrap(),
+        entry: path("~/.claude"),
+        folder: path("~/.claude/commands"),
+        recipe: "claude".to_string(),
+        files: vec![
+            path("~/.claude/commands/review.md"),
+            path("~/.claude/commands/ship.md"),
+        ],
+    }];
+    let mut diffs = BTreeMap::new();
+    let mut add = |p: &str, d: FileDiff| {
+        diffs.insert(path(p), Ok(d));
+    };
+    add(
+        "~/.gitconfig",
+        diff(
+            "base/.gitconfig",
+            (1, 1),
+            &[
+                " [core]",
+                "     pager = delta",
+                "+[pull]",
+                "+    rebase = true",
+            ],
+        ),
+    );
+    add(
+        "~/.config/gh/config.yml",
+        diff(
+            "base/.config/gh/config.yml",
+            (1, 1),
+            &[
+                " git_protocol: ssh",
+                "-editor: nvim",
+                "+editor: hx",
+                "+hosts:",
+                "+    oauth_token: ****",
+            ],
+        ),
+    );
+    add(
+        "~/.claude/settings.json",
+        diff(
+            "base/.claude/settings.json",
+            (1, 1),
+            &[
+                " {",
+                "-  \"model\": \"sonnet\",",
+                "+  \"model\": \"opus\",",
+                "   \"theme\": \"dark\"",
+                " }",
+            ],
+        ),
+    );
+    add(
+        "~/.npmrc",
+        diff(
+            "base/.npmrc",
+            (1, 0),
+            &["-registry=https://registry.npmjs.org/", "-save-exact=true"],
+        ),
+    );
+    add(
+        "~/.config/herdr/config.toml",
+        diff(
+            "base/.config/herdr/config.toml",
+            (0, 1),
+            &["+[ui]", "+theme = \"dusk\"", "+sidebar = \"right\""],
+        ),
+    );
+    add(
+        "~/.zshrc",
+        diff(
+            "base/.zshrc",
+            (1, 1),
+            &[
+                "-export EDITOR=hx",
+                "+export EDITOR=code",
+                " alias gs=\"git status\"",
+                "+alias gl=\"git log --oneline\"",
+            ],
+        ),
+    );
+    add(
+        "~/.config/herdr/keys.toml",
+        diff(
+            "base/.config/herdr/keys.toml",
+            (0, 1),
+            &["+[keys]", "+next_tab = \"ctrl-tab\""],
+        ),
+    );
+    Data {
+        overview,
+        upstream: Some(Upstream {
+            ahead: 1,
+            behind: 0,
+        }),
+        suggested,
+        diffs,
+    }
+}
+
+/// Nothing tracked changed: every panel empty.
+pub(crate) fn quiet() -> Data {
+    let mut data = scenario();
+    data.overview.capture.clear();
+    data.overview.restore.clear();
+    data.overview.conflicts.clear();
+    data.overview.undecided.clear();
+    data.suggested.clear();
+    data.upstream = None;
+    data
+}

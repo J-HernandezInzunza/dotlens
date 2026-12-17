@@ -253,6 +253,15 @@ impl From<dotlens_core::Error> for CliError {
     }
 }
 
+impl From<dotlens_tui::Error> for CliError {
+    fn from(err: dotlens_tui::Error) -> CliError {
+        match err {
+            dotlens_tui::Error::Engine(err) => CliError::Engine(err),
+            dotlens_tui::Error::Io(err) => CliError::Io(err),
+        }
+    }
+}
+
 impl From<io::Error> for CliError {
     fn from(err: io::Error) -> CliError {
         CliError::Io(err)
