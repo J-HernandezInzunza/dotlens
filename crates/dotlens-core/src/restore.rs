@@ -263,6 +263,17 @@ impl Context {
         Ok(self.base_content(repo_path)?.1)
     }
 
+    /// Whether git has a `merge.tool` to open when it can't merge on its own. Without one, git
+    /// picks a tool from its own list (opendiff on macOS).
+    pub fn merge_tool_set(&self) -> Result<bool> {
+        let tool = git::run(
+            &self.env,
+            &self.repo,
+            &["config", "--default", "", "--get", "merge.tool"],
+        )?;
+        Ok(!tool.trim().is_empty())
+    }
+
     /// Merges live and snapshot against the base from the last sync. Git merges first;
     /// if it can't, `tool` runs. `None` when the tool gives up without resolving.
     pub fn merge(&self, repo_path: &str, tool: &MergeTool) -> Result<Option<Merged>> {
@@ -903,6 +914,17 @@ target = "~/.config/app"
     fn forget_unreachable(f: &Fixture) {
         git(&f.repo, &["reflog", "expire", "--expire=now", "--all"]);
         git(&f.repo, &["gc", "-q", "--prune=now"]);
+    }
+
+    #[test]
+    fn merge_tool_set_follows_git_config() {
+        let f = setup();
+        // An empty value overrides whatever the developer running the tests has set globally.
+        git(&f.repo, &["config", "merge.tool", ""]);
+        assert!(!ctx(&f).merge_tool_set().unwrap());
+
+        git(&f.repo, &["config", "merge.tool", "vimdiff"]);
+        assert!(ctx(&f).merge_tool_set().unwrap());
     }
 
     /// Commits `contents` as the snapshot and records it as this machine's base at that commit,

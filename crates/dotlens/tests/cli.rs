@@ -634,6 +634,20 @@ exec git "$@"
 }
 
 #[test]
+fn restore_merge_says_nothing_about_merge_tool_once_one_is_set() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
+    fx.ok(&["capture", "--yes"]);
+    fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
+    fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
+    git(&fx.repo, &["config", "merge.tool", "vimdiff"]);
+
+    let out = fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+
+    assert!(!out.contains("merge.tool"), "{out}");
+}
+
+#[test]
 fn undo_puts_back_what_the_last_restore_replaced() {
     let fx = every_state();
     fx.ok(&["restore", "--yes"]);
