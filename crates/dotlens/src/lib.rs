@@ -22,9 +22,13 @@ use dotlens_core::{Context, Env, MachineConfig};
 #[command(
     name = "dotlens",
     version,
-    about = "See your dotfiles before you sync them"
+    about = "See your dotfiles before you sync them",
+    args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
+    /// The full-screen view's colors, over the machine config's `theme`
+    #[arg(long, value_enum)]
+    pub theme: Option<ThemeArg>,
     /// None opens the full-screen view on a terminal; see `launch`.
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -140,7 +144,26 @@ pub enum Command {
         yes: bool,
     },
     /// Open the full-screen view (what `dotlens` alone opens on a terminal)
-    Tui,
+    Tui {
+        /// Its colors, over the machine config's `theme`
+        #[arg(long, value_enum)]
+        theme: Option<ThemeArg>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum ThemeArg {
+    Dark,
+    Light,
+}
+
+impl From<ThemeArg> for dotlens_core::Theme {
+    fn from(theme: ThemeArg) -> dotlens_core::Theme {
+        match theme {
+            ThemeArg::Dark => dotlens_core::Theme::Dark,
+            ThemeArg::Light => dotlens_core::Theme::Light,
+        }
+    }
 }
 
 /// What a run of the binary does.
@@ -305,7 +328,7 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
         }
         Command::Push { yes } => sync::push(&ctx, term, yes),
         Command::Pull => sync::pull(&mut ctx, term),
-        Command::Tui => Ok(dotlens_tui::run(&ctx)?),
+        Command::Tui { theme } => Ok(dotlens_tui::run(&ctx, theme.map(Into::into))?),
         Command::Status { all } => status::status(&ctx, term, all),
         Command::Track { path, profile, yes } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;
@@ -386,7 +409,7 @@ mod tests {
             assert!(
                 matches!(
                     launch(parse(&["tui"]), terminal, set_up),
-                    Launch::Command(Command::Tui)
+                    Launch::Command(Command::Tui { theme: None })
                 ),
                 "terminal {terminal}, set up {set_up}"
             );
@@ -404,9 +427,30 @@ mod tests {
     }
 
     #[test]
+    fn theme_goes_on_dotlens_alone_or_on_tui() {
+        let cli = Cli::try_parse_from(["dotlens", "--theme", "light"]).unwrap();
+        assert!(matches!(
+            (cli.theme, cli.command),
+            (Some(ThemeArg::Light), None)
+        ));
+        let cli = Cli::try_parse_from(["dotlens", "tui", "--theme", "dark"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Tui {
+                theme: Some(ThemeArg::Dark)
+            })
+        ));
+        assert!(Cli::try_parse_from(["dotlens", "--theme", "light", "status"]).is_err());
+        assert!(Cli::try_parse_from(["dotlens", "--theme", "blue"]).is_err());
+    }
+
+    #[test]
     fn help_lists_the_tui_command() {
         let help = help();
-        assert!(help.contains("Usage: dotlens [COMMAND]"), "{help}");
+        assert!(
+            help.contains("Usage: dotlens [OPTIONS]\n       dotlens <COMMAND>"),
+            "{help}"
+        );
         assert!(help.contains("\n  tui "), "{help}");
     }
 }

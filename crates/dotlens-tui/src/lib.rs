@@ -68,8 +68,9 @@ impl From<io::Error> for Error {
 
 /// Reads what the screen shows, then takes over the terminal until the person quits and puts it
 /// back as it was. Reading comes first, so an engine error prints like any command's.
-pub fn run(ctx: &Context) -> Result<(), Error> {
-    let mut app = App::new(load(ctx)?, ctx.config().theme);
+/// `theme` overrides the machine config's.
+pub fn run(ctx: &Context, theme: Option<Theme>) -> Result<(), Error> {
+    let mut app = App::new(load(ctx)?, theme.unwrap_or(ctx.config().theme));
     ratatui::run(|terminal| -> io::Result<()> {
         let _mouse = MouseCapture::start()?;
         let size = terminal.size()?;

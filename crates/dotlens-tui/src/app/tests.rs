@@ -381,3 +381,17 @@ fn the_keys_hints() {
     assert_eq!(app.hints(), [("j/k", "scroll"), ("esc", "close")]);
     assert!(app.global_hints().is_empty());
 }
+
+#[test]
+fn below_80_columns_a_click_under_the_lists_focuses_the_diff() {
+    let mut app = app();
+    app.update(Msg::Resize {
+        width: 64,
+        height: 24,
+    });
+    // 20 rows between header and notice: the lists take 11, the diff the 9 below.
+    app.update(click(30, 15));
+    assert!(app.diff);
+    app.update(click(30, 3));
+    assert_eq!((app.focus, app.diff), (Panel::Capture, false));
+}

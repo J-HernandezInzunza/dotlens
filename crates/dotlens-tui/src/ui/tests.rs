@@ -126,3 +126,15 @@ fn the_tree_details_for_each_kind_of_row() {
     }
     insta::assert_snapshot!(all.join("\n\n"));
 }
+
+#[test]
+fn below_80_columns_the_diff_goes_under_the_lists() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    insta::assert_snapshot!(screen(&app, 64, 24).backend());
+}
+
+#[test]
+fn a_narrow_tree_has_no_details() {
+    let app = tree_with_claude_open(64, 24);
+    insta::assert_snapshot!(screen(&app, 64, 24).backend());
+}

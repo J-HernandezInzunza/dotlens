@@ -16,6 +16,9 @@ pub(crate) struct Areas {
     pub hints: [Rect; 2],
 }
 
+/// From this width the diff sits beside the lists; below it, under them.
+const WIDE_FROM: u16 = 80;
+
 /// The smallest screen anything is drawn on.
 pub(crate) const MIN_WIDTH: u16 = 20;
 pub(crate) const MIN_HEIGHT: u16 = 5;
@@ -34,15 +37,33 @@ pub(crate) fn areas(app: &App, area: Rect) -> Option<Areas> {
         height: area.height - 4,
         ..area
     };
-    let left_width = (area.width * 42 / 100).clamp(32, 48).min(area.width);
-    let left = Rect {
-        width: left_width,
-        ..middle
-    };
-    let pane = Rect {
-        x: middle.x + left_width,
-        width: middle.width - left_width,
-        ..middle
+    let (left, pane) = if area.width >= WIDE_FROM {
+        let left_width = (area.width * 42 / 100).clamp(32, 48);
+        (
+            Rect {
+                width: left_width,
+                ..middle
+            },
+            Rect {
+                x: middle.x + left_width,
+                width: middle.width - left_width,
+                ..middle
+            },
+        )
+    } else {
+        // Narrow: the diff goes under the lists.
+        let lists = middle.height * 56 / 100;
+        (
+            Rect {
+                height: lists,
+                ..middle
+            },
+            Rect {
+                y: middle.y + lists,
+                height: middle.height - lists,
+                ..middle
+            },
+        )
     };
     let mut panels = [Rect::default(); 4];
     let mut y = left.y;
@@ -63,7 +84,7 @@ pub(crate) fn areas(app: &App, area: Rect) -> Option<Areas> {
 }
 
 /// Each panel's height: what it lists plus borders, with the focused one taking what's spare.
-/// When they don't all fit, the others shrink first.
+/// When they don't all fit, the others shrink first, down to just their titled border.
 fn panel_heights(app: &App, total: u16) -> [u16; 4] {
     let want = Panel::ALL.map(|p| app.len(p).max(1) as u16 + 2);
     let focus = app.focus.index();
@@ -80,7 +101,7 @@ fn panel_heights(app: &App, total: u16) -> [u16; 4] {
     let mut rest = total.saturating_sub(heights.iter().sum());
     if rest < 3 {
         for (i, h) in heights.iter_mut().enumerate() {
-            *h = if i == focus { 0 } else { 3 };
+            *h = if i == focus { 0 } else { 2 };
         }
         rest = total.saturating_sub(heights.iter().sum());
     }

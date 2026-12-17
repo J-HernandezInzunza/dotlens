@@ -50,7 +50,8 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let p = &app.palette;
     let header = &app.data.overview.header;
     let profiles: Vec<&str> = header.profiles.iter().map(|p| p.as_str()).collect();
-    let left = vec![
+    let names = profiles.join(", ");
+    let long = vec![
         Span::styled(" dotlens ", bold().fg(Color::Black).bg(p.focus)),
         Span::styled("  this machine: ", fg(p.muted)),
         Span::styled(header.machine.to_string(), bold()),
@@ -62,11 +63,16 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             },
             fg(p.muted),
         ),
-        Span::styled(profiles.join(", "), bold()),
+        Span::styled(names.clone(), bold()),
     ];
-    let used = width(&left);
-    Line::from(left).render(area, buf);
-
+    // Tight: the labels go before the names or the counts do.
+    let compact = vec![
+        Span::styled(" dotlens ", bold().fg(Color::Black).bg(p.focus)),
+        Span::raw("  "),
+        Span::styled(header.machine.to_string(), bold()),
+        Span::styled(" · ", fg(p.muted)),
+        Span::styled(names, bold()),
+    ];
     let in_sync = format!(" · {} in sync ", app.data.overview.in_sync.len());
     let count = |n: usize, arrow: &str, long: &str, nothing: &str, short: bool| {
         let style = if n > 0 { bold().fg(p.key) } else { fg(p.muted) };
@@ -94,11 +100,26 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             fg(p.muted),
         )]],
     };
-    // The long form when it fits, the short one when it doesn't, nothing when neither does.
-    if let Some(form) = forms
-        .into_iter()
-        .find(|form| area.width.saturating_sub(width(form)) > used + 1)
-    {
+    // The long forms when they fit, then the short counts, then the compact names; with no
+    // room for even those, no counts.
+    let fits =
+        |left: &[Span], right: &[Span]| area.width.saturating_sub(width(right)) > width(left) + 1;
+    let choice = forms
+        .iter()
+        .find(|form| fits(&long, form))
+        .map(|form| (long.clone(), form))
+        .or_else(|| {
+            forms
+                .last()
+                .filter(|form| fits(&compact, form))
+                .map(|form| (compact.clone(), form))
+        });
+    let (left, right) = match choice {
+        Some((left, right)) => (left, Some(right.clone())),
+        None => (long, None),
+    };
+    Line::from(left).render(area, buf);
+    if let Some(form) = right {
         let w = width(&form);
         Line::from(form).render(
             Rect {
@@ -141,7 +162,7 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
         let offset = app.offset[panel.index()];
         let selected = app.selected[panel.index()];
         let mut block = framed(p, focused, title, rect.width);
-        if len > visible {
+        if len > visible && visible > 0 {
             block = block.title_bottom(
                 Line::styled(
                     format!(" {}–{} of {len} ", offset + 1, (offset + visible).min(len)),

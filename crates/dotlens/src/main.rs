@@ -13,7 +13,7 @@ fn main() -> ExitCode {
             let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
             let command = match launch(cli.command, terminal, is_set_up(&env)) {
                 Launch::Command(command) => command,
-                Launch::Tui => dotlens::Command::Tui,
+                Launch::Tui => dotlens::Command::Tui { theme: cli.theme },
                 Launch::Help => {
                     // What clap does for a missing command: usage on stderr, exit code 2.
                     eprint!("{}", help());
