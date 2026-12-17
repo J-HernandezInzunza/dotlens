@@ -25,8 +25,9 @@ use dotlens_core::{Context, Env, MachineConfig};
     about = "See your dotfiles before you sync them"
 )]
 pub struct Cli {
+    /// None opens the full-screen view on a terminal; see `launch`.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -138,6 +139,39 @@ pub enum Command {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Open the full-screen view (what `dotlens` alone opens on a terminal)
+    Tui,
+}
+
+/// What a run of the binary does.
+#[derive(Debug)]
+pub enum Launch {
+    Tui,
+    /// Usage on stderr, as for any missing command.
+    Help,
+    Command(Command),
+}
+
+/// `dotlens` alone opens the full-screen view when a person is at a terminal (stdin and stdout)
+/// and the machine is set up; otherwise it prints help, so scripts and first-time users see the
+/// commands. A named command always runs, `tui` included.
+pub fn launch(command: Option<Command>, terminal: bool, set_up: bool) -> Launch {
+    match command {
+        Some(command) => Launch::Command(command),
+        None if terminal && set_up => Launch::Tui,
+        None => Launch::Help,
+    }
+}
+
+/// The usage text `dotlens --help` prints.
+pub fn help() -> String {
+    use clap::CommandFactory;
+    Cli::command().render_help().to_string()
+}
+
+/// Whether this machine has a machine config (`init` or `clone` has run).
+pub fn is_set_up(env: &Env) -> bool {
+    MachineConfig::path(env).exists()
 }
 
 /// Where output goes and answers come from.
@@ -226,8 +260,8 @@ impl From<io::Error> for CliError {
 }
 
 /// Runs one command. `cwd` resolves relative path arguments.
-pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), CliError> {
-    let command = match cli.command {
+pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), CliError> {
+    let command = match command {
         Command::Init {
             path,
             machine,
@@ -249,11 +283,10 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
         Command::Rules { recipe } => return rules::rules(term, recipe),
         other => other,
     };
-    let config = MachineConfig::path(&env);
-    if !config.exists() {
+    if !is_set_up(&env) {
         return Err(CliError::Message(format!(
             "this machine isn't set up for dotlens yet: there's no `{}`",
-            config.display()
+            MachineConfig::path(&env).display()
         )));
     }
     let mut ctx = Context::load(env)?;
@@ -263,6 +296,7 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
         }
         Command::Push { yes } => sync::push(&ctx, term, yes),
         Command::Pull => sync::pull(&mut ctx, term),
+        Command::Tui => Ok(dotlens_tui::run(&ctx)?),
         Command::Status { all } => status::status(&ctx, term, all),
         Command::Track { path, profile, yes } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;
@@ -307,5 +341,63 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
                 restore::undo(&mut ctx, term, backup, yes)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Option<Command> {
+        Cli::try_parse_from(std::iter::once("dotlens").chain(args.iter().copied()))
+            .unwrap()
+            .command
+    }
+
+    #[test]
+    fn no_command_on_a_terminal_opens_the_tui() {
+        assert!(matches!(launch(parse(&[]), true, true), Launch::Tui));
+    }
+
+    #[test]
+    fn no_command_without_a_terminal_prints_help() {
+        assert!(matches!(launch(parse(&[]), false, true), Launch::Help));
+        assert!(matches!(launch(parse(&[]), false, false), Launch::Help));
+    }
+
+    #[test]
+    fn no_command_on_a_machine_not_set_up_prints_help() {
+        // Someone trying dotlens for the first time sees `init` and `clone`, not an error.
+        assert!(matches!(launch(parse(&[]), true, false), Launch::Help));
+    }
+
+    #[test]
+    fn the_tui_command_always_opens_it() {
+        for (terminal, set_up) in [(true, true), (false, true), (true, false), (false, false)] {
+            assert!(
+                matches!(
+                    launch(parse(&["tui"]), terminal, set_up),
+                    Launch::Command(Command::Tui)
+                ),
+                "terminal {terminal}, set up {set_up}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_command_runs_whatever_the_terminal() {
+        for terminal in [true, false] {
+            assert!(matches!(
+                launch(parse(&["status"]), terminal, true),
+                Launch::Command(Command::Status { all: false })
+            ));
+        }
+    }
+
+    #[test]
+    fn help_lists_the_tui_command() {
+        let help = help();
+        assert!(help.contains("Usage: dotlens [COMMAND]"), "{help}");
+        assert!(help.contains("\n  tui "), "{help}");
     }
 }
