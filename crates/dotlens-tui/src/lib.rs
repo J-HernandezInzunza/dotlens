@@ -5,6 +5,7 @@
 //! and is the only part that calls the engine.
 
 mod app;
+mod dialog;
 #[cfg(test)]
 mod fixture;
 mod layout;
@@ -16,13 +17,16 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
-use dotlens_core::{CaptureView, Context, Direction, Overview, Pick, RepoState, State, git, view};
+use dotlens_core::{
+    CaptureView, Context, Direction, MachineConfig, Overview, Pick, RepoState, State, Theme, git,
+    view,
+};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 
-use app::{App, Data, Msg};
+use app::{App, Data, Msg, Settings};
 
 #[derive(Debug)]
 pub enum Error {
@@ -157,6 +161,7 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
             .map_err(|err| err.to_string());
         diffs.insert(path, diff);
     }
+    let config = ctx.config();
     let repo_state = git::repo_state(ctx.env(), ctx.repo())?;
     // A capture can't be planned mid-merge or mid-rebase; the screen says so instead.
     let picks: Vec<Pick> = overview
@@ -184,5 +189,22 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
         conflicts,
         held,
         repo_state,
+        settings: Settings {
+            repo: String::from(config.repo.clone()),
+            config: shown(&MachineConfig::path(ctx.env()), &ctx.env().home),
+            capture_on_track: config.capture_on_track,
+            theme: match config.theme {
+                Theme::Dark => "dark",
+                Theme::Light => "light",
+            },
+        },
     })
+}
+
+/// A path with home shown as `~`.
+fn shown(path: &std::path::Path, home: &std::path::Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(inside) => format!("~/{}", inside.display()),
+        Err(_) => path.display().to_string(),
+    }
 }

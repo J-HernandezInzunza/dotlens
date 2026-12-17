@@ -81,3 +81,12 @@ fn a_title_too_long_for_its_box_ends_in_an_ellipsis() {
     assert!(top.starts_with("╭ 4 Undecided (3 new"), "{top}");
     assert!(top.ends_with("… ╮"), "{top}");
 }
+
+#[test]
+fn the_keys_screen() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('?')),
+    ));
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}

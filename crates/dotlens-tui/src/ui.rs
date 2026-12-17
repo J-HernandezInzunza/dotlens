@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
 use crate::app::{App, NoticeKind, Panel, UndecidedRow};
+use crate::dialog;
 use crate::layout::{self, Areas};
 use crate::pane;
 use crate::theme::Palette;
@@ -18,12 +19,14 @@ pub(crate) fn draw(app: &App, frame: &mut Frame) {
     let Some(areas) = layout::areas(app, frame.area()) else {
         return;
     };
+    let screen = frame.area();
     let buf = frame.buffer_mut();
     header(app, buf, areas.header);
     panels(app, buf, &areas);
     pane(app, buf, areas.pane);
     notice(app, buf, areas.notice);
     hints(app, buf, areas.hints);
+    dialog::draw(app, buf, screen);
 }
 
 pub(crate) fn bold() -> Style {
@@ -474,7 +477,13 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
         "Tree",
     ];
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
-    let here = if app.diff { "Diff" } else { app.focus.title() };
+    let here = if app.dialog.is_some() {
+        "Keys"
+    } else if app.diff {
+        "Diff"
+    } else {
+        app.focus.title()
+    };
     let rows = [(here, app.hints()), ("Global", app.global_hints())];
     for ((name, mut hints), area) in rows.into_iter().zip(rows_at) {
         let label = format!("{:<pad$}", format!("{name}:"));

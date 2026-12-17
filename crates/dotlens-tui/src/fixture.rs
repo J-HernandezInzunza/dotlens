@@ -11,7 +11,7 @@ use dotlens_core::{
     LeftOutEntry, LeftOutReason, Line, LineKind, Mode, Overview, RepoState, Row, Side, State,
 };
 
-use crate::app::Data;
+use crate::app::{Data, Settings};
 
 pub(crate) fn path(path: &str) -> HomePath {
     HomePath::try_from(path.to_string()).unwrap()
@@ -300,6 +300,12 @@ pub(crate) fn scenario() -> Data {
         conflicts,
         held,
         repo_state: RepoState::Ready,
+        settings: Settings {
+            repo: "~/dotfiles".into(),
+            config: "~/.config/dotlens/config.toml".into(),
+            capture_on_track: true,
+            theme: "dark",
+        },
     }
 }
 

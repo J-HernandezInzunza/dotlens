@@ -311,6 +311,72 @@ fn hints_name_only_keys_that_work_here() {
     assert!(quiet.hints().is_empty());
     assert_eq!(
         app.global_hints(),
-        [("1-4", "panels"), ("tab", "next"), ("q", "quit")]
+        [
+            ("1-4", "panels"),
+            ("tab", "next"),
+            ("?", "keys"),
+            ("q", "quit")
+        ]
     );
+}
+
+#[test]
+fn question_mark_opens_the_keys_and_esc_or_question_mark_closes_them() {
+    let mut app = app();
+    press(&mut app, "?");
+    assert!(matches!(app.dialog, Some(Dialog::Keys { .. })));
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+    press(&mut app, "??");
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn keys_under_a_dialog_stay_in_it() {
+    let mut app = app();
+    press(&mut app, "?2j");
+    assert_eq!(app.focus, Panel::Capture, "2 didn't reach the panels");
+    assert_eq!(app.selected[0], 0);
+    press(&mut app, "q");
+    assert!(app.quit, "q quits from anywhere");
+}
+
+#[test]
+fn the_keys_scroll_within_their_lines() {
+    let mut app = app();
+    app.update(Msg::Resize {
+        width: 100,
+        height: 14,
+    });
+    press(&mut app, "?");
+    press(&mut app, "j");
+    assert_eq!(app.dialog, Some(Dialog::Keys { scroll: 1 }));
+    for _ in 0..200 {
+        press(&mut app, "j");
+    }
+    let Some(Dialog::Keys { scroll }) = app.dialog else {
+        panic!()
+    };
+    assert!(scroll > 1 && scroll < 100, "{scroll}");
+    press(&mut app, "g");
+    assert_eq!(app.dialog, Some(Dialog::Keys { scroll: 0 }));
+}
+
+#[test]
+fn a_click_outside_a_dialog_closes_it_and_inside_does_nothing() {
+    let mut app = app();
+    press(&mut app, "?");
+    app.update(click(50, 15));
+    assert!(app.dialog.is_some());
+    app.update(click(0, 0));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.focus, Panel::Capture, "the click only closed it");
+}
+
+#[test]
+fn the_keys_hints() {
+    let mut app = app();
+    press(&mut app, "?");
+    assert_eq!(app.hints(), [("j/k", "scroll"), ("esc", "close")]);
+    assert!(app.global_hints().is_empty());
 }

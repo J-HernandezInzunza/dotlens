@@ -10,6 +10,7 @@ use dotlens_core::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
+use crate::dialog::{self, Dialog};
 use crate::layout;
 use crate::pane;
 use crate::theme::Palette;
@@ -36,6 +37,18 @@ pub(crate) struct Data {
     pub held: BTreeMap<HomePath, LeftOutEntry>,
     /// A merge, rebase or other git operation in the data repo stops captures and restores.
     pub repo_state: RepoState,
+    pub settings: Settings,
+}
+
+/// What the keys list shows about this machine's setup.
+#[derive(Debug, Clone)]
+pub(crate) struct Settings {
+    /// The data repo, as the machine config names it.
+    pub repo: String,
+    /// The machine config's path, `~/` for home.
+    pub config: String,
+    pub capture_on_track: bool,
+    pub theme: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +157,8 @@ pub(crate) struct App {
     /// Folded folders in Undecided: suggested folders start folded, new-file folders open.
     pub folded: BTreeSet<HomePath>,
     pub notice: Option<Notice>,
+    /// A box over the screen; it has the keys while it's open.
+    pub dialog: Option<Dialog>,
     pub quit: bool,
 }
 
@@ -161,6 +176,7 @@ impl App {
             area: Rect::new(0, 0, 100, 30),
             folded,
             notice: None,
+            dialog: None,
             quit: false,
         };
         if let Some(panel) = Panel::ALL.into_iter().find(|p| app.len(*p) > 0) {
@@ -196,8 +212,23 @@ impl App {
 
     fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(Dialog::Keys { scroll }) = &mut self.dialog {
+            match key.code {
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Esc | KeyCode::Char('?') => self.dialog = None,
+                KeyCode::Char('d') if ctrl => *scroll += PAGE,
+                KeyCode::Char('u') if ctrl => *scroll = scroll.saturating_sub(PAGE),
+                KeyCode::Char('j') | KeyCode::Down => *scroll += 1,
+                KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
+                KeyCode::Char('g') => *scroll = 0,
+                KeyCode::Char('G') => *scroll = usize::MAX,
+                _ => {}
+            }
+            return;
+        }
         match key.code {
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
             KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
@@ -298,6 +329,12 @@ impl App {
     }
 
     fn click(&mut self, column: u16, row: u16) {
+        if self.dialog.is_some() {
+            if !self.in_dialog(column, row) {
+                self.dialog = None;
+            }
+            return;
+        }
         match self.hit(column, row) {
             Some(Hit::Pane) => self.diff = true,
             Some(Hit::Panel(panel, index)) => {
@@ -314,8 +351,21 @@ impl App {
         }
     }
 
+    fn in_dialog(&self, column: u16, row: u16) -> bool {
+        dialog::place(self, self.area)
+            .is_some_and(|place| place.frame.contains(Position::new(column, row)))
+    }
+
     fn wheel(&mut self, column: u16, row: u16, down: bool) {
         let step = if down { 1 } else { -1 };
+        if let Some(Dialog::Keys { scroll }) = &mut self.dialog {
+            if down {
+                *scroll += 2;
+            } else {
+                *scroll = scroll.saturating_sub(2);
+            }
+            return;
+        }
         match self.hit(column, row) {
             Some(Hit::Pane) => self.scroll_diff(step * WHEEL as isize),
             Some(Hit::Panel(panel, _)) => {
@@ -346,6 +396,13 @@ impl App {
         let lines = pane::lines(self, pane.width).1.len();
         let visible = pane.height as usize;
         self.diff_scroll = self.diff_scroll.min(lines.saturating_sub(visible));
+        if let Some(place) = dialog::place(self, self.area) {
+            let lines = dialog::lines(self, place.body.width).len();
+            let Some(Dialog::Keys { scroll }) = &mut self.dialog else {
+                return;
+            };
+            *scroll = (*scroll).min(lines.saturating_sub(place.body.height as usize));
+        }
     }
 
     /// How many of the panel's rows fit in it now.
@@ -416,6 +473,9 @@ impl App {
 
     /// The focused panel's keys, in priority order: only keys that do something.
     pub(crate) fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.dialog.is_some() {
+            return vec![("j/k", "scroll"), ("esc", "close")];
+        }
         if self.diff {
             return vec![
                 ("j/k", "scroll"),
@@ -445,7 +505,15 @@ impl App {
 
     /// Keys that work everywhere outside dialogs.
     pub(crate) fn global_hints(&self) -> Vec<(&'static str, &'static str)> {
-        vec![("1-4", "panels"), ("tab", "next"), ("q", "quit")]
+        if self.dialog.is_some() {
+            return Vec::new();
+        }
+        vec![
+            ("1-4", "panels"),
+            ("tab", "next"),
+            ("?", "keys"),
+            ("q", "quit"),
+        ]
     }
 
     /// New files in Undecided, and folders suggested.
