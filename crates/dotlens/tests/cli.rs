@@ -938,7 +938,10 @@ fn undo_of_a_merge_says_the_data_repo_keeps_the_merge() {
         fx.read_live(".zshrc").unwrap(),
         "ONE\ntwo\nthree\nfour\nfive\n"
     );
-    assert!(fx.ok(&["status"]).contains("changed here and on"));
+    assert!(
+        fx.ok(&["status"])
+            .contains("changed here and in the data repo")
+    );
 }
 
 #[test]

@@ -520,6 +520,21 @@ target = "~/.config/app"
     }
 
     #[test]
+    fn after_undoing_a_merge_the_conflict_names_no_machine() {
+        let (f, result) = clean();
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result]).unwrap();
+        let id = ctx.apply_merge(plan).unwrap().backup;
+        ctx.undo_restore(&id).unwrap();
+
+        let status = self::ctx(&f).status().unwrap();
+
+        // The data repo's version is this machine's own merge: there's no other machine to name.
+        assert!(matches!(status.files[0].state, State::Conflict { .. }));
+        assert_eq!(status.files[0].changed_by, None);
+    }
+
+    #[test]
     fn a_crash_after_the_backup_changes_nothing_but_keeps_it() {
         let (f, result) = clean();
         let before = head(&f);
