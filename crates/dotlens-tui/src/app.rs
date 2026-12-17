@@ -5,9 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Suggested, Upstream};
 use dotlens_core::{FileDiff, HomePath, Overview, Row, Theme};
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Position, Rect};
 
+use crate::layout;
+use crate::pane;
 use crate::theme::Palette;
+
+/// What a cell belongs to.
+enum Hit {
+    /// A panel, and the row under the pointer if there is one.
+    Panel(Panel, Option<usize>),
+    Pane,
+}
 
 /// What the engine said, loaded before the screen draws.
 #[derive(Debug, Clone)]
@@ -86,15 +96,43 @@ pub(crate) struct Notice {
 #[derive(Debug)]
 pub(crate) enum Msg {
     Key(KeyEvent),
+    Resize {
+        width: u16,
+        height: u16,
+    },
+    /// A left click on a cell.
+    Click {
+        column: u16,
+        row: u16,
+    },
+    /// The wheel turned over a cell.
+    Wheel {
+        column: u16,
+        row: u16,
+        down: bool,
+    },
 }
+
+/// Lines the diff moves for `ctrl-d` / `ctrl-u`, and for a turn of the wheel.
+const PAGE: usize = 10;
+const WHEEL: usize = 3;
 
 #[derive(Debug)]
 pub(crate) struct App {
     pub data: Data,
     pub palette: Palette,
+    /// The panel whose rows the pane describes; it has the keys unless `diff` does.
     pub focus: Panel,
+    /// The pane has the keys.
+    pub diff: bool,
     /// The selected row in each panel, by `Panel::index`.
     pub selected: [usize; 4],
+    /// The first row shown in each panel.
+    pub offset: [usize; 4],
+    /// The pane's first line.
+    pub diff_scroll: usize,
+    /// The screen's size, for scrolling and hit testing.
+    pub area: Rect,
     /// Folded folders in Undecided: suggested folders start folded, new-file folders open.
     pub folded: BTreeSet<HomePath>,
     pub notice: Option<Notice>,
@@ -108,7 +146,11 @@ impl App {
             data,
             palette: Palette::of(theme),
             focus: Panel::Capture,
+            diff: false,
             selected: [0; 4],
+            offset: [0; 4],
+            diff_scroll: 0,
+            area: Rect::new(0, 0, 100, 30),
             folded,
             notice: None,
             quit: false,
@@ -121,12 +163,172 @@ impl App {
 
     pub(crate) fn update(&mut self, msg: Msg) {
         match msg {
-            Msg::Key(key) => {
-                if key.code == KeyCode::Char('q') {
-                    self.quit = true;
-                }
+            Msg::Key(key) => self.key(key),
+            Msg::Resize { width, height } => self.area = Rect::new(0, 0, width, height),
+            Msg::Click { column, row } => self.click(column, row),
+            Msg::Wheel { column, row, down } => self.wheel(column, row, down),
+        }
+        self.settle();
+    }
+
+    fn key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
+            KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
+            KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
+            KeyCode::Char('0') => self.diff = true,
+            KeyCode::Tab => self.cycle(1),
+            KeyCode::BackTab => self.cycle(-1),
+            KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
+            KeyCode::Char('g') if self.diff => self.diff_scroll = 0,
+            KeyCode::Char('G') if self.diff => self.diff_scroll = usize::MAX,
+            KeyCode::Char('g') => self.select(self.focus, 0),
+            KeyCode::Char('G') => self.select(self.focus, usize::MAX),
+            KeyCode::Char('J') => self.scroll_diff(1),
+            KeyCode::Char('K') => self.scroll_diff(-1),
+            KeyCode::Esc => self.diff = false,
+            // On a folder in Undecided, enter folds it; elsewhere it focuses the diff.
+            KeyCode::Enter if !self.diff && !self.toggle_fold() => self.diff = true,
+            _ => {}
+        }
+    }
+
+    fn focus_panel(&mut self, panel: Panel) {
+        self.focus = panel;
+        self.diff = false;
+        self.diff_scroll = 0;
+    }
+
+    /// Tab order: the four panels, then the pane.
+    fn cycle(&mut self, step: isize) {
+        let at = if self.diff { 4 } else { self.focus.index() } as isize;
+        match (at + step).rem_euclid(5) as usize {
+            4 => self.diff = true,
+            next => self.focus_panel(Panel::ALL[next]),
+        }
+    }
+
+    fn move_by(&mut self, step: isize) {
+        if self.diff {
+            self.scroll_diff(step);
+        } else {
+            let at = self.selected[self.focus.index()];
+            self.select(self.focus, at.saturating_add_signed(step));
+        }
+    }
+
+    /// Selects a row (clamped by `settle`); another row's diff starts at its top.
+    fn select(&mut self, panel: Panel, row: usize) {
+        let row = row.min(self.len(panel).saturating_sub(1));
+        if self.selected[panel.index()] != row {
+            self.selected[panel.index()] = row;
+            if panel == self.focus {
+                self.diff_scroll = 0;
             }
         }
+    }
+
+    fn scroll_diff(&mut self, step: isize) {
+        self.diff_scroll = self.diff_scroll.saturating_add_signed(step);
+    }
+
+    /// Folds or opens the selected row when it's a folder in Undecided; false otherwise.
+    fn toggle_fold(&mut self) -> bool {
+        if self.focus != Panel::Undecided {
+            return false;
+        }
+        let folder = match self.undecided_rows().get(self.selected[3]) {
+            Some(UndecidedRow::Folder { group, .. }) => self.data.overview.undecided[*group]
+                .folder
+                .clone()
+                .expect("a folder group"),
+            Some(UndecidedRow::Suggested { index, .. }) => {
+                self.data.suggested[*index].folder.clone()
+            }
+            _ => return false,
+        };
+        if !self.folded.remove(&folder) {
+            self.folded.insert(folder);
+        }
+        true
+    }
+
+    /// What's under a cell: a panel and the row there (if any), or the pane.
+    fn hit(&self, column: u16, row: u16) -> Option<Hit> {
+        let areas = layout::areas(self, self.area)?;
+        let inside = |rect: Rect| rect.contains(Position::new(column, row));
+        if inside(areas.pane) {
+            return Some(Hit::Pane);
+        }
+        let (panel, rect) = Panel::ALL
+            .into_iter()
+            .zip(areas.panels)
+            .find(|(_, rect)| inside(*rect))?;
+        let inner = layout::inner(rect);
+        let index = (inside(inner))
+            .then(|| self.offset[panel.index()] + (row - inner.y) as usize)
+            .filter(|index| *index < self.len(panel));
+        Some(Hit::Panel(panel, index))
+    }
+
+    fn click(&mut self, column: u16, row: u16) {
+        match self.hit(column, row) {
+            Some(Hit::Pane) => self.diff = true,
+            Some(Hit::Panel(panel, index)) => {
+                let again = self.focus == panel && !self.diff;
+                self.focus_panel(panel);
+                if let Some(index) = index {
+                    if again && self.selected[panel.index()] == index {
+                        self.toggle_fold();
+                    }
+                    self.select(panel, index);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn wheel(&mut self, column: u16, row: u16, down: bool) {
+        let step = if down { 1 } else { -1 };
+        match self.hit(column, row) {
+            Some(Hit::Pane) => self.scroll_diff(step * WHEEL as isize),
+            Some(Hit::Panel(panel, _)) => {
+                let at = self.selected[panel.index()];
+                self.select(panel, at.saturating_add_signed(step));
+            }
+            None => {}
+        }
+    }
+
+    /// After any message: selections within their panels, each panel scrolled so its selection
+    /// shows (moving as little as it can), the diff within its lines.
+    fn settle(&mut self) {
+        for panel in Panel::ALL {
+            let i = panel.index();
+            self.selected[i] = self.selected[i].min(self.len(panel).saturating_sub(1));
+            let visible = self.visible_rows(panel).max(1);
+            let selected = self.selected[i];
+            if selected < self.offset[i] {
+                self.offset[i] = selected;
+            } else if selected >= self.offset[i] + visible {
+                self.offset[i] = selected + 1 - visible;
+            }
+            self.offset[i] = self.offset[i].min(self.len(panel).saturating_sub(visible));
+        }
+        let lines = pane::content(self).1.len();
+        let visible = layout::areas(self, self.area)
+            .map_or(0, |areas| layout::inner(areas.pane).height as usize);
+        self.diff_scroll = self.diff_scroll.min(lines.saturating_sub(visible));
+    }
+
+    /// How many of the panel's rows fit in it now.
+    pub(crate) fn visible_rows(&self, panel: Panel) -> usize {
+        layout::areas(self, self.area).map_or(0, |areas| {
+            layout::inner(areas.panels[panel.index()]).height as usize
+        })
     }
 
     /// How many rows the panel lists.
@@ -190,12 +392,36 @@ impl App {
 
     /// The focused panel's keys, in priority order: only keys that do something.
     pub(crate) fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        Vec::new()
+        if self.diff {
+            return vec![
+                ("j/k", "scroll"),
+                ("ctrl-d/u", "page"),
+                ("esc", "back to the list"),
+            ];
+        }
+        if self.len(self.focus) == 0 {
+            return Vec::new();
+        }
+        let selected = self.selected[self.focus.index()];
+        let enter = match (self.focus, self.undecided_rows().get(selected)) {
+            (
+                Panel::Undecided,
+                Some(UndecidedRow::Folder { open, .. } | UndecidedRow::Suggested { open, .. }),
+            ) => {
+                if *open {
+                    "hide files"
+                } else {
+                    "show files"
+                }
+            }
+            _ => "view diff",
+        };
+        vec![("enter", enter)]
     }
 
     /// Keys that work everywhere outside dialogs.
     pub(crate) fn global_hints(&self) -> Vec<(&'static str, &'static str)> {
-        vec![("q", "quit")]
+        vec![("1-4", "panels"), ("tab", "next"), ("q", "quit")]
     }
 
     /// New files in Undecided, and folders suggested.

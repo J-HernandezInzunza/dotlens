@@ -7,6 +7,8 @@
 mod app;
 #[cfg(test)]
 mod fixture;
+mod layout;
+mod pane;
 mod theme;
 mod ui;
 
@@ -15,7 +17,10 @@ use std::fmt;
 use std::io;
 
 use dotlens_core::{Context, Direction, Overview, State, view};
-use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
 
 use app::{App, Data, Msg};
 
@@ -61,17 +66,64 @@ impl From<io::Error> for Error {
 pub fn run(ctx: &Context) -> Result<(), Error> {
     let mut app = App::new(load(ctx)?, ctx.config().theme);
     ratatui::run(|terminal| -> io::Result<()> {
+        let _mouse = MouseCapture::start()?;
+        let size = terminal.size()?;
+        app.update(Msg::Resize {
+            width: size.width,
+            height: size.height,
+        });
         while !app.quit {
             terminal.draw(|frame| ui::draw(&app, frame))?;
-            if let Event::Key(key) = event::read()?
-                && key.is_press()
-            {
-                app.update(Msg::Key(key));
+            if let Some(msg) = message(event::read()?) {
+                app.update(msg);
             }
         }
         Ok(())
     })?;
     Ok(())
+}
+
+/// The message for a terminal event, if the screen cares about it.
+fn message(event: Event) -> Option<Msg> {
+    match event {
+        Event::Key(key) if key.is_press() => Some(Msg::Key(key)),
+        Event::Resize(width, height) => Some(Msg::Resize { width, height }),
+        Event::Mouse(mouse) => {
+            let (column, row) = (mouse.column, mouse.row);
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => Some(Msg::Click { column, row }),
+                MouseEventKind::ScrollDown => Some(Msg::Wheel {
+                    column,
+                    row,
+                    down: true,
+                }),
+                MouseEventKind::ScrollUp => Some(Msg::Wheel {
+                    column,
+                    row,
+                    down: false,
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Clicks and the wheel come to the screen while this lives; dropping it hands them back to the
+/// terminal, on an error or a panic too.
+struct MouseCapture;
+
+impl MouseCapture {
+    fn start() -> io::Result<MouseCapture> {
+        execute!(io::stdout(), EnableMouseCapture)?;
+        Ok(MouseCapture)
+    }
+}
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
 }
 
 /// Status, the panels, commits to push and pull, suggestions, and every listed file's diff.
