@@ -1,0 +1,103 @@
+# On a pushed tag v<version>: check the tag against the version, run CI, build a tarball per target,
+# and create a draft GitHub Release with the tarballs and their SHA-256s. A person publishes the
+# draft; publishing runs tap.yml. See RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Tag matches the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Refuse a tag that isn't v<version>
+        id: check
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "dotlens") | .version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the version $version in Cargo.toml (expected v$version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  gate:
+    name: Gate
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [version, gate]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          # Cross-built on Apple Silicon; the SDK covers both architectures.
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          # The older Ubuntu links against an older glibc, so the binary runs on more distributions.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked -p dotlens --target ${{ matrix.target }}
+      - name: Package
+        env:
+          NAME: dotlens-${{ needs.version.outputs.version }}-${{ matrix.target }}
+        run: |
+          mkdir "$NAME"
+          cp "target/${{ matrix.target }}/release/dotlens" LICENSE README.md "$NAME/"
+          tar czf "$NAME.tar.gz" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dotlens-*.tar.gz*
+          if-no-files-found: error
+
+  release:
+    name: Create the draft release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check every tarball against its SHA-256
+        run: cd dist && sha256sum -c ./*.sha256
+      # A version with a `-` (0.2.0-rc.1) is a pre-release, which never reaches the tap.
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft $prerelease \
+            --title "dotlens $GITHUB_REF_NAME" --generate-notes
