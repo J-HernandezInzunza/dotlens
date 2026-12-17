@@ -68,10 +68,11 @@ pub struct Undecided {
     pub suggested: Vec<Suggested>,
 }
 
-/// New files under one first folder below their tracked folder.
+/// New files under one first folder below their tracked folder, or one file directly in it.
+/// Groups are in path order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NewFiles {
-    /// `None` for files directly in the tracked folder.
+    /// `None` for a file directly in the tracked folder: each is a group of its own.
     pub folder: Option<HomePath>,
     pub files: Vec<Row>,
 }
@@ -184,7 +185,7 @@ impl Overview {
                         .undecided
                         .groups
                         .iter_mut()
-                        .find(|g| g.folder == folder)
+                        .find(|g| folder.is_some() && g.folder == folder)
                     {
                         Some(group) => group.files.push(row),
                         None => view.undecided.groups.push(NewFiles {
@@ -588,7 +589,8 @@ ignore = []
                         "~/.config/app/themes/deep/night.toml"
                     ]
                 ),
-                group(None, &["~/.config/app/top.toml", "~/.config/app/zz.toml"]),
+                group(None, &["~/.config/app/top.toml"]),
+                group(None, &["~/.config/app/zz.toml"]),
                 group(
                     Some("~/.config/other/themes"),
                     &["~/.config/other/themes/light.toml"]

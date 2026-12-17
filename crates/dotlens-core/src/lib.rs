@@ -46,6 +46,6 @@ pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
 pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackWarning};
 pub use view::{
-    Choice, ChoiceSummary, Choices, Header, Mark, NewFiles, Overview, Row, Suggested, Undecided,
-    Upstream,
+    CaptureEntry, CaptureView, Choice, ChoiceSummary, Choices, Header, LeftOutEntry, Mark,
+    NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested, Undecided, Upstream,
 };
