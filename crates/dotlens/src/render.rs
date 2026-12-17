@@ -54,7 +54,8 @@ pub(crate) fn rows(out: &mut dyn Write, rows: &[(String, String)]) -> std::io::R
         .max()
         .unwrap_or(0);
     for (path, note) in rows {
-        writeln!(out, "  {path:<width$}  {note}")?;
+        let row = format!("  {path:<width$}  {note}");
+        writeln!(out, "{}", row.trim_end())?;
     }
     Ok(())
 }

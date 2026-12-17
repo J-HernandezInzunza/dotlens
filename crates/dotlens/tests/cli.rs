@@ -1,16 +1,16 @@
 //! The CLI end to end, in fixture homes: a temp folder with `home/`, a data repo with a real
 //! `git init`, and the state folder, all passed through `Env`. No test touches the real home.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
-use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use clap::Parser;
-use dotlens::{Cli, Terminal, run};
+use common::{Run, git, run_cli, write};
 use dotlens_core::{Env, FixedClock};
 use tempfile::TempDir;
 
@@ -31,12 +31,6 @@ struct Fixture {
     dir: TempDir,
     env: Env,
     repo: PathBuf,
-}
-
-/// One run: what it printed, and the error it ended with, if any.
-struct Run {
-    out: String,
-    err: Option<String>,
 }
 
 impl Fixture {
@@ -118,21 +112,7 @@ impl Fixture {
     }
 
     fn run_with(&self, args: &[&str], answers: Option<&str>) -> Run {
-        let cli =
-            Cli::try_parse_from(std::iter::once("dotlens").chain(args.iter().copied())).unwrap();
-        let mut out = Vec::new();
-        let mut input = Cursor::new(answers.unwrap_or("").as_bytes().to_vec());
-        let mut terminal = Terminal {
-            out: &mut out,
-            input: &mut input,
-            interactive: answers.is_some(),
-        };
-        let result = run(cli, self.env.clone(), &self.env.home, &mut terminal);
-        let redact = |text: String| text.replace(&self.dir.path().display().to_string(), "[tmp]");
-        Run {
-            out: redact(String::from_utf8(out).unwrap()),
-            err: result.err().map(|err| redact(err.to_string())),
-        }
+        run_cli(&self.env, &self.env.home, args, answers, self.dir.path())
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -140,25 +120,6 @@ impl Fixture {
         assert_eq!(run.err, None, "{}", run.out);
         run.out
     }
-}
-
-fn write(path: &Path, contents: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
 }
 
 /// A fixture where every path under `~/.config/app` is in a different state, captured once so
@@ -206,6 +167,25 @@ fn every_state() -> Fixture {
 #[test]
 fn status_names_every_state_in_words() {
     let fx = every_state();
+
+    let out = fx.ok(&["status"]);
+
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn status_names_a_repo_mid_merge_and_doesnt_call_issues_in_sync() {
+    let fx = Fixture::new(MANIFEST, &["base"]);
+    fx.live(".zshrc", "export A=1\n")
+        .live(".config/app/a.toml", "a = 1\n");
+    fx.ok(&["capture", "--yes", "~/.zshrc", "~/.config/app/a.toml"]);
+    // A hand edit in the repo, and a merge left half done.
+    write(&fx.repo.join("base/.zshrc"), "<<<<<<< ours\n");
+    let merge_head = git(&fx.repo, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+    write(
+        &fx.repo.join(merge_head.trim()),
+        "0000000000000000000000000000000000000000\n",
+    );
 
     let out = fx.ok(&["status"]);
 

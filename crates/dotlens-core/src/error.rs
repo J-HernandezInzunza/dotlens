@@ -128,6 +128,35 @@ pub enum Error {
         source: ignore::Error,
     },
 
+    #[error("this machine is already set up for dotlens (`{}`)", .0.display())]
+    AlreadySetUp(PathBuf),
+
+    #[error("`{}` already exists and isn't empty; choose another folder", .0.display())]
+    FolderNotEmpty(PathBuf),
+
+    #[error("`{0}` has no dotlens.toml at its root, so it isn't a dotlens data repo")]
+    NotADataRepo(String),
+
+    #[error("the data repo has no remote to push to; add one with `git -C {} remote add origin <url>`", .0.display())]
+    NoRemote(PathBuf),
+
+    #[error("the data repo has several remotes ({}) and none is `origin`; push once with git to choose", .0.join(", "))]
+    ChooseRemote(Vec<String>),
+
+    #[error("`{0}` has no upstream to pull from yet; push it once first")]
+    NoUpstream(String),
+
+    #[error(
+        "the data repo and its remote have both moved on ({ahead} new here, {behind} new there), and only a fast-forward is pulled. In the data repo, run `git pull --rebase` and resolve any conflicts"
+    )]
+    Diverged { ahead: usize, behind: usize },
+
+    #[error("the remote has commits this machine doesn't ({behind}); pull them first")]
+    RemoteAhead { behind: usize },
+
+    #[error("the outgoing commits add secrets ({0} found); nothing was pushed")]
+    SecretsInOutgoing(usize),
+
     #[error("`{path}` has problems:{}", bullets(problems))]
     InvalidMachineConfig {
         path: PathBuf,

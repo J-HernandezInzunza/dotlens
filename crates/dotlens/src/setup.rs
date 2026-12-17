@@ -1,0 +1,203 @@
+//! `dotlens init` and `dotlens clone`: set this machine up, then show what's next.
+
+use std::path::Path;
+use std::process::Command;
+
+use dotlens_core::{
+    Env, HomePath, MachineName, Manifest, ProfileName, SUGGESTED_FILES, clone_repo, recipes,
+    set_up_machine,
+};
+
+use crate::render::rows;
+use crate::track::print_tracked;
+use crate::{CliError, Terminal, status};
+
+pub(crate) fn init(
+    env: Env,
+    term: &mut Terminal,
+    repo: &Path,
+    machine: Option<String>,
+    profile: String,
+    yes: bool,
+) -> Result<(), CliError> {
+    let machine = machine_name(machine)?;
+    let profile = ProfileName::try_from(profile).map_err(CliError::Message)?;
+    let home = env.home.clone();
+    let mut ctx = dotlens_core::init(env, repo, machine.clone(), profile.clone())?;
+    writeln!(
+        term.out,
+        "Created a data repo at {} for machine {}, with profile {profile}.",
+        shown(repo, &home),
+        &*machine
+    )?;
+
+    let found = suggestions(&home);
+    let mut tracked = 0;
+    if !found.is_empty() && !term.interactive && !yes {
+        writeln!(
+            term.out,
+            "\nFound config dotlens can track; track any of it with:"
+        )?;
+        let commands: Vec<(String, String)> = found
+            .iter()
+            .map(|(path, label)| {
+                let label = parenthesized(label).trim_start().to_string();
+                (format!("dotlens track {path}"), label)
+            })
+            .collect();
+        rows(term.out, &commands)?;
+    }
+    if term.interactive || yes {
+        for (path, label) in &found {
+            let question = format!("Track {path}{}? [y/N]", parenthesized(label));
+            if yes || term.ask_yes(&question)? {
+                let outcome = ctx.track(path, &profile)?;
+                print_tracked(term.out, path, &profile, &outcome)?;
+                tracked += 1;
+            }
+        }
+    }
+
+    writeln!(term.out)?;
+    if tracked > 0 {
+        writeln!(term.out, "Capture what's tracked with `dotlens capture`.")?;
+    }
+    writeln!(
+        term.out,
+        "To share it, add a private remote (`git -C {} remote add origin <url>`) and run `dotlens push`.",
+        shown(repo, &home)
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clone(
+    env: Env,
+    term: &mut Terminal,
+    url: &str,
+    repo: &Path,
+    machine: Option<String>,
+    profiles: Vec<String>,
+) -> Result<(), CliError> {
+    let machine = machine_name(machine)?;
+    let home = env.home.clone();
+    let manifest = clone_repo(&env, url, repo)?;
+    let set_up = choose_profiles(term, &manifest, profiles)
+        .and_then(|profiles| Ok(set_up_machine(env, repo, machine.clone(), profiles)?));
+    let ctx = match set_up {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            // The clone is this run's own; leave nothing behind so the next try starts clean.
+            let _ = std::fs::remove_dir_all(repo);
+            return Err(err);
+        }
+    };
+    writeln!(
+        term.out,
+        "Cloned {url} into {} for machine {}.\n",
+        shown(repo, &home),
+        &*machine
+    )?;
+    status::status(&ctx, term, false)
+}
+
+fn choose_profiles(
+    term: &mut Terminal,
+    manifest: &Manifest,
+    given: Vec<String>,
+) -> Result<Vec<ProfileName>, CliError> {
+    let parse = |names: Vec<String>| -> Result<Vec<ProfileName>, CliError> {
+        names
+            .into_iter()
+            .map(|name| ProfileName::try_from(name).map_err(CliError::Message))
+            .collect()
+    };
+    if !given.is_empty() {
+        return parse(given);
+    }
+    let names: Vec<&str> = manifest.profiles.keys().map(|p| p.as_str()).collect();
+    match names.as_slice() {
+        [] => Err(CliError::Message(
+            "the data repo has no profiles in dotlens.toml".into(),
+        )),
+        [only] => parse(vec![only.to_string()]),
+        several if term.interactive => {
+            let question = format!(
+                "This data repo has profiles {}. Which does this machine use (comma-separated)?",
+                several.join(", ")
+            );
+            let answer = term.ask(&question)?;
+            let chosen: Vec<String> = answer
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(String::from)
+                .collect();
+            if chosen.is_empty() {
+                return Err(CliError::Message(
+                    "no profile chosen; nothing set up".into(),
+                ));
+            }
+            parse(chosen)
+        }
+        several => Err(CliError::Message(format!(
+            "the data repo has profiles {}; choose this machine's with --profile (repeat for several)",
+            several.join(", ")
+        ))),
+    }
+}
+
+/// The recipe folders and suggested files that exist here, with a label for recipes.
+fn suggestions(home: &Path) -> Vec<(HomePath, String)> {
+    let folders = recipes()
+        .iter()
+        .filter(|recipe| home.join(&recipe.target).is_dir())
+        .map(|recipe| (recipe.target.as_str(), format!("{} recipe", recipe.name)));
+    let files = SUGGESTED_FILES
+        .iter()
+        .filter(|file| home.join(file).is_file())
+        .map(|file| (*file, String::new()));
+    folders
+        .chain(files)
+        .filter_map(|(relative, label)| {
+            HomePath::try_from(format!("~/{relative}"))
+                .ok()
+                .map(|path| (path, label))
+        })
+        .collect()
+}
+
+fn parenthesized(label: &str) -> String {
+    if label.is_empty() {
+        String::new()
+    } else {
+        format!(" ({label})")
+    }
+}
+
+/// The name given, or this machine's host name.
+fn machine_name(given: Option<String>) -> Result<MachineName, CliError> {
+    let name = match given {
+        Some(name) => name,
+        None => Command::new("hostname")
+            .arg("-s")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                CliError::Message(
+                    "can't read this machine's host name; name it with --machine".into(),
+                )
+            })?,
+    };
+    MachineName::try_from(name).map_err(CliError::Message)
+}
+
+/// `~/…` for a path under home.
+fn shown(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(relative) => format!("~/{}", relative.display()),
+        Err(_) => path.display().to_string(),
+    }
+}

@@ -42,6 +42,14 @@ pub(crate) fn home_path(arg: &str, home: &Path, cwd: &Path) -> Result<HomePath, 
     HomePath::try_from(format!("~/{relative}")).map_err(CliError::Message)
 }
 
+/// A folder anywhere: `~/…`, absolute, or relative to the working folder.
+pub(crate) fn folder(arg: &str, home: &Path, cwd: &Path) -> PathBuf {
+    match arg.strip_prefix("~/") {
+        Some(rest) => normalize(&home.join(rest)),
+        None => normalize(&cwd.join(arg)),
+    }
+}
+
 /// Resolves `.` and `..` without touching the disk, so links aren't followed.
 fn normalize(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();

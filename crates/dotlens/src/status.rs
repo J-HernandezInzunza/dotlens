@@ -1,6 +1,6 @@
 //! `dotlens status`: every tracked file grouped by what to do next, in words.
 
-use dotlens_core::{Context, FileStatus, State};
+use dotlens_core::{Context, FileStatus, RepoState, State, git};
 
 use crate::render::{count, rows, state};
 use crate::{CliError, Terminal};
@@ -17,6 +17,22 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
         &*config.machine,
         profiles.join(", ")
     )?;
+
+    let repo_state = git::repo_state(ctx.env(), ctx.repo())?;
+    if repo_state != RepoState::Ready {
+        writeln!(
+            out,
+            "\nThe data repo is {}; finish or abort that with git before capturing or restoring.",
+            match repo_state {
+                RepoState::Merging => "in the middle of a merge",
+                RepoState::Rebasing => "in the middle of a rebase",
+                RepoState::CherryPicking => "in the middle of a cherry-pick",
+                RepoState::Reverting => "in the middle of a revert",
+                RepoState::Detached => "not on a branch (detached HEAD)",
+                RepoState::Ready => unreachable!(),
+            }
+        )?;
+    }
 
     let tracking_anything = ctx
         .manifest()
@@ -109,7 +125,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     }
 
     let pending = to_capture.len() + to_restore.len() + to_choose.len();
-    if pending == 0 {
+    if pending == 0 && status.issues.is_empty() {
         writeln!(
             out,
             "\nEverything is in sync ({}).",

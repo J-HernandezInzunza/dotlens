@@ -5,7 +5,9 @@ mod args;
 mod capture;
 mod render;
 mod restore;
+mod setup;
 mod status;
+mod sync;
 mod track;
 
 use std::fmt;
@@ -28,6 +30,34 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Create a data repo and set this machine up to use it
+    Init {
+        /// Where the data repo goes
+        #[arg(default_value = "~/dotfiles")]
+        path: String,
+        /// This machine's name in commits (default: its host name)
+        #[arg(long)]
+        machine: Option<String>,
+        /// The first profile's name
+        #[arg(long, default_value = "base")]
+        profile: String,
+        /// Track every suggested file and app folder found here without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Clone an existing data repo and set this machine up to use it
+    Clone {
+        url: String,
+        /// Where the data repo goes
+        #[arg(default_value = "~/dotfiles")]
+        path: String,
+        /// This machine's name in commits (default: its host name)
+        #[arg(long)]
+        machine: Option<String>,
+        /// A profile this machine uses; repeat for several (default: ask, or the only one)
+        #[arg(long)]
+        profile: Vec<String>,
+    },
     /// Show what changed here, on other machines, or on both since the last sync
     Status {
         /// List files that are in sync too
@@ -74,6 +104,14 @@ pub enum Command {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Send captured commits to the remote, after a secret scan of everything outgoing
+    Push {
+        /// Answer the first push's question without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Bring in other machines' commits; only fast-forwards
+    Pull,
     /// Put back what a restore replaced
     Undo {
         /// Which backup (default: the newest)
@@ -105,6 +143,12 @@ impl Terminal<'_> {
         Ok(answer.trim().to_string())
     }
 
+    /// A yes-or-no question; anything but yes is no.
+    fn ask_yes(&mut self, question: &str) -> Result<bool, CliError> {
+        let answer = self.ask(question)?;
+        Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
+    }
+
     /// One yes-or-no before a write. `yes` answers for scripts; with no terminal to ask on,
     /// refuses with how to go ahead.
     fn confirm(&mut self, question: &str, yes: bool) -> Result<bool, CliError> {
@@ -116,8 +160,7 @@ impl Terminal<'_> {
                 "nothing written: there's no terminal to confirm on; run again with --yes".into(),
             ));
         }
-        let answer = self.ask(&format!("{question} [y/N]"))?;
-        Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
+        self.ask_yes(&format!("{question} [y/N]"))
     }
 }
 
@@ -169,6 +212,27 @@ impl From<io::Error> for CliError {
 
 /// Runs one command. `cwd` resolves relative path arguments.
 pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), CliError> {
+    let command = match cli.command {
+        Command::Init {
+            path,
+            machine,
+            profile,
+            yes,
+        } => {
+            let repo = args::folder(&path, &env.home, cwd);
+            return setup::init(env, term, &repo, machine, profile, yes);
+        }
+        Command::Clone {
+            url,
+            path,
+            machine,
+            profile,
+        } => {
+            let repo = args::folder(&path, &env.home, cwd);
+            return setup::clone(env, term, &url, &repo, machine, profile);
+        }
+        other => other,
+    };
     let config = MachineConfig::path(&env);
     if !config.exists() {
         return Err(CliError::Message(format!(
@@ -177,7 +241,10 @@ pub fn run(cli: Cli, env: Env, cwd: &Path, term: &mut Terminal) -> Result<(), Cl
         )));
     }
     let mut ctx = Context::load(env)?;
-    match cli.command {
+    match command {
+        Command::Init { .. } | Command::Clone { .. } => unreachable!("handled above"),
+        Command::Push { yes } => sync::push(&ctx, term, yes),
+        Command::Pull => sync::pull(&mut ctx, term),
         Command::Status { all } => status::status(&ctx, term, all),
         Command::Track { path, profile, yes } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;

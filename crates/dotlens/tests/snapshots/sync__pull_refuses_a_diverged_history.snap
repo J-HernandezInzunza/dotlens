@@ -1,0 +1,5 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.err.unwrap()
+---
+the data repo and its remote have both moved on (1 new here, 1 new there), and only a fast-forward is pulled. In the data repo, run `git pull --rebase` and resolve any conflicts

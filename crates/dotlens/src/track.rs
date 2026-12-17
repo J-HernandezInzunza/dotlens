@@ -1,6 +1,8 @@
 //! `dotlens track` and `dotlens ignore`.
 
-use dotlens_core::{Context, HomePath, ProfileName, TrackWarning};
+use std::io::Write;
+
+use dotlens_core::{Context, HomePath, ProfileName, TrackOutcome, TrackWarning};
 
 use crate::{CliError, Terminal};
 
@@ -72,7 +74,18 @@ pub(crate) fn track(
     };
 
     let outcome = ctx.track(target, &profile)?;
-    let out = &mut *term.out;
+    print_tracked(term.out, target, &profile, &outcome)?;
+    writeln!(term.out, "Capture its files with `dotlens capture`.")?;
+    Ok(())
+}
+
+/// What tracking `target` pinned, and its warnings.
+pub(crate) fn print_tracked(
+    out: &mut dyn Write,
+    target: &HomePath,
+    profile: &ProfileName,
+    outcome: &TrackOutcome,
+) -> Result<(), CliError> {
     match &outcome.entry.recipe {
         Some(recipe) => writeln!(
             out,
@@ -100,7 +113,6 @@ pub(crate) fn track(
             )?,
         }
     }
-    writeln!(out, "Capture its files with `dotlens capture`.")?;
     Ok(())
 }
 
