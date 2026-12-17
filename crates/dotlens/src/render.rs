@@ -114,6 +114,6 @@ fn side(side: &Side) -> String {
             count(*bytes as usize, "byte"),
             String::from(*mode)
         ),
-        Side::Link(target) => format!("a link to {target}"),
+        Side::Link { target } => format!("a link to {target}"),
     }
 }

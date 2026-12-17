@@ -50,7 +50,6 @@ pub struct Upstream {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Row {
-    #[serde(flatten)]
     pub file: FileStatus,
     /// What the frontend offers for the row, in order.
     pub actions: Vec<Action>,
@@ -681,5 +680,24 @@ ignore = []
         // A choice for a path outside the folder doesn't count.
         let outside: Choices = [(home("~/b"), C::Track)].into();
         assert_eq!(ChoiceSummary::of(&files, &outside).mark(), Mark::None);
+    }
+
+    #[test]
+    fn the_overview_as_json() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/clean", "A\n")
+            .snapshot("base/.config/app/clean", "A\n")
+            .base("base/.config/app/clean", Some("A\n"));
+        fx.live(".config/app/rc", "a = 2\n")
+            .snapshot("base/.config/app/rc", "a = 1\n")
+            .base("base/.config/app/rc", Some("a = 1\n"));
+        fx.live(".config/app/both", "here\n")
+            .snapshot("base/.config/app/both", "there\n")
+            .base("base/.config/app/both", Some("before\n"));
+        fx.snapshot("base/.config/app/incoming", "new\n");
+        fx.live(".config/app/themes/dark.toml", "x\n");
+        fx.live(".pi/agent/prompts/review.md", "x\n");
+
+        insta::assert_json_snapshot!(overview(&fx));
     }
 }

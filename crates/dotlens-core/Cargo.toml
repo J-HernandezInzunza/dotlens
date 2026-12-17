@@ -25,4 +25,5 @@ ulid = "3.0.0"
 walkdir = "2"
 
 [dev-dependencies]
+insta = { version = "1.49.0", features = ["json", "redactions"] }
 proptest = "1.12.0"

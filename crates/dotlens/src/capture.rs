@@ -182,7 +182,7 @@ pub(crate) fn capture(
         for left_out in &view.left_out {
             let path = &left_out.file.path;
             match &left_out.reason {
-                LeftOutReason::Secrets(findings) => {
+                LeftOutReason::Secrets { findings } => {
                     for (finding, allow) in findings.iter().zip(&left_out.allow) {
                         writeln!(
                             out,

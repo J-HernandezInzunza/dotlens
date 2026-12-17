@@ -83,7 +83,7 @@ impl CaptureView {
             .iter()
             .map(|left_out| {
                 let allow = match &left_out.reason {
-                    LeftOutReason::Secrets(findings) => findings
+                    LeftOutReason::Secrets { findings } => findings
                         .iter()
                         .map(|finding| AllowedSecret {
                             file: left_out.repo_path.clone(),
@@ -249,7 +249,7 @@ target = "~/.config/app"
         assert_eq!(view.left_out.len(), 1);
         let left_out = &view.left_out[0];
         assert_eq!(left_out.file.repo_path, "base/.config/app/env");
-        let LeftOutReason::Secrets(findings) = &left_out.reason else {
+        let LeftOutReason::Secrets { findings } = &left_out.reason else {
             panic!("{:?}", left_out.reason)
         };
         assert_eq!(
@@ -370,5 +370,64 @@ target = "~/.config/app"
         );
         assert_eq!(view.findings.len(), 1);
         assert_eq!(view.findings[0].path, "base/.config/app/env");
+    }
+
+    #[test]
+    fn the_plan_views_as_json() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/rc", "a = 2\n")
+            .snapshot("base/.config/app/rc", "a = 1\n")
+            .base("base/.config/app/rc", Some("a = 1\n"));
+        fx.live(".config/app/env", &format!("TOKEN={}\n", token()));
+        fx.live(".config/app/gone", "old\n")
+            .base("base/.config/app/gone", Some("old\n"));
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let status = ctx.status().unwrap();
+
+        let plan = ctx
+            .plan_capture(&[
+                pick("base/.config/app/rc", Action::Capture),
+                pick("base/.config/app/env", Action::Track),
+            ])
+            .unwrap();
+        insta::assert_json_snapshot!(
+            "capture_view",
+            CaptureView::new(&ctx, &plan, &status).unwrap()
+        );
+
+        let plan = ctx
+            .plan_restore(&[pick("base/.config/app/gone", Action::DeleteHere)], &[])
+            .unwrap();
+        insta::assert_json_snapshot!(
+            "restore_view",
+            RestoreView::new(&ctx, &plan, &status, &[]).unwrap()
+        );
+
+        let hub = fx.dir.path().join("hub.git");
+        let hub = hub.to_str().unwrap();
+        git(fx.dir.path(), &["init", "-q", "--bare", "-b", "main", hub]);
+        git(&fx.repo, &["remote", "add", "origin", hub]);
+        git(&fx.repo, &["push", "-q", "-u", "origin", "main"]);
+        fx.snapshot_uncommitted("base/.config/app/env", &format!("TOKEN={}\n", token()));
+        git(&fx.repo, &["add", "-A"]);
+        git(
+            &fx.repo,
+            &[
+                "commit",
+                "-q",
+                "--date=2026-12-17T14:32:00Z",
+                "-m",
+                "Capture 1 file from mini\n\nMachine: mini",
+            ],
+        );
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        insta::assert_json_snapshot!(
+            "push_view",
+            PushView::new(&ctx.plan_push().unwrap()),
+            {
+                ".commits[].id" => "[commit]",
+                ".findings[].commit" => "[commit]",
+            }
+        );
     }
 }

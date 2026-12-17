@@ -1,0 +1,51 @@
+---
+source: crates/dotlens-core/src/view/plans.rs
+expression: "RestoreView::new(&ctx, &plan, &status, &[]).unwrap()"
+---
+{
+  "items": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/gone",
+        "repo_path": "base/.config/app/gone",
+        "live": {
+          "kind": "file",
+          "sha256": "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee",
+          "mode": "0644"
+        },
+        "snapshot": null,
+        "state": {
+          "kind": "deleted_there"
+        },
+        "changed_by": null
+      },
+      "action": "delete_here",
+      "deletes": true,
+      "diff": {
+        "repo_path": "base/.config/app/gone",
+        "old": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "new": {
+          "kind": "absent"
+        },
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_len": 1,
+            "new_start": 0,
+            "new_len": 0,
+            "lines": [
+              {
+                "kind": "removed",
+                "text": "old"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

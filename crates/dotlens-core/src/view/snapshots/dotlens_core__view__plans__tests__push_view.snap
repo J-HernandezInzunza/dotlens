@@ -1,0 +1,33 @@
+---
+source: crates/dotlens-core/src/view/plans.rs
+expression: "PushView::new(&ctx.plan_push().unwrap())"
+---
+{
+  "remote": "origin",
+  "branch": "main",
+  "first": false,
+  "behind": 0,
+  "commits": [
+    {
+      "id": "[commit]",
+      "subject": "Capture 1 file from mini",
+      "machine": "mini",
+      "time": "2026-12-17T14:32:00Z",
+      "files": [
+        "base/.config/app/env"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "commit": "[commit]",
+      "path": "base/.config/app/env",
+      "finding": {
+        "rule": "github-token",
+        "line": 1,
+        "fingerprint": "sha256:2d978cbdaf89f283bca7861caa5630efcba2e52134650e7bbb15c16af8a55a9f",
+        "masked": "TOKEN=****"
+      }
+    }
+  ]
+}

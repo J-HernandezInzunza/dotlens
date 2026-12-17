@@ -28,7 +28,7 @@ pub enum Direction {
 
 /// One side of a diff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Side {
     Absent,
     Text {
@@ -40,7 +40,9 @@ pub enum Side {
         bytes: u64,
     },
     /// A link and its target, masked like a line of text.
-    Link(String),
+    Link {
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -128,7 +130,7 @@ fn side(content: &Content) -> (Side, Option<&str>) {
         Content::Absent => (Side::Absent, Some("")),
         Content::Link(target) => {
             let shown = mask_lines(target).concat();
-            (Side::Link(shown), None)
+            (Side::Link { target: shown }, None)
         }
         Content::File(bytes, mode) => {
             let head = &bytes[..bytes.len().min(BINARY_CHECK_BYTES)];
@@ -319,7 +321,12 @@ mod tests {
             &file("now a file\n"),
         );
 
-        assert_eq!(diff.old, Side::Link("old/target".into()));
+        assert_eq!(
+            diff.old,
+            Side::Link {
+                target: "old/target".into()
+            }
+        );
         assert!(matches!(diff.new, Side::Text { .. }));
         assert!(diff.hunks.is_empty());
     }
