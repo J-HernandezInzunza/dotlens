@@ -1,6 +1,6 @@
 //! `dotlens status`: every tracked file grouped by what to do next, in words.
 
-use dotlens_core::{Context, FileStatus, RepoState, State, git};
+use dotlens_core::{Context, Overview, RepoState, Row, git};
 
 use crate::render::{count, rows, state};
 use crate::{CliError, Terminal};
@@ -47,32 +47,23 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
         return Ok(());
     }
 
-    let group = |wanted: fn(&State) -> bool| -> Vec<(String, String)> {
-        status
-            .files
-            .iter()
-            .filter(|file| wanted(&file.state))
-            .map(|file| (file.path.to_string(), state(file)))
+    let overview = Overview::new(ctx, &status);
+    let rows_of = |rows: Vec<&Row>| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|row| (row.file.path.to_string(), state(&row.file)))
             .collect()
     };
-    let to_capture = group(|s| {
-        matches!(
-            s,
-            State::ChangedHere { .. } | State::DeletedHere | State::Untracked
-        )
-    });
-    let to_restore = group(|s| {
-        matches!(
-            s,
-            State::ChangedThere { .. } | State::DeletedThere | State::MissingHere
-        )
-    });
-    let to_choose = group(|s| matches!(s, State::Conflict { .. }));
-    let clean: Vec<&FileStatus> = status
-        .files
+    // Status lists every new file to capture, decided or not, in path order.
+    let mut capture: Vec<&Row> = overview
+        .capture
         .iter()
-        .filter(|file| matches!(file.state, State::Clean { .. }))
+        .chain(overview.undecided.iter().flat_map(|g| &g.files))
         .collect();
+    capture.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
+    let to_capture = rows_of(capture);
+    let to_restore = rows_of(overview.restore.iter().collect());
+    let to_choose = rows_of(overview.conflicts.iter().collect());
+    let clean = &overview.in_sync;
 
     for (title, rows_) in [
         ("To capture, with `dotlens capture`:", &to_capture),
@@ -102,11 +93,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
 
     if all && !clean.is_empty() {
         writeln!(out, "\nIn sync:")?;
-        let clean_rows: Vec<(String, String)> = clean
-            .iter()
-            .map(|file| (file.path.to_string(), state(file)))
-            .collect();
-        rows(out, &clean_rows)?;
+        rows(out, &rows_of(clean.iter().collect()))?;
     }
 
     if !status.issues.is_empty() {

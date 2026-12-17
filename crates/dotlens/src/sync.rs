@@ -2,31 +2,32 @@
 
 use std::collections::BTreeSet;
 
-use dotlens_core::Context;
+use dotlens_core::{Context, PushView};
 
 use crate::render::count;
 use crate::{CliError, Terminal, status};
 
 pub(crate) fn push(ctx: &Context, term: &mut Terminal, yes: bool) -> Result<(), CliError> {
     let plan = ctx.plan_push()?;
-    let target = format!("{}/{}", plan.remote(), plan.branch());
-    if plan.commits().is_empty() {
+    let view = PushView::new(&plan);
+    let target = format!("{}/{}", view.remote, view.branch);
+    if view.commits.is_empty() {
         writeln!(term.out, "Nothing to push; {target} has every commit.")?;
         return Ok(());
     }
-    if plan.behind() > 0 {
+    if view.behind > 0 {
         // The engine refuses until the remote's commits are pulled.
         return ctx.push(&plan).map_err(CliError::from);
     }
     writeln!(term.out, "To push to {target}:")?;
-    for commit in plan.commits() {
+    for commit in &view.commits {
         writeln!(term.out, "  {}  {}", short(&commit.id), commit.subject)?;
     }
 
-    if !plan.findings().is_empty() {
+    if !view.findings.is_empty() {
         writeln!(term.out, "\nSecrets in lines these commits add:")?;
         let mut allow = BTreeSet::new();
-        for found in plan.findings() {
+        for found in &view.findings {
             writeln!(
                 term.out,
                 "  {}  {}, line {} ({}):\n    {}",
@@ -52,16 +53,13 @@ pub(crate) fn push(ctx: &Context, term: &mut Terminal, yes: bool) -> Result<(), 
         return ctx.push(&plan).map_err(CliError::from);
     }
 
-    if plan.is_first() {
+    if view.first {
         writeln!(
             term.out,
             "\nThis is the first push to {}. Your config will be stored there: make sure that repository is private.\n",
-            plan.remote()
+            view.remote
         )?;
-        let question = format!(
-            "Push {} to {target}?",
-            count(plan.commits().len(), "commit")
-        );
+        let question = format!("Push {} to {target}?", count(view.commits.len(), "commit"));
         if !term.confirm(&question, yes)? {
             writeln!(term.out, "Nothing pushed.")?;
             return Ok(());
@@ -71,7 +69,7 @@ pub(crate) fn push(ctx: &Context, term: &mut Terminal, yes: bool) -> Result<(), 
     writeln!(
         term.out,
         "Pushed {} to {target}.",
-        count(plan.commits().len(), "commit")
+        count(view.commits.len(), "commit")
     )?;
     Ok(())
 }

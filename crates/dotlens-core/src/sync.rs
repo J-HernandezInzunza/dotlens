@@ -2,6 +2,9 @@
 //! this machine, and pull only fast-forwards, so a pull never makes a merge for the user to sort
 //! out inside their config.
 
+use jiff::Timestamp;
+use serde::Serialize;
+
 use crate::context::Context;
 use crate::git::RepoState;
 use crate::secrets::{Finding, scan_text};
@@ -53,15 +56,19 @@ impl PushPlan {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommitInfo {
     pub id: String,
     pub subject: String,
     /// The `Machine:` trailer, when the commit has one.
     pub machine: Option<String>,
+    /// When the change was made (the author date).
+    pub time: Timestamp,
+    /// Paths in the data repo the commit changes; a merge's against its first parent.
+    pub files: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushFinding {
     pub commit: String,
     /// The path in the data repo.
@@ -234,28 +241,21 @@ impl Context {
 
     /// Commits selected by `range` (rev-list arguments), oldest first.
     fn commits(&self, range: &[&str]) -> Result<Vec<CommitInfo>> {
-        let format = "--format=%H%x1f%s%x1f%(trailers:key=Machine,valueonly,separator=%x2C)%x1e";
-        let mut args = vec!["log", "--reverse", format];
+        // Each record: a separator, the fields, then the changed paths one per line.
+        let format =
+            "--format=%x1e%H%x1f%at%x1f%s%x1f%(trailers:key=Machine,valueonly,separator=%x2C)%x1f";
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "--reverse",
+            "--name-only",
+            "--diff-merges=first-parent",
+            format,
+        ];
         args.extend(range);
         let output = git::run(&self.env, &self.repo, &args)?;
-        Ok(output
-            .split('\x1e')
-            .filter_map(|record| {
-                let mut fields = record.trim_start_matches('\n').split('\x1f');
-                let id = fields.next().filter(|id| !id.is_empty())?.to_string();
-                let subject = fields.next().unwrap_or_default().to_string();
-                let machine = fields
-                    .next()
-                    .map(str::trim)
-                    .filter(|machine| !machine.is_empty())
-                    .map(String::from);
-                Some(CommitInfo {
-                    id,
-                    subject,
-                    machine,
-                })
-            })
-            .collect())
+        parse_log(&output)
     }
 
     /// Findings in the lines `commit` adds, against its first parent (a merge's resolution
@@ -317,6 +317,45 @@ impl Context {
     }
 }
 
+/// Commits from `git log` in the format `commits` asks for: per record a 0x1e, then id, author
+/// time, subject and the `Machine:` trailer separated by 0x1f, then the changed paths one per line.
+fn parse_log(output: &str) -> Result<Vec<CommitInfo>> {
+    let mut commits = Vec::new();
+    for record in output.split('\x1e') {
+        let mut fields = record.split('\x1f');
+        let Some(id) = fields.next().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let seconds = fields.next().unwrap_or_default();
+        let time = seconds
+            .parse()
+            .ok()
+            .and_then(|seconds| Timestamp::from_second(seconds).ok())
+            .ok_or_else(|| Error::GitOutput(format!("{id} {seconds}")))?;
+        let subject = fields.next().unwrap_or_default().to_string();
+        let machine = fields
+            .next()
+            .map(str::trim)
+            .filter(|machine| !machine.is_empty())
+            .map(String::from);
+        let files = fields
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(String::from)
+            .collect();
+        commits.push(CommitInfo {
+            id: id.to_string(),
+            subject,
+            machine,
+            time,
+            files,
+        });
+    }
+    Ok(commits)
+}
+
 /// The new side's first line from `@@ -a,b +c,d @@`.
 fn hunk_start(header: &str) -> usize {
     header
@@ -371,6 +410,62 @@ mod tests {
         let plan = ctx.plan_push().unwrap();
         ctx.push(&plan).unwrap();
         ctx
+    }
+
+    #[test]
+    fn outgoing_commits_carry_their_time_and_a_merges_files_against_its_first_parent() {
+        let (fx, _hub) = with_hub();
+        pushed(&fx);
+        git(&fx.repo, &["switch", "-q", "-c", "side"]);
+        commit_file(&fx.repo, "base/.zshrc", "from side\n", "Side");
+        git(&fx.repo, &["switch", "-q", "main"]);
+        commit_file(&fx.repo, "base/.bashrc", "on main\n", "Main");
+        git(&fx.repo, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        git(
+            &fx.repo,
+            &[
+                "commit",
+                "-q",
+                "--date=2026-12-17T14:32:00Z",
+                "-m",
+                "Merge side",
+            ],
+        );
+        let ctx = Context::load(fx.env.clone()).unwrap();
+
+        let plan = ctx.plan_push().unwrap();
+
+        let commits: Vec<(&str, Vec<&str>)> = plan
+            .commits()
+            .iter()
+            .map(|c| {
+                (
+                    c.subject.as_str(),
+                    c.files.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            commits,
+            [
+                ("Side", vec!["base/.zshrc"]),
+                ("Main", vec!["base/.bashrc"]),
+                ("Merge side", vec!["base/.zshrc"]),
+            ]
+        );
+        let merge = &plan.commits()[2];
+        assert_eq!(merge.time.to_string(), "2026-12-17T14:32:00Z");
+    }
+
+    #[test]
+    fn a_log_record_with_an_unreadable_time_is_an_error() {
+        let record = "\x1eabc123\x1fnot-a-time\x1fSubject\x1f\x1f\nbase/.zshrc\n";
+
+        assert!(matches!(parse_log(record), Err(Error::GitOutput(_))));
+        let good = record.replace("not-a-time", "1797517920");
+        let commits = parse_log(&good).unwrap();
+        assert_eq!(commits[0].time.to_string(), "2026-12-17T14:32:00Z");
+        assert_eq!(commits[0].files, ["base/.zshrc"]);
     }
 
     #[test]

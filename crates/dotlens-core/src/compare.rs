@@ -55,7 +55,8 @@ pub enum Base<'a> {
     Present(&'a FileState),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
     /// Live matches the snapshot. `record_base` when the base should be set to it silently:
     /// adopt on first sync, self-heal otherwise.
@@ -84,7 +85,8 @@ pub enum State {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     Capture,
     Restore,

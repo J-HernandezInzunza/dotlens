@@ -2,7 +2,7 @@
 //! write.
 
 use dotlens_core::{
-    Action, Context, Direction, FileStatus, HomePath, MergeTool, Merged, Pick, State,
+    Action, Context, FileStatus, HomePath, MergeTool, Merged, Overview, Pick, RestoreView, State,
 };
 
 use crate::capture::{covers, needs_a_choice};
@@ -40,10 +40,14 @@ pub(crate) fn restore(
     let flagged =
         |paths: &[HomePath], file: &FileStatus| paths.iter().any(|path| covers(path, &file.path));
 
+    let overview = Overview::new(ctx, &status);
+
     let mut picks: Vec<(&FileStatus, Action)> = Vec::new();
     let mut needs_choice = 0;
     let mut to_capture = 0;
-    for file in &status.files {
+    // In path order, so the first named file needing a choice is the one named.
+    for row in overview.rows() {
+        let file = &row.file;
         match file.state {
             State::Conflict { .. } if flagged(&choice.merge, file) => {
                 picks.push((file, Action::Merge));
@@ -55,8 +59,11 @@ pub(crate) fn restore(
                 picks.push((file, Action::Restore));
             }
             _ if !in_scope(file) => {}
-            State::ChangedThere { .. } | State::MissingHere => picks.push((file, Action::Restore)),
-            State::DeletedThere => picks.push((file, Action::DeleteHere)),
+            State::ChangedThere { .. } | State::MissingHere | State::DeletedThere => {
+                if let Some(action) = row.restore {
+                    picks.push((file, action));
+                }
+            }
             State::Conflict { .. } | State::DeletedHere if named(file) => {
                 return Err(needs_a_choice(file));
             }
@@ -113,14 +120,12 @@ pub(crate) fn restore(
         })
         .collect();
     let plan = ctx.plan_restore(&pick_list, &merged)?;
+    let view = RestoreView::new(ctx, &plan, &status, &merged)?;
 
     let out = &mut *term.out;
     writeln!(out, "Write onto this machine, after a backup:")?;
-    for item in plan.items() {
-        let (file, _) = picks
-            .iter()
-            .find(|(file, _)| file.repo_path == item.repo_path)
-            .expect("planned paths come from the picks");
+    for item in &view.items {
+        let file = &item.file;
         let note = match item.action {
             Action::DeleteHere => format!("{}; deletes it here", render::state(file)),
             Action::TakeSnapshot => "takes the data repo's version".into(),
@@ -128,12 +133,8 @@ pub(crate) fn restore(
             _ if file.state == State::DeletedHere => "deleted here; brings it back".into(),
             _ => render::state(file),
         };
-        writeln!(out, "\n  {}  {note}", item.path)?;
-        let diff = match merged.iter().find(|m| m.repo_path == item.repo_path) {
-            Some(result) => ctx.diff_merged(file, result)?,
-            None => ctx.diff(file, Direction::ToHome)?,
-        };
-        render::diff(out, &diff)?;
+        writeln!(out, "\n  {}  {note}", file.path)?;
+        render::diff(out, &item.diff)?;
     }
     not_now(term, needs_choice, to_capture)?;
 

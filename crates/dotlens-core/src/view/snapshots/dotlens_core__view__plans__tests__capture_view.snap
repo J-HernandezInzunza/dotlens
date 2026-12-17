@@ -1,0 +1,99 @@
+---
+source: crates/dotlens-core/src/view/plans.rs
+expression: "CaptureView::new(&ctx, &plan, &status).unwrap()"
+---
+{
+  "items": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/rc",
+        "repo_path": "base/.config/app/rc",
+        "live": {
+          "kind": "file",
+          "sha256": "1382c01db535c28d9d2e3137ea7b6ff14ed03537bc4dab2e8d40182bd48bbd69",
+          "mode": "0644"
+        },
+        "snapshot": {
+          "kind": "file",
+          "sha256": "cb78bd8a17f7b751fe0d4663366dcbc257204033ef7ddd64b1f2969573b5b2e2",
+          "mode": "0644"
+        },
+        "state": {
+          "kind": "changed_here",
+          "mode_only": false
+        },
+        "changed_by": null
+      },
+      "action": "capture",
+      "warnings": [],
+      "diff": {
+        "repo_path": "base/.config/app/rc",
+        "old": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "new": {
+          "kind": "text",
+          "mode": "0644"
+        },
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_len": 1,
+            "new_start": 1,
+            "new_len": 1,
+            "lines": [
+              {
+                "kind": "removed",
+                "text": "a = 1"
+              },
+              {
+                "kind": "added",
+                "text": "a = 2"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "left_out": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/env",
+        "repo_path": "base/.config/app/env",
+        "live": {
+          "kind": "file",
+          "sha256": "626243c2517d09757de9dcde7c484ff8715c7f4a6f5f3237796fe87c11748d66",
+          "mode": "0644"
+        },
+        "snapshot": null,
+        "state": {
+          "kind": "untracked"
+        },
+        "changed_by": null
+      },
+      "reason": {
+        "kind": "secrets",
+        "findings": [
+          {
+            "rule": "github-token",
+            "line": 1,
+            "fingerprint": "sha256:2d978cbdaf89f283bca7861caa5630efcba2e52134650e7bbb15c16af8a55a9f",
+            "masked": "TOKEN=****"
+          }
+        ]
+      },
+      "allow": [
+        {
+          "file": "base/.config/app/env",
+          "rule": "github-token",
+          "fingerprint": "sha256:2d978cbdaf89f283bca7861caa5630efcba2e52134650e7bbb15c16af8a55a9f"
+        }
+      ]
+    }
+  ],
+  "message": "Capture 1 file from test-mac\n\n- base/.config/app/rc\n\nMachine: test-mac\n"
+}

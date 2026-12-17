@@ -1,0 +1,155 @@
+---
+source: crates/dotlens-core/src/view.rs
+expression: overview(&fx)
+---
+{
+  "header": {
+    "machine": "test-mac",
+    "profiles": [
+      "base"
+    ]
+  },
+  "capture": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/rc",
+        "repo_path": "base/.config/app/rc",
+        "live": {
+          "kind": "file",
+          "sha256": "1382c01db535c28d9d2e3137ea7b6ff14ed03537bc4dab2e8d40182bd48bbd69",
+          "mode": "0644"
+        },
+        "snapshot": {
+          "kind": "file",
+          "sha256": "cb78bd8a17f7b751fe0d4663366dcbc257204033ef7ddd64b1f2969573b5b2e2",
+          "mode": "0644"
+        },
+        "state": {
+          "kind": "changed_here",
+          "mode_only": false
+        },
+        "changed_by": null
+      },
+      "actions": [
+        "capture"
+      ],
+      "capture": "capture",
+      "restore": null
+    }
+  ],
+  "restore": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/incoming",
+        "repo_path": "base/.config/app/incoming",
+        "live": null,
+        "snapshot": {
+          "kind": "file",
+          "sha256": "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c",
+          "mode": "0644"
+        },
+        "state": {
+          "kind": "missing_here"
+        },
+        "changed_by": null
+      },
+      "actions": [
+        "restore"
+      ],
+      "capture": null,
+      "restore": "restore"
+    }
+  ],
+  "conflicts": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/both",
+        "repo_path": "base/.config/app/both",
+        "live": {
+          "kind": "file",
+          "sha256": "c6006557cc52f5ddab8cb3cf6e69feec1cce3350c8d4628cc240872ad13c3c97",
+          "mode": "0644"
+        },
+        "snapshot": {
+          "kind": "file",
+          "sha256": "1ab094ade32450c63a421b4dda9fa4351896c54c8073795d64786ac97da000eb",
+          "mode": "0644"
+        },
+        "state": {
+          "kind": "conflict",
+          "first_sync": false,
+          "mode_only": false,
+          "mergeable": true
+        },
+        "changed_by": null
+      },
+      "actions": [
+        "keep_live",
+        "take_snapshot",
+        "merge"
+      ],
+      "capture": null,
+      "restore": null
+    }
+  ],
+  "undecided": [
+    {
+      "folder": "~/.config/app/themes",
+      "files": [
+        {
+          "file": {
+            "profile": "base",
+            "path": "~/.config/app/themes/dark.toml",
+            "repo_path": "base/.config/app/themes/dark.toml",
+            "live": {
+              "kind": "file",
+              "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac",
+              "mode": "0644"
+            },
+            "snapshot": null,
+            "state": {
+              "kind": "untracked"
+            },
+            "changed_by": null
+          },
+          "actions": [
+            "track",
+            "ignore"
+          ],
+          "capture": null,
+          "restore": null
+        }
+      ]
+    }
+  ],
+  "in_sync": [
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/clean",
+        "repo_path": "base/.config/app/clean",
+        "live": {
+          "kind": "file",
+          "sha256": "06f961b802bc46ee168555f066d28f4f0e9afdf3f88174c1ee6f9de004fc30a0",
+          "mode": "0644"
+        },
+        "snapshot": {
+          "kind": "file",
+          "sha256": "06f961b802bc46ee168555f066d28f4f0e9afdf3f88174c1ee6f9de004fc30a0",
+          "mode": "0644"
+        },
+        "state": {
+          "kind": "clean",
+          "record_base": false
+        },
+        "changed_by": null
+      },
+      "actions": [],
+      "capture": null,
+      "restore": null
+    }
+  ]
+}

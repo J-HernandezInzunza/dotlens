@@ -1,7 +1,8 @@
 //! `dotlens capture`: choose what to capture, show the plan with diffs, ask once, apply.
 
 use dotlens_core::{
-    Action, Context, Direction, FileStatus, HomePath, LeftOutReason, Pick, State, Warning,
+    Action, CaptureView, Context, FileStatus, HomePath, LeftOutReason, Overview, Pick, State,
+    Warning,
 };
 
 use crate::render::{self, count};
@@ -35,11 +36,14 @@ pub(crate) fn capture(
     let named = |file: &FileStatus| choice.paths.contains(&file.path);
     let kept = |file: &FileStatus| choice.keep_live.iter().any(|path| covers(path, &file.path));
 
+    let overview = Overview::new(ctx, &status);
+
     let mut picks: Vec<(&FileStatus, Action)> = Vec::new();
-    let mut new_files: Vec<&FileStatus> = Vec::new();
     let mut needs_choice = 0;
     let mut to_restore = 0;
-    for file in &status.files {
+    // In path order, so the first named file needing a choice is the one named.
+    for row in overview.rows() {
+        let file = &row.file;
         match file.state {
             State::Conflict { .. } | State::DeletedThere if kept(file) => {
                 let action = if file.state == State::DeletedThere {
@@ -50,66 +54,73 @@ pub(crate) fn capture(
                 picks.push((file, action));
             }
             _ if !in_scope(file) => {}
-            State::ChangedHere { .. } => picks.push((file, Action::Capture)),
-            State::DeletedHere => picks.push((file, Action::CaptureDeletion)),
-            // A single file was chosen when it was tracked, and a recipe's list chose the files in
-            // its folder; a new file in a plain folder is asked about, unless named outright.
-            State::Untracked if named(file) || chosen_by_entry(ctx, file) => {
+            // A new file waiting for a decision is asked about below, unless named outright.
+            State::Untracked if row.capture.is_none() && named(file) => {
                 picks.push((file, Action::Track));
             }
-            State::Untracked => new_files.push(file),
             State::Conflict { .. } | State::DeletedThere if named(file) => {
                 return Err(needs_a_choice(file));
             }
             State::Conflict { .. } | State::DeletedThere => needs_choice += 1,
             State::ChangedThere { .. } | State::MissingHere => to_restore += 1,
-            State::Clean { .. } => {}
-        }
-    }
-
-    let mut ignores: Vec<HomePath> = Vec::new();
-    let mut skipped_new = 0;
-    if !term.interactive {
-        skipped_new = new_files.len();
-    } else {
-        for group in by_folder(ctx, &new_files) {
-            let files = match &group.folder {
-                Some(folder) => {
-                    let question = format!(
-                        "New folder {folder} ({}): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each?",
-                        count(group.files.len(), "file")
-                    );
-                    match ask_until(term, &question, &["t", "i", "s", "a"])?.as_str() {
-                        "t" => {
-                            picks.extend(group.files.iter().map(|f| (*f, Action::Track)));
-                            continue;
-                        }
-                        "i" => {
-                            ignores.push(folder.clone());
-                            continue;
-                        }
-                        "s" => {
-                            skipped_new += group.files.len();
-                            continue;
-                        }
-                        _ => group.files,
-                    }
-                }
-                None => group.files,
-            };
-            for file in files {
-                let question = format!("New file {}: [t]rack, [i]gnore or [s]kip?", file.path);
-                match ask_until(term, &question, &["t", "i", "s"])?.as_str() {
-                    "t" => picks.push((file, Action::Track)),
-                    "i" => ignores.push(file.path.clone()),
-                    _ => skipped_new += 1,
+            _ => {
+                if let Some(action) = row.capture {
+                    picks.push((file, action));
                 }
             }
         }
     }
 
-    let plan = if picks.is_empty() {
-        None
+    let mut ignores: Vec<HomePath> = Vec::new();
+    let mut skipped_new = 0;
+    for group in &overview.undecided {
+        let files: Vec<&FileStatus> = group
+            .files
+            .iter()
+            .map(|row| &row.file)
+            .filter(|file| in_scope(file) && !named(file))
+            .collect();
+        if !term.interactive {
+            skipped_new += files.len();
+            continue;
+        }
+        // A folder with one new file left reads better as that file.
+        let files = match &group.folder {
+            Some(folder) if files.len() > 1 => {
+                let question = format!(
+                    "New folder {folder} ({}): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each?",
+                    count(files.len(), "file")
+                );
+                match ask_until(term, &question, &["t", "i", "s", "a"])?.as_str() {
+                    "t" => {
+                        picks.extend(files.iter().map(|f| (*f, Action::Track)));
+                        continue;
+                    }
+                    "i" => {
+                        ignores.push(folder.clone());
+                        continue;
+                    }
+                    "s" => {
+                        skipped_new += files.len();
+                        continue;
+                    }
+                    _ => files,
+                }
+            }
+            _ => files,
+        };
+        for file in files {
+            let question = format!("New file {}: [t]rack, [i]gnore or [s]kip?", file.path);
+            match ask_until(term, &question, &["t", "i", "s"])?.as_str() {
+                "t" => picks.push((file, Action::Track)),
+                "i" => ignores.push(file.path.clone()),
+                _ => skipped_new += 1,
+            }
+        }
+    }
+
+    let (plan, view) = if picks.is_empty() {
+        (None, None)
     } else {
         let pick_list: Vec<Pick> = picks
             .iter()
@@ -118,24 +129,19 @@ pub(crate) fn capture(
                 action: *action,
             })
             .collect();
-        Some(ctx.plan_capture(&pick_list)?)
+        let plan = ctx.plan_capture(&pick_list)?;
+        let view = CaptureView::new(ctx, &plan, &status)?;
+        (Some(plan), Some(view))
     };
-    let items = plan.as_ref().map_or(0, |plan| plan.items().len());
-    let find = |repo_path: &str| {
-        status
-            .files
-            .iter()
-            .find(|file| file.repo_path == repo_path)
-            .expect("planned paths come from status")
-    };
+    let items = view.as_ref().map_or(0, |view| view.items.len());
 
     let out = &mut *term.out;
-    if let Some(plan) = &plan
+    if let Some(view) = &view
         && items > 0
     {
         writeln!(out, "Capture into the data repo:")?;
-        for item in plan.items() {
-            let file = find(&item.repo_path);
+        for item in &view.items {
+            let file = &item.file;
             let mut note = match item.action {
                 Action::Track => "new".to_string(),
                 Action::CaptureDeletion => "deleted here; removes it from the data repo".into(),
@@ -151,8 +157,8 @@ pub(crate) fn capture(
                     Warning::Binary => note.push_str(", binary"),
                 }
             }
-            writeln!(out, "\n  {}  {note}", item.path)?;
-            render::diff(out, &ctx.diff(file, Direction::ToRepo)?)?;
+            writeln!(out, "\n  {}  {note}", file.path)?;
+            render::diff(out, &item.diff)?;
         }
     }
     if !ignores.is_empty() {
@@ -161,15 +167,15 @@ pub(crate) fn capture(
             writeln!(out, "  {path}")?;
         }
     }
-    if let Some(plan) = &plan
-        && !plan.left_out().is_empty()
+    if let Some(view) = &view
+        && !view.left_out.is_empty()
     {
         writeln!(out, "\nLeft out:")?;
-        for left_out in plan.left_out() {
-            let path = &find(&left_out.repo_path).path;
+        for left_out in &view.left_out {
+            let path = &left_out.file.path;
             match &left_out.reason {
-                LeftOutReason::Secrets(findings) => {
-                    for finding in findings {
+                LeftOutReason::Secrets { findings } => {
+                    for (finding, allow) in findings.iter().zip(&left_out.allow) {
                         writeln!(
                             out,
                             "  {path}, line {}, looks like a secret ({}):\n    {}",
@@ -180,7 +186,7 @@ pub(crate) fn capture(
                         writeln!(
                             out,
                             "    If it isn't one, allow it in dotlens.toml:\n      [[secrets.allow]]\n      file = \"{}\"\n      rule = \"{}\"\n      fingerprint = \"{}\"",
-                            left_out.repo_path, finding.rule, finding.fingerprint
+                            allow.file, allow.rule, allow.fingerprint
                         )?;
                     }
                 }
@@ -262,41 +268,6 @@ pub(crate) fn capture(
     Ok(())
 }
 
-/// New files sharing a first folder below their tracked folder. `folder` is `None` for a file
-/// at the top, or the only new file in its folder; those are asked about one by one.
-struct Group<'a> {
-    folder: Option<HomePath>,
-    files: Vec<&'a FileStatus>,
-}
-
-fn by_folder<'a>(ctx: &Context, files: &[&'a FileStatus]) -> Vec<Group<'a>> {
-    let mut groups: Vec<Group<'a>> = Vec::new();
-    for file in files {
-        let folder = ctx.entry_containing(&file.path).and_then(|entry| {
-            let inside = &file.path.relative()[entry.target.relative().len() + 1..];
-            let (first, _) = inside.split_once('/')?;
-            HomePath::try_from(format!("{}/{first}", entry.target)).ok()
-        });
-        match groups
-            .iter_mut()
-            .find(|g| folder.is_some() && g.folder == folder)
-        {
-            Some(group) => group.files.push(file),
-            None => groups.push(Group {
-                folder,
-                files: vec![file],
-            }),
-        }
-    }
-    // A folder with one new file reads better as that file.
-    for group in &mut groups {
-        if group.files.len() == 1 {
-            group.folder = None;
-        }
-    }
-    groups
-}
-
 /// Asks until the answer's first letter is one of `choices`; an empty answer or the end of
 /// input means skip.
 fn ask_until(term: &mut Terminal, question: &str, choices: &[&str]) -> Result<String, CliError> {
@@ -338,15 +309,6 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
         }
     }
     Ok(())
-}
-
-/// The file is its entry's whole target, or its entry follows a recipe.
-fn chosen_by_entry(ctx: &Context, file: &FileStatus) -> bool {
-    ctx.manifest().entries.iter().any(|entry| {
-        entry.profile == file.profile
-            && (entry.target == file.path
-                || entry.recipe.is_some() && entry.target.contains(&file.path))
-    })
 }
 
 pub(crate) fn needs_a_choice(file: &FileStatus) -> CliError {

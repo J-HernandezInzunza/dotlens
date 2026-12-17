@@ -6,6 +6,8 @@ use std::fs;
 
 use std::time::SystemTime;
 
+use serde::Serialize;
+
 use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, Base, FileState, State};
 use crate::content::{Content, read_live};
@@ -75,7 +77,8 @@ pub struct CaptureItem {
     pub warnings: Vec<Warning>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Warning {
     Large {
         bytes: u64,
@@ -90,10 +93,13 @@ pub struct LeftOut {
     pub reason: LeftOutReason,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LeftOutReason {
     /// Findings not allowed in `[[secrets.allow]]`.
-    Secrets(Vec<Finding>),
+    Secrets {
+        findings: Vec<Finding>,
+    },
     TooLarge {
         bytes: u64,
         limit: u64,
@@ -181,7 +187,7 @@ impl Context {
                 if !findings.is_empty() {
                     left_out.push(LeftOut {
                         repo_path: pick.repo_path.clone(),
-                        reason: LeftOutReason::Secrets(findings),
+                        reason: LeftOutReason::Secrets { findings },
                     });
                     continue;
                 }
@@ -563,7 +569,7 @@ target = "~/.config/app"
         let [left_out] = &plan.left_out[..] else {
             panic!("{:?}", plan.left_out)
         };
-        let Reason::Secrets(findings) = &left_out.reason else {
+        let Reason::Secrets { findings } = &left_out.reason else {
             panic!("{left_out:?}")
         };
         assert_eq!(findings[0].rule, "github-token");

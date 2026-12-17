@@ -1,6 +1,8 @@
 //! Diffs between a live file and its snapshot, for frontends to render. Secrets are masked here,
 //! so no frontend ever holds a secret value it could show.
 
+use serde::Serialize;
+
 use crate::Result;
 use crate::compare::FileState;
 use crate::content::{Content, read_live};
@@ -25,7 +27,8 @@ pub enum Direction {
 }
 
 /// One side of a diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Side {
     Absent,
     Text {
@@ -37,10 +40,12 @@ pub enum Side {
         bytes: u64,
     },
     /// A link and its target, masked like a line of text.
-    Link(String),
+    Link {
+        target: String,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileDiff {
     pub repo_path: String,
     pub old: Side,
@@ -49,7 +54,7 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hunk {
     /// 1-based, as in a unified diff; 0 when the side has no lines.
     pub old_start: usize,
@@ -59,14 +64,15 @@ pub struct Hunk {
     pub lines: Vec<Line>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Line {
     pub kind: LineKind,
     /// Without its line ending, secrets masked.
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LineKind {
     Context,
     Removed,
@@ -124,7 +130,7 @@ fn side(content: &Content) -> (Side, Option<&str>) {
         Content::Absent => (Side::Absent, Some("")),
         Content::Link(target) => {
             let shown = mask_lines(target).concat();
-            (Side::Link(shown), None)
+            (Side::Link { target: shown }, None)
         }
         Content::File(bytes, mode) => {
             let head = &bytes[..bytes.len().min(BINARY_CHECK_BYTES)];
@@ -315,7 +321,12 @@ mod tests {
             &file("now a file\n"),
         );
 
-        assert_eq!(diff.old, Side::Link("old/target".into()));
+        assert_eq!(
+            diff.old,
+            Side::Link {
+                target: "old/target".into()
+            }
+        );
         assert!(matches!(diff.new, Side::Text { .. }));
         assert!(diff.hunks.is_empty());
     }
