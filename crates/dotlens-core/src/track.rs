@@ -912,7 +912,8 @@ include = ["settings.json", "old.json"]
 
         assert_eq!(
             outcome.available,
-            [home("~/.pi/agent/skills"), home("~/.pi/agent/themes")]
+            [home("~/.pi/agent/themes")],
+            "skills/ can hold scripts, so it isn't offered"
         );
         assert!(!f.status().contains_key(".pi/agent/skills/review/SKILL.md"));
     }

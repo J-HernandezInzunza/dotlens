@@ -12,14 +12,6 @@ include = [
 # Skills Claude syncs down from claude.ai (with staging copies): Claude manages them, they aren't
 # the user's own config. Applies once skills/ is opted in to.
 ignore = ["skills/synced/"]
-optional = [
-    "agents/",
-    "commands/",
-    "skills/",
-    "rules/",
-    "hooks/",
-    "output-styles/",
-    "themes/",
-    "workflows/",
-    "agent-memory/",
-]
+# Offered: plain prompt files. skills/, hooks/, agents/ and the rest can hold scripts or other
+# people's code, so they're left for the user to opt in to with `dotlens track`.
+optional = ["commands/"]

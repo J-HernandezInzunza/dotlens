@@ -21,6 +21,10 @@ dotlens's built-in deny lists (secrets, caches, state databases) apply on top of
    `recipes.lock` for the new version. Add it; never edit existing lines.
 3. In the pull request, say what the files are and why they belong (or don't).
 
+`optional` offers only folders of plain config: prompts, themes, snippets. A folder that can hold
+scripts, binaries or downloaded code (skills, hooks, extensions) stays off the list; people opt in
+to it themselves with `dotlens track`, knowing what's in it.
+
 ## Adding a recipe
 
 Add `<name>.toml` (version 1), register it in `src/recipes.rs` next to the others, and run the

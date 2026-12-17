@@ -178,6 +178,23 @@ mod tests {
         }
     }
 
+    // Only folders of plain config are offered. Folders that can hold scripts, binaries or
+    // downloaded code (skills, hooks, extensions) are left for people to opt in to themselves.
+    #[test]
+    fn recipes_offer_only_folders_of_plain_config() {
+        let offered = |name: &str| {
+            recipes()
+                .iter()
+                .find(|recipe| recipe.name == name)
+                .unwrap()
+                .optional
+                .clone()
+        };
+        assert_eq!(offered("claude"), ["commands/"]);
+        assert_eq!(offered("pi"), ["prompts/", "themes/"]);
+        assert_eq!(offered("vscode"), ["snippets/", "prompts/"]);
+    }
+
     #[test]
     fn every_recipe_file_is_registered() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
