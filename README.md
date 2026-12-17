@@ -79,8 +79,9 @@ dotlens restore              # shows what lands here, backs up, writes
 | `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
 | `dotlens restore [paths]` | Write the data repo's changes onto this machine, after a backup |
 | `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull only fast-forwards |
-| `dotlens track <path>` | Start tracking a file or folder, or one more folder inside a tracked one |
+| `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only) |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
+| `dotlens untrack <path>` | Stop tracking a whole file or folder: its copies leave the repo, the files here stay |
 | `dotlens undo` | Put back what the last restore replaced (`--list` shows the backups) |
 | `dotlens rules [recipe]` | Show what dotlens always leaves out, and the recipes |
 
