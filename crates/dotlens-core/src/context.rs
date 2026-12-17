@@ -1,7 +1,7 @@
 //! Everything one dotlens run works from: this machine's config, the data repo's manifest, and
 //! the sync state, loaded and checked together. `status` is the main screen's data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::compare::{FileState, State, classify};
@@ -9,7 +9,7 @@ use crate::git::RepoState;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
-use crate::scan::{Issue, ItemKind, scan};
+use crate::scan::{Issue, ItemKind, scan, sha256_hex};
 use crate::state::{RepoId, StateLock, SyncState};
 use crate::{Env, Error, Result, git};
 
@@ -126,8 +126,42 @@ impl Context {
                 now: head,
             });
         }
-        let state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
+        let mut state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
+        self.heal_bases(&mut state)?;
         Ok(Txn { lock, head, state })
+    }
+
+    /// Re-points each base whose recorded commit is no longer on this branch (rewritten by
+    /// `git pull --rebase`, say) at the newest commit on it holding the same content, so a merge
+    /// keeps its base after git collects the old commit. A base with no such commit stays as it
+    /// is; a merge then says the base is gone.
+    fn heal_bases(&self, state: &mut SyncState) -> Result<()> {
+        let on_branch = git::run(&self.env, &self.repo, &["rev-list", "HEAD"])?;
+        let on_branch: HashSet<&str> = on_branch.lines().collect();
+        for (repo_path, record) in &mut state.entries {
+            if on_branch.contains(record.commit.as_str()) {
+                continue;
+            }
+            let Some(wanted) = record.state.as_ref().map(|state| match state {
+                FileState::File { sha256, .. } | FileState::Symlink { sha256 } => sha256,
+            }) else {
+                continue;
+            };
+            let history = git::run(
+                &self.env,
+                &self.repo,
+                &["log", "--format=%H", "HEAD", "--", repo_path],
+            )?;
+            let same = history.lines().find(|commit| {
+                let spec = format!("{commit}:{repo_path}");
+                git::run_bytes(&self.env, &self.repo, &["show", &spec])
+                    .is_ok_and(|bytes| sha256_hex(&bytes) == *wanted)
+            });
+            if let Some(commit) = same {
+                record.commit = commit.to_string();
+            }
+        }
+        Ok(())
     }
 
     /// Saves the apply's sync state, releases the lock, and refreshes this context.

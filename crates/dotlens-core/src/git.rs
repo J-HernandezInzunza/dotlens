@@ -155,6 +155,20 @@ pub(crate) fn run_with(
     args: &[&str],
     vars: &[(&str, &OsStr)],
 ) -> Result<String> {
+    run_bytes_with(env, repo, args, vars).map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// [`run`] returning stdout's bytes as they are, for file contents.
+pub(crate) fn run_bytes(env: &Env, repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    run_bytes_with(env, repo, args, &[])
+}
+
+fn run_bytes_with(
+    env: &Env,
+    repo: &Path,
+    args: &[&str],
+    vars: &[(&str, &OsStr)],
+) -> Result<Vec<u8>> {
     let output = command(env, repo)
         .args(args)
         .envs(vars.iter().copied())
@@ -165,7 +179,7 @@ pub(crate) fn run_with(
             source,
         })?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     } else {
         Err(Error::Git {
             args: args.join(" "),

@@ -256,6 +256,13 @@ impl Context {
         })
     }
 
+    /// The commit the last sync recorded as `repo_path`'s base, when git no longer has it. A
+    /// merge then compares only the two versions, so lines both sides once shared can come back
+    /// or go.
+    pub fn lost_base(&self, repo_path: &str) -> Result<Option<String>> {
+        Ok(self.base_content(repo_path)?.1)
+    }
+
     /// Merges live and snapshot against the base from the last sync. Git merges first;
     /// if it can't, `tool` runs. `None` when the tool gives up without resolving.
     pub fn merge(&self, repo_path: &str, tool: &MergeTool) -> Result<Option<Merged>> {
@@ -278,7 +285,7 @@ impl Context {
         ) else {
             return Err(Error::ChangedSincePlan(vec![repo_path.to_string()]));
         };
-        let base = self.base_content(repo_path);
+        let (base, _) = self.base_content(repo_path)?;
 
         let dir = tempfile::TempDir::new().map_err(|source| Error::Write {
             path: std::env::temp_dir(),
@@ -355,15 +362,21 @@ impl Context {
     }
 
     /// The base's bytes from the commit the last sync recorded, or empty with no base (a
-    /// first-sync merge is two-way).
-    fn base_content(&self, repo_path: &str) -> Vec<u8> {
+    /// first-sync merge is two-way). The recorded commit comes back too when git no longer has
+    /// it, so the merge can say it went two-way.
+    fn base_content(&self, repo_path: &str) -> Result<(Vec<u8>, Option<String>)> {
         let Some(record) = self.state.entries.get(repo_path) else {
-            return Vec::new();
+            return Ok((Vec::new(), None));
         };
+        if record.state.is_none() {
+            return Ok((Vec::new(), None));
+        }
         let spec = format!("{}:{repo_path}", record.commit);
-        git::run(&self.env, &self.repo, &["show", &spec])
-            .map(String::into_bytes)
-            .unwrap_or_default()
+        match git::run_bytes(&self.env, &self.repo, &["show", &spec]) {
+            Ok(bytes) => Ok((bytes, None)),
+            Err(Error::Git { .. }) => Ok((Vec::new(), Some(record.commit.clone()))),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -804,6 +817,92 @@ target = "~/.config/app"
             .unwrap_err();
 
         assert!(matches!(err, Error::MergeMissing(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_merge_whose_base_is_gone_says_so_and_merges_two_way() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "one\ntwo\nthree\n");
+        let lost = recorded_commit(&f, "a");
+        rewrite_last_commit(&f);
+        forget_unreachable(&f);
+        f.live(".config/app/a", "one-mine\ntwo\nthree\n");
+        commit_snapshot(&f, "a", "one\ntwo\nthree-theirs\n");
+
+        let ctx = ctx(&f);
+        assert_eq!(ctx.lost_base("base/.config/app/a").unwrap(), Some(lost));
+        let tool = MergeTool::Command(r#"cat "$BASE" "$LOCAL" > "$MERGED""#.into());
+        let merged = ctx.merge("base/.config/app/a", &tool).unwrap().unwrap();
+        assert_eq!(merged.content, b"one-mine\ntwo\nthree\n", "an empty base");
+    }
+
+    #[test]
+    fn a_base_git_still_has_or_no_base_at_all_is_not_lost() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "one\n");
+        commit_snapshot(&f, "b", "first sync\n");
+
+        assert_eq!(ctx(&f).lost_base("base/.config/app/a").unwrap(), None);
+        assert_eq!(ctx(&f).lost_base("base/.config/app/b").unwrap(), None);
+    }
+
+    #[test]
+    fn a_base_on_a_rewritten_commit_is_re_pointed_at_the_rewrite() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "base\n");
+        let old = recorded_commit(&f, "a");
+        rewrite_last_commit(&f);
+        let rewritten = git(&f.repo, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_ne!(old, rewritten);
+
+        // Any write heals bases before it starts.
+        let mut ctx = ctx(&f);
+        let txn = ctx.begin(None).unwrap();
+        ctx.finish(txn).unwrap();
+
+        assert_eq!(recorded_commit(&f, "a"), rewritten);
+        forget_unreachable(&f);
+        f.live(".config/app/a", "mine\n");
+        commit_snapshot(&f, "a", "theirs\n");
+        let tool = MergeTool::Command(r#"cat "$BASE" > "$MERGED""#.into());
+        let merged = ctx.merge("base/.config/app/a", &tool).unwrap().unwrap();
+        assert_eq!(merged.content, b"base\n");
+    }
+
+    #[test]
+    fn a_base_whose_content_is_nowhere_on_the_branch_is_left_alone() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "base\n");
+        let old = recorded_commit(&f, "a");
+        // The rewrite changed the snapshot too, as resolving a rebase conflict can.
+        f.snapshot_uncommitted("base/.config/app/a", "resolved\n");
+        git(
+            &f.repo,
+            &["commit", "-q", "-a", "--amend", "-m", "rewritten"],
+        );
+
+        let mut ctx = ctx(&f);
+        let txn = ctx.begin(None).unwrap();
+        ctx.finish(txn).unwrap();
+
+        assert_eq!(recorded_commit(&f, "a"), old);
+    }
+
+    fn recorded_commit(f: &Fixture, name: &str) -> String {
+        ctx(f).state.entries[&format!("base/.config/app/{name}")]
+            .commit
+            .clone()
+    }
+
+    /// Gives HEAD a new id with the same tree, as `git pull --rebase` does to local commits.
+    fn rewrite_last_commit(f: &Fixture) {
+        git(&f.repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    }
+
+    /// Lets git collect commits no branch reaches, as it eventually does on its own.
+    fn forget_unreachable(f: &Fixture) {
+        git(&f.repo, &["reflog", "expire", "--expire=now", "--all"]);
+        git(&f.repo, &["gc", "-q", "--prune=now"]);
     }
 
     /// Commits `contents` as the snapshot and records it as this machine's base at that commit,

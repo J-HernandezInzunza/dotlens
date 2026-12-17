@@ -80,6 +80,14 @@ pub(crate) fn restore(
     let mut merged: Vec<Merged> = Vec::new();
     for (file, action) in &picks {
         if *action == Action::Merge {
+            if let Some(commit) = ctx.lost_base(&file.repo_path)? {
+                writeln!(
+                    term.out,
+                    "{}: the version both machines last agreed on (commit {}) is no longer in the data repo, so this merge can only compare the two versions. Check the result.\n",
+                    file.path,
+                    &commit[..commit.len().min(7)]
+                )?;
+            }
             match ctx.merge(&file.repo_path, &MergeTool::Configured)? {
                 Some(result) => merged.push(result),
                 None => {
