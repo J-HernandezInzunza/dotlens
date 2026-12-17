@@ -1,5 +1,5 @@
 //! This machine's config, `<config dir>/config.toml`: which data repo, a display
-//! name, and the profiles this machine uses.
+//! name, the profiles this machine uses, and its settings.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,25 @@ pub struct MachineConfig {
     /// Cosmetic; the machine's identity is the id in the sync state.
     pub machine: MachineName,
     pub profiles: Vec<ProfileName>,
+    /// Tracking a file also captures it, in the same commit. A config written before the
+    /// setting existed reads as `true`; saving writes it out.
+    #[serde(default = "capture_on_track_default")]
+    pub capture_on_track: bool,
+    #[serde(default)]
+    pub theme: Theme,
+}
+
+fn capture_on_track_default() -> bool {
+    true
+}
+
+/// The TUI's colors; both use the terminal's 16 named colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
 }
 
 /// A machine's display name. It ends up in commit trailers (`Machine: <name>`), so it's one
@@ -94,6 +113,17 @@ impl From<RepoPath> for String {
 }
 
 impl MachineConfig {
+    /// A config with every setting at its default.
+    pub fn new(repo: RepoPath, machine: MachineName, profiles: Vec<ProfileName>) -> MachineConfig {
+        MachineConfig {
+            repo,
+            machine,
+            profiles,
+            capture_on_track: capture_on_track_default(),
+            theme: Theme::default(),
+        }
+    }
+
     pub fn path(env: &Env) -> PathBuf {
         env.config_dir.join(MACHINE_CONFIG_FILE)
     }
@@ -190,14 +220,14 @@ mod tests {
     }
 
     fn config(profiles: &[&str]) -> MachineConfig {
-        MachineConfig {
-            repo: RepoPath::try_from("~/dotfiles".to_string()).unwrap(),
-            machine: MachineName::try_from("work-mac".to_string()).unwrap(),
-            profiles: profiles
+        MachineConfig::new(
+            RepoPath::try_from("~/dotfiles".to_string()).unwrap(),
+            MachineName::try_from("work-mac".to_string()).unwrap(),
+            profiles
                 .iter()
                 .map(|p| ProfileName::try_from(p.to_string()).unwrap())
                 .collect(),
-        }
+        )
     }
 
     fn clashes(config: &MachineConfig, manifest: &Manifest) -> Vec<String> {
@@ -254,6 +284,73 @@ target = "~/.config/git/profile"
             f.env.home.join("dotfiles")
         );
         assert_eq!(config.profiles.len(), 3);
+    }
+
+    #[test]
+    fn a_config_without_the_settings_loads_with_their_defaults() {
+        let f = fixture();
+        fs::create_dir_all(&f.env.config_dir).unwrap();
+        fs::write(
+            MachineConfig::path(&f.env),
+            "repo = \"~/dotfiles\"\nmachine = \"work-mac\"\nprofiles = [\"base\"]\n",
+        )
+        .unwrap();
+
+        let config = MachineConfig::load(&f.env).unwrap();
+
+        assert!(config.capture_on_track);
+        assert_eq!(config.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn saving_writes_every_setting_with_its_value() {
+        let f = fixture();
+
+        config(&["base"]).save(&f.env).unwrap();
+
+        let text = fs::read_to_string(MachineConfig::path(&f.env)).unwrap();
+        assert!(text.contains("capture_on_track = true\n"), "{text}");
+        assert!(text.contains("theme = \"dark\"\n"), "{text}");
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let f = fixture();
+        let config = MachineConfig {
+            capture_on_track: false,
+            theme: Theme::Light,
+            ..config(&["base"])
+        };
+
+        config.save(&f.env).unwrap();
+
+        assert_eq!(MachineConfig::load(&f.env).unwrap(), config);
+    }
+
+    #[test]
+    fn a_bad_setting_is_a_parse_error_naming_the_path() {
+        let f = fixture();
+        fs::create_dir_all(&f.env.config_dir).unwrap();
+        let path = MachineConfig::path(&f.env);
+        let base = "repo = \"~/dotfiles\"\nmachine = \"work-mac\"\nprofiles = [\"base\"]\n";
+        for (setting, expected) in [
+            ("theme = \"blue\"", "dark"),
+            ("capture_on_track = \"yes\"", "capture_on_track"),
+        ] {
+            fs::write(&path, format!("{base}{setting}\n")).unwrap();
+
+            let err = MachineConfig::load(&f.env).unwrap_err();
+
+            assert!(
+                matches!(&err, Error::Parse { path: p, .. } if *p == path),
+                "{err:?}"
+            );
+            let message = match &err {
+                Error::Parse { source, .. } => source.to_string(),
+                _ => unreachable!(),
+            };
+            assert!(message.contains(expected), "{setting}: {message}");
+        }
     }
 
     #[test]

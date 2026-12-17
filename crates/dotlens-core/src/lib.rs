@@ -35,7 +35,7 @@ pub use diff::{Direction, FileDiff, Hunk, Line, LineKind, Side};
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
-pub use machine::{MachineConfig, MachineName, RepoPath};
+pub use machine::{MachineConfig, MachineName, RepoPath, Theme};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use paths::{HomePath, Mode, ProfileName};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
