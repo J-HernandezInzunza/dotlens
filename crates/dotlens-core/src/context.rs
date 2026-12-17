@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::compare::{FileState, State, classify};
 use crate::git::RepoState;
 use crate::machine::MachineConfig;
@@ -34,7 +36,7 @@ pub(crate) struct Txn {
 }
 
 /// One tracked path, compared three ways.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileStatus {
     pub profile: ProfileName,
     pub path: HomePath,

@@ -23,6 +23,7 @@ pub mod setup;
 pub mod state;
 pub mod sync;
 pub mod track;
+pub mod view;
 
 pub use backup::{BackupEntry, BackupInfo};
 pub use capture::{
@@ -44,3 +45,4 @@ pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
 pub use track::{IgnoreOutcome, RecipeOffer, TrackOutcome, TrackWarning};
+pub use view::{Header, Overview, Row, Upstream};
