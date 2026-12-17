@@ -694,14 +694,15 @@ impl App {
             return Vec::new();
         }
         if self.tree.is_some() {
-            return vec![("?", "keys"), ("q", "quit")];
+            return vec![("?", "keys, setup"), ("q", "quit")];
         }
         vec![
             ("1-4", "panels"),
             ("tab", "next"),
-            ("+", "track more"),
-            ("?", "keys"),
+            ("?", "keys, setup"),
             ("q", "quit"),
+            // Last, so a narrow row drops it before help and quit; ? lists it.
+            ("+", "track more"),
         ]
     }
 

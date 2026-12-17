@@ -1,4 +1,4 @@
-//! Boxes over the screen. For now the keys list (`?`): every key that works, by group, with the
+//! Boxes over the screen. For now "Keys and setup" (`?`): every key that works, by group, with the
 //! data repo, this machine, its profiles and the settings.
 
 use ratatui::buffer::Buffer;
@@ -188,7 +188,7 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(bold().fg(p.focus))
-        .title(Line::styled(" Keys ", bold().fg(p.focus)))
+        .title(Line::styled(" Keys and setup ", bold().fg(p.focus)))
         .title_bottom(Line::styled(" esc close ", fg(p.focus)).right_aligned());
     let visible = place.body.height as usize;
     if lines.len() > visible {

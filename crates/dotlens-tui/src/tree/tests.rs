@@ -229,5 +229,5 @@ fn the_tree_hints() {
     assert_eq!(app.hints(), [(".", "show hidden"), ("esc", "back")]);
     press(&mut app, ".");
     assert_eq!(app.hints()[0], (".", "hide hidden"));
-    assert_eq!(app.global_hints(), [("?", "keys"), ("q", "quit")]);
+    assert_eq!(app.global_hints(), [("?", "keys, setup"), ("q", "quit")]);
 }

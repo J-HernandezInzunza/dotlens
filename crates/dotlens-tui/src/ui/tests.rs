@@ -147,3 +147,16 @@ fn the_selected_row_has_a_marker_besides_its_color() {
     assert_eq!(cell(1, 2), "›", "Capture's selected row");
     assert_eq!(cell(1, 13), " ", "an unfocused panel's selection has none");
 }
+
+#[test]
+fn the_keys_box_says_it_holds_the_setup_too() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('?')),
+    ));
+    let terminal = screen(&app, 100, 30);
+    let top: String = (0..100)
+        .map(|x| terminal.backend().buffer()[(x, 2)].symbol().to_string())
+        .collect();
+    assert!(top.contains("╭ Keys and setup ─"), "{top}");
+}
