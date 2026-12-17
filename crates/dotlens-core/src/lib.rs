@@ -27,7 +27,8 @@ pub mod view;
 
 pub use backup::{BackupEntry, BackupInfo};
 pub use capture::{
-    Adopt, CaptureItem, CaptureOutcome, CapturePlan, LeftOut, LeftOutReason, Pick, Warning,
+    Adopt, CaptureItem, CaptureOutcome, CapturePlan, IgnoreItem, LeftOut, LeftOutReason, Pick,
+    Warning,
 };
 pub use compare::{Action, Base, FileState, State, classify};
 pub use context::{Context, FileStatus, Status};

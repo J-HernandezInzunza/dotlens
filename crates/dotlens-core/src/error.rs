@@ -89,6 +89,9 @@ pub enum Error {
     #[error("`{0}` isn't in this machine's status")]
     NotInStatus(String),
 
+    #[error("`{0}` is both picked to capture and inside a path to ignore; choose one")]
+    PickedAndIgnored(String),
+
     #[error("`{repo_path}` is {state:?}, which doesn't offer {action:?}")]
     NotOffered {
         repo_path: String,

@@ -121,7 +121,7 @@ pub(crate) fn capture(
         }
     }
 
-    let (plan, view) = if picks.is_empty() {
+    let (plan, view) = if picks.is_empty() && ignores.is_empty() {
         (None, None)
     } else {
         let pick_list: Vec<Pick> = picks
@@ -131,7 +131,8 @@ pub(crate) fn capture(
                 action: *action,
             })
             .collect();
-        let plan = ctx.plan_capture(&pick_list)?;
+        // The ignores go in the capture's commit.
+        let plan = ctx.plan_capture_and_ignore(&pick_list, &ignores)?;
         let view = CaptureView::new(ctx, &plan, &status)?;
         (Some(plan), Some(view))
     };
@@ -201,19 +202,17 @@ pub(crate) fn capture(
         return Ok(());
     }
 
-    if let Some(plan) = plan
-        && items > 0
-    {
+    if let Some(plan) = plan {
         let outcome = ctx.apply_capture(plan)?;
-        writeln!(
-            term.out,
-            "Captured {}.",
-            count(outcome.captured.len(), "file")
-        )?;
+        if items > 0 {
+            writeln!(
+                term.out,
+                "Captured {}.",
+                count(outcome.captured.len(), "file")
+            )?;
+        }
     }
-    // After the capture: each ignore is its own commit, which would void the plan's HEAD.
     for path in &ignores {
-        ctx.ignore(path)?;
         writeln!(term.out, "Ignoring {path} from now on.")?;
     }
     Ok(())

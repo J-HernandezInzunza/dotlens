@@ -13,8 +13,8 @@ use crate::compare::{Action, State};
 use crate::content::{Content, read_live};
 use crate::context::Context;
 use crate::manifest::{
-    Entry, MANIFEST_FILE, Manifest, RecipePin, edited, entry_table, push_entry, set_list,
-    show_lists, with_modes,
+    Entry, MANIFEST_FILE, Manifest, RecipePin, edited, edited_text, entry_table, push_entry,
+    set_list, show_lists, with_modes,
 };
 use crate::paths::Mode;
 use crate::paths::{HomePath, ProfileName};
@@ -84,6 +84,17 @@ impl TrackPlan {
     pub fn capture(&self) -> Option<&CaptureView> {
         self.capture.as_ref().map(|(_, view)| view)
     }
+}
+
+/// What ignoring a path changes, worked out but not written.
+pub(crate) struct IgnoreChange {
+    pub(crate) manifest: Manifest,
+    /// The manifest's new text; `None` when the lists already leave the path out.
+    pub(crate) text: Option<String>,
+    /// Snapshots committed at or under the path, to remove.
+    pub(crate) removed: Vec<String>,
+    subject: String,
+    profile: ProfileName,
 }
 
 /// A change to `dotlens.toml`, worked out but not written.
@@ -600,53 +611,14 @@ impl Context {
     /// any snapshots under it removed from the data repo in the same commit: ignoring means not
     /// sharing. A path the user opted in to is taken out of the entry's `added` list instead.
     pub fn ignore(&mut self, path: &HomePath) -> Result<IgnoreOutcome> {
-        let entry = self
-            .entry_containing(path)
-            .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
-            .clone();
-        let inside = &path.relative()[entry.target.relative().len() + 1..];
-        let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
-        let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
-        let snapshot = format!("{}/{}", entry.profile, path.relative());
-        let removed = self.committed_under(&snapshot)?;
-
-        let (text, subject) = if entry.added.contains(&opted_in) {
-            let mut added = entry.added.clone();
-            added.retain(|p| *p != opted_in);
-            let text = edited(&self.repo, |doc| {
-                let table = entry_table(doc, &entry.profile, &entry.target)?;
-                set_list(table, "added", &added);
-                show_lists(table);
-                Ok(())
-            })?;
-            (Some(text), format!("Stop tracking {path}"))
-        } else {
-            // An exception for exactly this path is taken back first; that may be enough.
-            let mut ignore = entry.ignore.clone();
-            ignore.retain(|p| *p != format!("!/{opted_in}"));
-            let without = Entry {
-                ignore: ignore.clone(),
-                ..entry.clone()
-            };
-            let live = path.under(&self.env.home);
-            let pattern = format!("/{opted_in}");
-            if !Rules::for_entry(&without, &self.env.home, true)?.ignored_by_entry(&live, is_dir)
-                && !ignore.contains(&pattern)
-            {
-                ignore.push(pattern);
-            }
-            let text = if ignore == entry.ignore {
-                None
-            } else {
-                Some(edited(&self.repo, |doc| {
-                    let table = entry_table(doc, &entry.profile, &entry.target)?;
-                    set_list(table, "ignore", &ignore);
-                    show_lists(table);
-                    Ok(())
-                })?)
-            };
-            (text, format!("Ignore {path}"))
-        };
+        let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let IgnoreChange {
+            text,
+            removed,
+            subject,
+            profile,
+            ..
+        } = self.ignore_change(&self.manifest, &text, path)?;
         if text.is_none() && removed.is_empty() {
             return Ok(IgnoreOutcome {
                 commit: self.head()?,
@@ -672,7 +644,7 @@ impl Context {
         }
         self.finish(txn)?;
 
-        let profile_prefix = format!("{}/", entry.profile);
+        let profile_prefix = format!("{profile}/");
         let removed = removed
             .iter()
             .map(|repo_path| {
@@ -682,6 +654,76 @@ impl Context {
             .collect::<std::result::Result<_, _>>()
             .expect("snapshot paths are home paths under their profile");
         Ok(IgnoreOutcome { commit, removed })
+    }
+
+    /// What ignoring `path` changes, starting from `manifest` (whose text is `text`): the
+    /// entry's lists, and the snapshots committed at or under the path, which are removed. A
+    /// path the user opted in to leaves the entry's `added` list instead.
+    pub(crate) fn ignore_change(
+        &self,
+        manifest: &Manifest,
+        text: &str,
+        path: &HomePath,
+    ) -> Result<IgnoreChange> {
+        let entry = manifest
+            .entries
+            .iter()
+            .filter(|entry| self.config.profiles.contains(&entry.profile))
+            .find(|entry| entry.target.contains(path))
+            .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
+            .clone();
+        let inside = &path.relative()[entry.target.relative().len() + 1..];
+        let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
+        let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let snapshot = format!("{}/{}", entry.profile, path.relative());
+        let removed = self.committed_under(&snapshot)?;
+        let manifest_path = Manifest::path(&self.repo);
+
+        let mut updated = entry.clone();
+        let (text, subject) = if entry.added.contains(&opted_in) {
+            updated.added.retain(|p| *p != opted_in);
+            let text = edited_text(&manifest_path, text, |doc| {
+                let table = entry_table(doc, &entry.profile, &entry.target)?;
+                set_list(table, "added", &updated.added);
+                show_lists(table);
+                Ok(())
+            })?;
+            (Some(text), format!("Stop tracking {path}"))
+        } else {
+            // An exception for exactly this path is taken back first; that may be enough.
+            updated.ignore.retain(|p| *p != format!("!/{opted_in}"));
+            let live = path.under(&self.env.home);
+            let pattern = format!("/{opted_in}");
+            if !Rules::for_entry(&updated, &self.env.home, true)?.ignored_by_entry(&live, is_dir)
+                && !updated.ignore.contains(&pattern)
+            {
+                updated.ignore.push(pattern);
+            }
+            let text = if updated.ignore == entry.ignore {
+                None
+            } else {
+                Some(edited_text(&manifest_path, text, |doc| {
+                    let table = entry_table(doc, &entry.profile, &entry.target)?;
+                    set_list(table, "ignore", &updated.ignore);
+                    show_lists(table);
+                    Ok(())
+                })?)
+            };
+            (text, format!("Ignore {path}"))
+        };
+        let mut manifest = manifest.clone();
+        for slot in &mut manifest.entries {
+            if slot.profile == entry.profile && slot.target == entry.target {
+                *slot = updated.clone();
+            }
+        }
+        Ok(IgnoreChange {
+            manifest,
+            text,
+            removed,
+            subject,
+            profile: entry.profile,
+        })
     }
 
     /// Files and links committed at `repo_path` or under it in the data repo.

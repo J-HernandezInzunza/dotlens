@@ -569,6 +569,15 @@ fn capture_asks_about_each_new_file_then_confirms_once() {
     assert!(fx.repo.join("base/.config/app/keep.toml").exists());
     assert!(!fx.repo.join("base/.config/app/later.toml").exists());
     assert!(fx.manifest().contains("/scratch.toml"));
+    // One commit for the capture and its ignore, naming both.
+    assert_eq!(
+        git(&fx.repo, &["log", "-1", "--format=%s"]).trim(),
+        "Capture 1 file from mini; ignore ~/.config/app/scratch.toml"
+    );
+    assert_eq!(
+        git(&fx.repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "base/.config/app/keep.toml\ndotlens.toml\n"
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use crate::capture::{CapturePlan, LeftOutReason, Warning};
+use crate::capture::{CapturePlan, IgnoreItem, LeftOutReason, Warning};
 use crate::compare::Action;
 use crate::context::{Context, FileStatus, Status};
 use crate::diff::{Direction, FileDiff};
@@ -17,6 +17,8 @@ use crate::{Error, Result};
 pub struct CaptureView {
     pub items: Vec<CaptureEntry>,
     pub left_out: Vec<LeftOutEntry>,
+    /// Paths ignored from now on, on every machine, in the same commit.
+    pub ignores: Vec<IgnoreItem>,
     pub message: String,
 }
 
@@ -103,6 +105,7 @@ impl CaptureView {
         Ok(CaptureView {
             items,
             left_out,
+            ignores: plan.ignores().to_vec(),
             message: plan.message().to_string(),
         })
     }
