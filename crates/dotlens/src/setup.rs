@@ -53,7 +53,15 @@ pub(crate) fn init(
             if yes || term.ask_yes(&question)? {
                 let outcome = ctx.track(path, &profile)?;
                 let is_dir = path.under(&home).is_dir();
-                print_tracked(term.out, path, &profile, &outcome, is_dir)?;
+                print_tracked(
+                    term.out,
+                    path,
+                    &profile,
+                    &outcome.entry,
+                    &outcome.warnings,
+                    &outcome.available,
+                    is_dir,
+                )?;
                 tracked += 1;
             }
         }

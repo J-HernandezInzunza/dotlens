@@ -1,0 +1,13 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: declined.out
+---
+Tracking ~/.config/ghostty/config in base, as part of ~/.config/ghostty.
+
+Capture into the data repo:
+
+  ~/.config/ghostty/config  new
+    @@ -0,0 +1 @@
+    +font-size = 13
+
+Track ~/.config/ghostty/config and capture 1 file? [y/N] Nothing changed.

@@ -205,11 +205,21 @@ pub(crate) fn edited(
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> std::result::Result<(), String>,
 ) -> Result<String> {
     let path = Manifest::path(repo);
+    let text = fs_util::read(&path)?;
+    edited_text(&path, &text, edit)
+}
+
+/// `text`, the manifest at `path`, changed by `edit`, keeping the rest. Doesn't write.
+pub(crate) fn edited_text(
+    path: &Path,
+    text: &str,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> std::result::Result<(), String>,
+) -> Result<String> {
     let edit_error = |message: String| Error::EditManifest {
-        path: path.clone(),
+        path: path.to_path_buf(),
         message,
     };
-    let mut doc: toml_edit::DocumentMut = fs_util::read(&path)?
+    let mut doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|err: toml_edit::TomlError| edit_error(err.to_string()))?;
     edit(&mut doc).map_err(edit_error)?;
@@ -219,7 +229,18 @@ pub(crate) fn edited(
 /// The manifest with `[modes]` entries set or removed; `[modes]` is dropped when it ends up
 /// empty.
 pub(crate) fn edited_modes(repo: &Path, edits: &[(&str, Option<Mode>)]) -> Result<String> {
-    edited(repo, |doc| {
+    let path = Manifest::path(repo);
+    let text = fs_util::read(&path)?;
+    with_modes(&path, &text, edits)
+}
+
+/// [`edited_modes`] on `text`, the manifest at `path`.
+pub(crate) fn with_modes(
+    path: &Path,
+    text: &str,
+    edits: &[(&str, Option<Mode>)],
+) -> Result<String> {
+    edited_text(path, text, |doc| {
         let modes = doc
             .entry("modes")
             .or_insert_with(toml_edit::table)

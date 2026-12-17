@@ -2,8 +2,9 @@
 
 use std::io::Write;
 
-use dotlens_core::{Context, HomePath, ProfileName, TrackOutcome, TrackWarning};
+use dotlens_core::{Context, Entry, HomePath, ProfileName, TrackWarning};
 
+use crate::capture::{render_items, render_left_out};
 use crate::render::count;
 use crate::{CliError, Terminal};
 
@@ -79,10 +80,49 @@ pub(crate) fn track(
         },
     };
 
-    let outcome = ctx.track(target, &profile)?;
+    let plan = ctx.plan_track(target, &profile)?;
     let is_dir = target.under(&ctx.env().home).is_dir();
-    print_tracked(term.out, target, &profile, &outcome, is_dir)?;
-    writeln!(term.out, "Capture its files with `dotlens capture`.")?;
+    print_tracked(
+        term.out,
+        target,
+        &profile,
+        plan.entry(),
+        plan.warnings(),
+        plan.available(),
+        is_dir,
+    )?;
+    let Some(view) = plan.capture().cloned() else {
+        // capture_on_track is off: the files wait in Capture.
+        ctx.apply_track(plan)?;
+        writeln!(term.out, "Capture its files with `dotlens capture`.")?;
+        return Ok(());
+    };
+    if view.items.is_empty() && view.left_out.is_empty() {
+        ctx.apply_track(plan)?;
+        return Ok(());
+    }
+
+    writeln!(term.out)?;
+    render_items(term.out, &view)?;
+    render_left_out(term.out, &view)?;
+    writeln!(term.out)?;
+    let question = match view.items.len() {
+        0 => format!("Track {target}?"),
+        files => format!("Track {target} and capture {}?", count(files, "file")),
+    };
+    if !term.confirm(&question, yes)? {
+        writeln!(term.out, "Nothing changed.")?;
+        return Ok(());
+    }
+    let outcome = ctx.apply_track(plan)?;
+    match outcome.captured.len() {
+        0 => writeln!(term.out, "Tracked {target}.")?,
+        files => writeln!(
+            term.out,
+            "Tracked {target} and captured {}.",
+            count(files, "file")
+        )?,
+    }
     Ok(())
 }
 
@@ -91,10 +131,11 @@ pub(crate) fn print_tracked(
     out: &mut dyn Write,
     target: &HomePath,
     profile: &ProfileName,
-    outcome: &TrackOutcome,
+    entry: &Entry,
+    warnings: &[TrackWarning],
+    available: &[HomePath],
     is_dir: bool,
 ) -> Result<(), CliError> {
-    let entry = &outcome.entry;
     if &entry.target != target {
         // Opted in to a path inside a tracked folder.
         writeln!(
@@ -124,7 +165,7 @@ pub(crate) fn print_tracked(
             )?;
         }
     }
-    for warning in &outcome.warnings {
+    for warning in warnings {
         match warning {
             TrackWarning::MixedFile {
                 path,
@@ -137,12 +178,12 @@ pub(crate) fn print_tracked(
             )?,
         }
     }
-    if !outcome.available.is_empty() {
+    if !available.is_empty() {
         writeln!(
             out,
             "  Not tracked, but available here (add with `dotlens track <path>`):"
         )?;
-        for path in &outcome.available {
+        for path in available {
             writeln!(out, "    {path}")?;
         }
     }

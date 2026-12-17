@@ -349,18 +349,28 @@ const CAPTURE_ACTIONS: [Action; 5] = [
 ];
 
 fn commit_message(items: &[CaptureItem], machine: &str) -> String {
-    let count = match items.len() {
+    let count = file_count(items.len());
+    let lines = file_lines(items);
+    format!("Capture {count} from {machine}\n\n{lines}\nMachine: {machine}\n")
+}
+
+/// "1 file", "3 files".
+pub(crate) fn file_count(count: usize) -> String {
+    match count {
         1 => "1 file".to_string(),
         n => format!("{n} files"),
-    };
-    let lines: String = items
+    }
+}
+
+/// One line per item for a commit message's body, deletions marked.
+pub(crate) fn file_lines(items: &[CaptureItem]) -> String {
+    items
         .iter()
         .map(|item| match item.live {
             Some(_) => format!("- {}\n", item.repo_path),
             None => format!("- {} (deleted)\n", item.repo_path),
         })
-        .collect();
-    format!("Capture {count} from {machine}\n\n{lines}\nMachine: {machine}\n")
+        .collect()
 }
 
 #[cfg(test)]
