@@ -3,6 +3,7 @@ name = "dotlens-core"
 description = "The dotlens engine: scan, compare, capture and restore tracked config files"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
