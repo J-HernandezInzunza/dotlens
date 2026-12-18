@@ -87,7 +87,7 @@ pub(crate) fn restore(
         ));
     }
 
-    if !choice.merge.is_empty() && !ctx.merge_tool_set()? {
+    if !choice.merge.is_empty() && ctx.merge_tool()?.is_none() {
         writeln!(
             term.out,
             "If git can't merge a file on its own, it opens a merge tool. None is set, so git picks one from its own list (opendiff on macOS). To choose: git config --global merge.tool <tool>\n"

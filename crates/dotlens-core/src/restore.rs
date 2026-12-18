@@ -63,6 +63,9 @@ pub enum MergeTool {
     /// A shell command in git's `mergetool.<tool>.cmd` form, with `$BASE`, `$LOCAL`, `$REMOTE`
     /// and `$MERGED`.
     Command(String),
+    /// No tool: only what git merges on its own. A frontend tries this first, so it can ask
+    /// before opening a tool.
+    GitOnly,
 }
 
 /// A merge result, ready for [`Context::plan_merge`].
@@ -240,19 +243,21 @@ impl Context {
         Ok(self.base_content(repo_path)?.1)
     }
 
-    /// Whether git has a `merge.tool` to open when it can't merge on its own. Without one, git
+    /// The `merge.tool` git opens when it can't merge on its own. Without one (`None`), git
     /// picks a tool from its own list (opendiff on macOS).
-    pub fn merge_tool_set(&self) -> Result<bool> {
+    pub fn merge_tool(&self) -> Result<Option<String>> {
         let tool = git::run(
             &self.env,
             &self.repo,
             &["config", "--default", "", "--get", "merge.tool"],
         )?;
-        Ok(!tool.trim().is_empty())
+        let tool = tool.trim();
+        Ok((!tool.is_empty()).then(|| tool.to_string()))
     }
 
     /// Merges live and snapshot against the base from the last sync. Git merges first;
-    /// if it can't, `tool` runs. `None` when the tool gives up without resolving.
+    /// if it can't, `tool` runs. `None` when the tool gives up without resolving, or, with
+    /// [`MergeTool::GitOnly`], when git can't merge on its own.
     pub fn merge(&self, repo_path: &str, tool: &MergeTool) -> Result<Option<Merged>> {
         let status = self.status()?;
         let file = status
@@ -315,6 +320,7 @@ impl Context {
 
         let resolved = match run(&["merge", "-q", "--no-edit", "snapshot"]) {
             Ok(_) => true,
+            Err(Error::Git { .. }) if *tool == MergeTool::GitOnly => false,
             Err(Error::Git { .. }) => {
                 let mut args = vec!["-c".to_string(), "mergetool.keepBackup=false".into()];
                 if let MergeTool::Command(cmd) = tool {
@@ -879,14 +885,57 @@ target = "~/.config/app"
     }
 
     #[test]
-    fn merge_tool_set_follows_git_config() {
+    fn merge_tool_follows_git_config() {
         let f = setup();
         // An empty value overrides whatever the developer running the tests has set globally.
         git(&f.repo, &["config", "merge.tool", ""]);
-        assert!(!ctx(&f).merge_tool_set().unwrap());
+        assert_eq!(ctx(&f).merge_tool().unwrap(), None);
 
         git(&f.repo, &["config", "merge.tool", "vimdiff"]);
-        assert!(ctx(&f).merge_tool_set().unwrap());
+        assert_eq!(ctx(&f).merge_tool().unwrap().as_deref(), Some("vimdiff"));
+    }
+
+    #[test]
+    fn git_only_merges_what_git_can_merge_on_its_own() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "one\ntwo\nthree\n");
+        f.live(".config/app/a", "one-mine\ntwo\nthree\n");
+        commit_snapshot(&f, "a", "one\ntwo\nthree-theirs\n");
+
+        let merged = ctx(&f)
+            .merge("base/.config/app/a", &MergeTool::GitOnly)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(merged.content, b"one-mine\ntwo\nthree-theirs\n");
+    }
+
+    #[test]
+    fn git_only_opens_no_tool_when_git_cant_merge() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "base\n");
+        f.live(".config/app/a", "mine\n");
+        commit_snapshot(&f, "a", "theirs\n");
+        // A configured tool that would leave a trace if it ran.
+        let trace = f.dir.path().join("tool-ran");
+        git(&f.repo, &["config", "merge.tool", "trace"]);
+        git(
+            &f.repo,
+            &[
+                "config",
+                "mergetool.trace.cmd",
+                &format!("touch {}", trace.display()),
+            ],
+        );
+
+        assert_eq!(
+            ctx(&f)
+                .merge("base/.config/app/a", &MergeTool::GitOnly)
+                .unwrap(),
+            None
+        );
+        assert!(!trace.exists(), "no tool ran");
+        assert_eq!(live(&f, "a").as_deref(), Some("mine\n"));
     }
 
     /// Commits `contents` as the snapshot and records it as this machine's base at that commit,
