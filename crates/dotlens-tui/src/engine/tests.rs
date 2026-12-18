@@ -151,7 +151,7 @@ fn r_restores_the_marked_files_and_a_deletion_says_so_in_red() {
         notice(&app),
         (
             NoticeKind::Done,
-            "Restored 3 files. Backup from today 05:46; u to undo.".into()
+            "Restored 2 files and deleted 1. Backup from today 05:46; u to undo.".into()
         )
     );
     assert!(paths(&app, Panel::Restore).is_empty());
@@ -169,6 +169,14 @@ fn deleting_one_file_names_it_on_the_confirm_key() {
     let (mut app, mut engine) = screen(&mut mini);
     keys(&mut app, &mut engine, "2jr");
     assert_eq!(confirm(&app), Some(("delete ~/.npmrc", true)));
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Deleted 1 file. Backup from today 05:46; u to undo.".into()
+        )
+    );
 }
 
 #[test]
@@ -552,11 +560,17 @@ fn undoing_a_merge_says_this_machine_will_differ_from_the_repo() {
 fn the_save_notice_counts_files_captured_not_choices() {
     // One folder chosen to track, holding two files, and one file ignored.
     assert_eq!(
-        super::saved(1, 1, 2),
+        super::saved((1, 1, 0), 2),
         "Tracked and captured 2 files, ignoring 1 on every machine."
     );
     assert_eq!(
-        super::saved(2, 0, 0),
+        super::saved((2, 0, 0), 0),
         "Tracked 2 files; they wait in Capture."
+    );
+    // Stopping tracking alone used to read "✓ ."
+    assert_eq!(super::saved((0, 0, 1), 0), "Stopped tracking 1 entry.");
+    assert_eq!(
+        super::saved((1, 0, 2), 1),
+        "Tracked and captured 1 file, stopped tracking 2 entries."
     );
 }

@@ -38,7 +38,7 @@ In the data repo's dotlens.toml:
     -added = []
     +added = ["commands/"]
      ignore = ["skills/synced/"]
-    ! makes an exception · a leading / means at the folder's top
+! makes an exception · a leading / means at the folder's top
 
 One commit: Track ~/.claude/commands in base; capture 3 files from mini; ignore
 ~/.config/herdr/themes

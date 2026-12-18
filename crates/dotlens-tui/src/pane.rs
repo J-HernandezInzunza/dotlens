@@ -185,18 +185,21 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
                     lines,
                 )
             }
-            Some(UndecidedRow::SuggestedFile { path }) => (
-                format!(" {path} · suggested "),
-                chosen(
-                    app,
-                    path,
-                    false,
+            Some(UndecidedRow::SuggestedFile { path }) => {
+                // Once chosen, the choice says what happens; "not tracked" would contradict it.
+                let rest = if app.choices.contains_key(*path) {
+                    Vec::new()
+                } else {
                     vec![prose(Line::styled(
                         "Not tracked. Tracking its folder, or just this file, captures it.",
                         fg(p.muted),
-                    ))],
-                ),
-            ),
+                    ))]
+                };
+                (
+                    format!(" {path} · suggested "),
+                    chosen(app, path, false, rest),
+                )
+            }
             None => nothing(),
         },
         panel => match app.rows(panel).get(selected) {

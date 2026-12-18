@@ -45,7 +45,11 @@ enum Pending {
         /// What the notice says it left out.
         left_out: Option<String>,
     },
-    Restore(RestorePlan),
+    Restore {
+        plan: RestorePlan,
+        /// Files it deletes here, for the notice.
+        deletes: usize,
+    },
     Merge {
         plan: MergePlan,
         paths: Vec<HomePath>,
@@ -58,7 +62,7 @@ enum Pending {
     Choices {
         plan: CapturePlan,
         /// Files chosen to track and to ignore.
-        chosen: (usize, usize),
+        chosen: (usize, usize, usize),
         left_out: Option<String>,
     },
 }
@@ -310,7 +314,8 @@ impl<'a> Engine<'a> {
             WriteKind::Restore => {
                 let plan = self.ctx.plan_restore(&write.picks)?;
                 let view = RestoreView::new(self.ctx, &plan, &status)?;
-                self.pending = Some(Pending::Restore(plan));
+                let deletes = view.items.iter().filter(|item| item.deletes).count();
+                self.pending = Some(Pending::Restore { plan, deletes });
                 Ok(Planned::Restore(view))
             }
         }
@@ -364,24 +369,29 @@ impl<'a> Engine<'a> {
                     warning: None,
                 }
             }),
-            Pending::Restore(plan) => self.ctx.apply_restore(plan).map(|outcome| {
-                let n = count(outcome.restored.len(), "file");
+            Pending::Restore { plan, deletes } => self.ctx.apply_restore(plan).map(|outcome| {
+                let written = outcome.restored.len().saturating_sub(deletes);
+                let done = match (written, deletes) {
+                    (n, 0) => format!("Restored {}", count(n, "file")),
+                    (0, d) => format!("Deleted {}", count(d, "file")),
+                    (n, d) => format!("Restored {} and deleted {d}", count(n, "file")),
+                };
                 Notice {
                     kind: NoticeKind::Done,
                     text: match outcome.backup {
-                        Some(id) => format!("Restored {n}. {}", self.backup_note(&id)),
-                        None => format!("Restored {n}."),
+                        Some(id) => format!("{done}. {}", self.backup_note(&id)),
+                        None => format!("{done}."),
                     },
                     warning: None,
                 }
             }),
             Pending::Choices {
                 plan,
-                chosen: (tracked, ignored),
+                chosen,
                 left_out,
             } => self.ctx.apply_capture(plan).map(|outcome| Notice {
                 kind: NoticeKind::Done,
-                text: saved(tracked, ignored, outcome.captured.len()),
+                text: saved(chosen, outcome.captured.len()),
                 warning: left_out,
             }),
             Pending::Undo { id, kind, at } => self.ctx.undo_restore(&id).map(|undone| Notice {
@@ -415,28 +425,36 @@ impl<'a> Engine<'a> {
 
 /// What saving choices did: "Tracked and captured 3 files, ignoring 2 on every machine.",
 /// "Tracked 2 files; they wait in Capture."
-fn saved(tracked: usize, ignored: usize, captured: usize) -> String {
+fn saved((tracked, ignored, stopped): (usize, usize, usize), captured: usize) -> String {
     let mut parts = Vec::new();
     if tracked > 0 {
         let files = count(tracked, "file");
         // A folder chosen to track is one choice; the count is of files captured.
         parts.push(if captured >= tracked {
-            format!("Tracked and captured {}", count(captured, "file"))
+            format!("tracked and captured {}", count(captured, "file"))
         } else if captured == 0 {
-            format!("Tracked {files}; they wait in Capture")
+            format!("tracked {files}; they wait in Capture")
         } else {
-            format!("Tracked {files} and captured {captured}; the rest wait in Capture")
+            format!("tracked {files} and captured {captured}; the rest wait in Capture")
         });
     }
     if ignored > 0 {
-        let lead = if parts.is_empty() {
-            "Ignoring"
-        } else {
-            "ignoring"
-        };
-        parts.push(format!("{lead} {ignored} on every machine"));
+        parts.push(format!("ignoring {ignored} on every machine"));
     }
-    format!("{}.", parts.join(", "))
+    if stopped > 0 {
+        let entries = if stopped == 1 {
+            "1 entry".to_string()
+        } else {
+            format!("{stopped} entries")
+        };
+        parts.push(format!("stopped tracking {entries}"));
+    }
+    let text = parts.join(", ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => "Saved.".into(),
+    }
 }
 
 fn error(text: String) -> Notice {

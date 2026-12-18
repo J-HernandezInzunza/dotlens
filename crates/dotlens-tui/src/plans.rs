@@ -3,7 +3,7 @@
 
 use dotlens_core::{
     Action, BackupKind, CaptureEntry, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry,
-    LeftOutReason, MergeView, RestoreView, State, TrackWarning, UndoView, Warning,
+    LeftOutReason, LineKind, MergeView, RestoreView, State, TrackWarning, UndoView, Warning,
 };
 use ratatui::text::{Line, Span};
 
@@ -227,7 +227,9 @@ pub(crate) fn choices(
         lines.push(blank());
     }
     if !view.untracks.is_empty() {
-        lines.push(heading("Stop tracking (the files here stay):"));
+        lines.push(heading(
+            "Stop tracking (the files stay, here and on other machines; dotlens stops syncing them):",
+        ));
         for untrack in &view.untracks {
             let mut spans = vec![Span::raw(format!("  {}", untrack.path))];
             if !untrack.removed.is_empty() {
@@ -278,10 +280,21 @@ pub(crate) fn choices(
     if let Some(manifest) = &view.manifest {
         lines.push(heading("In the data repo's dotlens.toml:"));
         lines.extend(diff_lines(p, manifest, "    "));
-        lines.push(prose(Line::styled(
-            "    ! makes an exception · a leading / means at the folder's top",
-            fg(p.muted),
-        )));
+        // The syntax note, only when a pattern it explains was added.
+        let patterns = manifest
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .any(|line| {
+                line.kind == LineKind::Added
+                    && (line.text.contains("\"!") || line.text.contains("\"/"))
+            });
+        if patterns {
+            lines.push(prose(Line::styled(
+                "! makes an exception · a leading / means at the folder's top",
+                fg(p.muted),
+            )));
+        }
         lines.push(blank());
     }
     if !view.left_out.is_empty() {

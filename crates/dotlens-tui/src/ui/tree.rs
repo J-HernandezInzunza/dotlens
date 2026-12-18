@@ -136,14 +136,15 @@ fn chosen_inside(app: &App, node: &Node) -> usize {
             .count()
 }
 
-/// The mark before a row's name and its color: + to track, × to ignore or stop tracking, ± a
-/// folder with choices inside.
+/// The mark before a row's name and its color: + to track, × to ignore, − to stop tracking, ±
+/// a folder with choices inside.
 fn glyph(app: &App, node: &Node) -> Option<(&'static str, Color)> {
     let p = &app.palette;
     match chosen(app, node) {
         Some(Chosen::Own(TreeChoice::Track) | Chosen::With(_, TreeChoice::Track)) => {
             Some(("+", p.fresh))
         }
+        Some(Chosen::Own(TreeChoice::StopTracking)) => Some(("−", p.gone)),
         Some(Chosen::Own(_) | Chosen::With(..)) => Some(("×", p.gone)),
         None if chosen_inside(app, node) > 0 => Some(("±", p.mark)),
         None => None,
@@ -280,11 +281,12 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
         "▸ "
     };
     // A choice's mark takes the lead; a selected row without one gets `›`, as in the panels.
-    let mark = if selected { "› " } else { "  " };
-    let lead = format!("{mark}{}{fold}", "  ".repeat(row.depth));
+    // `›` on the selected row, then the row's mark in its own column, as in the panels.
+    let mark = if selected { "›" } else { " " };
+    let lead = format!("{mark}  {}{fold}", "  ".repeat(row.depth));
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
     if let Some((glyph, color)) = glyph(app, node) {
-        buf.set_string(at.x, at.y, format!("{glyph} "), over(bold().fg(color)));
+        buf.set_string(at.x + 1, at.y, glyph, over(bold().fg(color)));
     }
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {
@@ -358,7 +360,7 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
         )),
         Some(Chosen::Own(TreeChoice::StopTracking)) => Some((
             "Chosen: stop tracking.".to_string(),
-            "On save it's no longer tracked: its files here stay, its snapshots leave the data repo."
+            "On save dotlens stops syncing it: the files stay, here and on other machines; its copies leave the data repo."
                 .to_string(),
         )),
         Some(Chosen::With(folder, choice)) => Some((

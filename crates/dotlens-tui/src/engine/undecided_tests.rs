@@ -141,6 +141,10 @@ fn with_capture_on_track_off_tracked_files_wait_in_capture() {
         "{}",
         plan_text(&app)
     );
+    assert!(
+        !plan_text(&app).contains("! makes an exception"),
+        "no ignore pattern changed: no legend"
+    );
     keys(&mut app, &mut engine, "⏎");
     drop(engine);
     assert_eq!(world.subjects(&mini)[0], "Track ~/.claude/commands in base");
@@ -181,4 +185,14 @@ fn s_with_nothing_chosen_and_c_here_say_what_to_do() {
         notice(&app),
         (NoticeKind::Info, "Choices here are saved with s.".into())
     );
+}
+
+#[test]
+fn d_in_undecided_discards_the_choices_after_asking() {
+    let (_world, mut mini) = undecided();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "␣d");
+    assert_eq!(plan(&app).title, "Discard choices");
+    keys(&mut app, &mut engine, "⏎");
+    assert!(app.choices.is_empty());
 }

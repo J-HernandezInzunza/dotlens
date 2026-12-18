@@ -217,8 +217,9 @@ pub(crate) struct Write {
     pub ignores: Vec<HomePath>,
     /// Entries to stop tracking (choices only).
     pub untracks: Vec<HomePath>,
-    /// Files chosen to track and to ignore, for the notice (choices only).
-    pub chosen: (usize, usize),
+    /// Files chosen to track, to ignore, and entries to stop tracking, for the notice (choices
+    /// only).
+    pub chosen: (usize, usize, usize),
     /// Choices made, for the confirm label (choices only).
     pub count: usize,
 }
@@ -742,6 +743,9 @@ impl App {
             }
             KeyCode::Char('a') if !self.diff && self.focus == Panel::Undecided => self.choose_all(),
             KeyCode::Char('s') if !self.diff && self.focus == Panel::Undecided => self.save(),
+            KeyCode::Char('d') if !ctrl && !self.diff && self.focus == Panel::Undecided => {
+                self.ask_discard()
+            }
             KeyCode::Char('c') if !self.diff && self.focus == Panel::Undecided => {
                 self.info("Choices here are saved with s.")
             }
@@ -844,7 +848,7 @@ impl App {
                 tracks: Vec::new(),
                 ignores: Vec::new(),
                 untracks: Vec::new(),
-                chosen: (0, 0),
+                chosen: (0, 0, 0),
                 count: 0,
             }));
         }
@@ -956,7 +960,7 @@ impl App {
             tracks: Vec::new(),
             ignores: Vec::new(),
             untracks: Vec::new(),
-            chosen: (0, 0),
+            chosen: (0, 0, 0),
             count: 0,
         };
         let choice = |path: &HomePath| self.choices.get(path).copied();
@@ -1020,7 +1024,7 @@ impl App {
                 }
             }
         }
-        write.chosen = (tracked, ignored);
+        write.chosen = (tracked, ignored, write.untracks.len());
         write.count = self.choices.len() + marks;
         self.requests.push(Request::Plan(write));
     }
@@ -1434,6 +1438,9 @@ impl App {
                 ("i", "ignore"),
             ];
             hints.splice(0..0, choose.map(|(key, what)| (key, what.to_string())));
+            if self.unsaved() > 0 {
+                hints.push(("d", "discard".into()));
+            }
         }
         if panel_keys && self.focus == Panel::Conflicts {
             let selected = self.selected[Panel::Conflicts.index()];

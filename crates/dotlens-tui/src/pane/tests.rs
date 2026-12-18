@@ -172,3 +172,16 @@ fn a_folder_says_what_is_chosen_inside_it() {
         "{pane}"
     );
 }
+
+#[test]
+fn a_chosen_suggested_file_doesnt_also_say_it_isnt_tracked() {
+    use dotlens_core::view::Choice;
+    let mut app = at(fixture::scenario(), Panel::Undecided, 0);
+    app.folded.clear();
+    app.selected[3] = 5;
+    let file = app.data.suggested[0].files[0].clone();
+    app.choices.insert(file, Choice::Track);
+    let pane = text(&app, 54);
+    assert!(pane.contains("Chosen: track."), "{pane}");
+    assert!(!pane.contains("Not tracked"), "{pane}");
+}

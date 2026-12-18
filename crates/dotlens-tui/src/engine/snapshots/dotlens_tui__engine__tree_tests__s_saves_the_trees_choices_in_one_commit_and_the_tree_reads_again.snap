@@ -5,7 +5,7 @@ expression: plan_text(&app)
 Track:
   ~/.config/ghostty/config
 
-Stop tracking (the files here stay):
+Stop tracking (the files stay, here and on other machines; dotlens stops syncing them):
   ~/.npmrc  removes 1 file from the data repo
 
 Capture, in the same commit:
@@ -36,7 +36,6 @@ In the data repo's dotlens.toml:
     +target = "~/.config/ghostty"
     +include = ["config"]
     +ignore = []
-    ! makes an exception · a leading / means at the folder's top
 
 One commit: Stop tracking ~/.npmrc in base; track ~/.config/ghostty/config in base; capture
 1 file from mini

@@ -260,7 +260,11 @@ fn marked_rows_and_their_count_show() {
             .any(|r| r.contains("╭ 2 Restore (3) · 2 marked ")),
         "{rows:#?}"
     );
-    let marked = rows.iter().filter(|r| r.starts_with("│● ")).count();
+    // The mark has its own column, beside the selection's `›`.
+    let marked = rows
+        .iter()
+        .filter(|r| r.chars().nth(2) == Some('●'))
+        .count();
     assert_eq!(marked, 2, "{rows:#?}");
 }
 
@@ -331,18 +335,18 @@ fn undecided_rows_show_what_is_chosen_folded_or_open() {
     assert!(find("╭ 4 Undecided").contains("· 2 chosen"), "{rows:#?}");
     let keys = find("keys.toml");
     assert!(
-        keys.starts_with("│+ ") && keys.contains("→ track"),
+        keys.starts_with("│ + ") && keys.contains("→ track"),
         "{keys}"
     );
     let themes = find("themes/");
-    assert!(themes.starts_with("│± "), "{themes}");
+    assert!(themes.starts_with("│ ± "), "{themes}");
     assert!(
         themes.contains("1 ignore"),
         "the folder says what's chosen: {themes}"
     );
     let dusk = find("dusk.toml");
     assert!(
-        dusk.starts_with("│× ") && dusk.contains("→ ignore"),
+        dusk.starts_with("│ × ") && dusk.contains("→ ignore"),
         "{dusk}"
     );
     assert!(find("dawn.toml").contains(" new "), "dawn has no choice");
@@ -396,12 +400,12 @@ fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
             .clone()
     };
     let npmrc = find(".npmrc ");
-    assert!(npmrc.starts_with("│× "), "{npmrc}");
+    assert!(npmrc.starts_with("│ − "), "{npmrc}");
     assert!(npmrc.contains("→ stop tracking"), "{npmrc}");
     let claude_md = find("CLAUDE.md ");
     assert!(claude_md.contains("→ ignore"), "{claude_md}");
     let claude = find(".claude/ ");
-    assert!(claude.starts_with("│± "), "{claude}");
+    assert!(claude.starts_with("│ ± "), "{claude}");
     assert!(claude.contains("1 chosen inside"), "{claude}");
 
     let (_, lines) = super::tree::details(&app, 40);
@@ -426,4 +430,46 @@ fn a_chosen_suggested_folder_no_longer_says_nothing_is_chosen() {
     let text = text.join(" ");
     assert!(text.contains("Chosen: track."), "{text}");
     assert!(!text.contains("until you choose"), "{text}");
+}
+
+#[test]
+fn the_selected_row_keeps_its_marker_beside_a_choice() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    for c in "2 ".chars() {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ));
+    }
+    let terminal = screen(&app, 100, 30);
+    let marked: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y))
+        .filter(|r| r.starts_with("│›● "))
+        .collect();
+    assert_eq!(marked.len(), 1, "selected and marked: both show");
+}
+
+#[test]
+fn the_undo_list_marks_the_selected_backup() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    let backup = |at: &str| crate::app::Backup {
+        id: at.into(),
+        kind: dotlens_core::BackupKind::Restore,
+        at: at.into(),
+        files: vec![fixture::path("~/.zshrc")],
+    };
+    app.dialog = Some(crate::dialog::Dialog::Undo {
+        backups: vec![backup("today 14:32"), backup("today 14:30")],
+        selected: 1,
+        scroll: 0,
+    });
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    assert!(
+        rows.iter().any(|r| r.contains("› today 14:30")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("  today 14:32")),
+        "{rows:#?}"
+    );
 }
