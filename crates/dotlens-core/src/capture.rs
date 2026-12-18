@@ -166,6 +166,7 @@ impl Context {
                 text,
                 subjects: &[],
                 untracks: Vec::new(),
+                ignored: Vec::new(),
             },
         )
     }
@@ -258,9 +259,13 @@ impl Context {
         // Each ignore edits the manifest as the ones before it (and the tracks) left it.
         let mut manifest = self.manifest.clone();
         let mut text = base.text;
-        let mut edited = !base.subjects.is_empty();
-        let mut planned = Vec::new();
-        let mut removing: Vec<String> = Vec::new();
+        let mut edited = !base.subjects.is_empty() || !base.ignored.is_empty();
+        let mut removing: Vec<String> = base
+            .ignored
+            .iter()
+            .flat_map(|ignore| ignore.removed.clone())
+            .collect();
+        let mut planned = base.ignored;
         for path in ignores {
             let change = self.ignore_change(&manifest, &text, path)?;
             if let Some(new) = change.text {
@@ -541,6 +546,8 @@ pub(crate) struct StartFrom<'a> {
     pub(crate) text: String,
     pub(crate) subjects: &'a [String],
     pub(crate) untracks: Vec<IgnoreItem>,
+    /// Ignores already in `text`, listed first.
+    pub(crate) ignored: Vec<IgnoreItem>,
 }
 
 fn capitalized(text: &str) -> String {

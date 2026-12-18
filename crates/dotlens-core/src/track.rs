@@ -283,6 +283,18 @@ impl Context {
         ignores: &[HomePath],
         untracks: &[HomePath],
     ) -> Result<ChoicesPlan> {
+        // A pick (`<profile>/<path in home>`) inside a path ignored in the same save.
+        for pick in picks {
+            let relative = pick.repo_path.split_once('/').map_or("", |(_, rest)| rest);
+            let path = HomePath::try_from(format!("~/{relative}")).ok();
+            if let Some(path) = path
+                && ignores
+                    .iter()
+                    .any(|ignore| *ignore == path || ignore.contains(&path))
+            {
+                return Err(Error::PickedAndIgnored(path.to_string()));
+            }
+        }
         let mut text = crate::fs_util::read(&Manifest::path(&self.repo))?;
         let mut after = self.with_manifest(self.manifest.clone());
         let mut subjects = Vec::new();
@@ -301,7 +313,32 @@ impl Context {
                 removed: change.removed,
             });
         }
-        for (target, profile) in tracks {
+        // A track under a path ignored in the same save is an exception to that ignore: it
+        // goes after it. Every other track goes first, so ignores inside a folder tracked in
+        // the same save land in its new entry.
+        let under_ignore = |target: &HomePath| ignores.iter().any(|ignore| ignore.contains(target));
+        let (exceptions, plain): (Vec<_>, Vec<_>) =
+            tracks.iter().partition(|(target, _)| under_ignore(target));
+        for (target, profile) in plain {
+            let change = after.change_for(&text, target, profile)?;
+            text = change.text;
+            after.manifest = change.manifest;
+            subjects.push(change.subject);
+            warnings.extend(change.warnings);
+        }
+        let mut ignored = Vec::new();
+        for path in ignores {
+            let change = after.ignore_change(&after.manifest, &text, path)?;
+            if let Some(new) = change.text {
+                text = new;
+            }
+            after.manifest = change.manifest;
+            ignored.push(IgnoreItem {
+                path: path.clone(),
+                removed: change.removed,
+            });
+        }
+        for (target, profile) in exceptions {
             let change = after.change_for(&text, target, profile)?;
             text = change.text;
             after.manifest = change.manifest;
@@ -331,8 +368,9 @@ impl Context {
             text,
             subjects: &subjects,
             untracks: untracked,
+            ignored,
         };
-        let plan = after.plan_capture_on(&status, &all, ignores, base)?;
+        let plan = after.plan_capture_on(&status, &all, &[], base)?;
         let view = CaptureView::new(&after, &plan, &status)?;
         Ok(ChoicesPlan {
             plan,
@@ -1842,6 +1880,55 @@ include = ["settings.json", "old.json"]
             Some("a"),
             "the file here stays"
         );
+    }
+
+    #[test]
+    fn choices_ignore_a_folder_but_keep_a_file_in_it() {
+        let f = setup();
+        f.live(".config/app/sub/keep.conf", "keep")
+            .live(".config/app/sub/drop.conf", "drop");
+        let mut ctx = ctx(&f);
+
+        let planned = ctx
+            .plan_choices(
+                &[(home("~/.config/app/sub/keep.conf"), profile("base"))],
+                &[],
+                &[home("~/.config/app/sub")],
+                &[],
+            )
+            .unwrap();
+        ctx.apply_capture(planned.plan).unwrap();
+
+        let app = &Manifest::load(&f.repo).unwrap().entries[0];
+        assert_eq!(app.ignore, ["/sub/", "!/sub/keep.conf"]);
+        let status = f.status();
+        assert!(matches!(
+            status[".config/app/sub/keep.conf"],
+            State::Clean { .. }
+        ));
+        assert!(!status.contains_key(".config/app/sub/drop.conf"));
+        let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            subject.trim(),
+            "Track ~/.config/app/sub/keep.conf in base; capture 1 file from test-mac; ignore ~/.config/app/sub"
+        );
+    }
+
+    #[test]
+    fn choices_refuse_a_pick_inside_a_path_they_ignore() {
+        let f = setup();
+        f.live(".config/app/sub/new.conf", "new");
+
+        let err = ctx(&f)
+            .plan_choices(
+                &[],
+                &[pick_track("base/.config/app/sub/new.conf")],
+                &[home("~/.config/app/sub")],
+                &[],
+            )
+            .unwrap_err();
+
+        assert!(matches!(err, Error::PickedAndIgnored(_)), "{err:?}");
     }
 
     #[test]
