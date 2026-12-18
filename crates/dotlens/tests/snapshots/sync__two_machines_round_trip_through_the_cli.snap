@@ -3,7 +3,7 @@ source: crates/dotlens/tests/sync.rs
 expression: pulled
 ---
 Pulled 1 commit:
-  0131923  Capture 1 file from laptop
+  a39fa66  Capture `~/.zshrc` from laptop
 
 Data repo ~/dotfiles · machine mini · profiles base
 

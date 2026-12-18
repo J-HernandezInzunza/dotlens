@@ -410,10 +410,18 @@ fn hints_name_only_keys_that_work_here() {
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
+            ("P", "push"),
             ("u", "undo"),
-            ("+", "track more")
+            ("+", "track more"),
+            ("p", "pull")
         ]
     );
+    // Push is named only with something to push.
+    app.data.upstream = Some(Upstream {
+        ahead: 0,
+        behind: 1,
+    });
+    assert!(!app.global_hints().contains(&("P", "push")));
 }
 
 #[test]
@@ -627,5 +635,339 @@ fn a_where_it_no_longer_chooses_all_says_where_choose_all_went() {
     assert_eq!(
         app.notice.as_ref().map(|n| n.text.as_str()),
         Some("A (shift-a) chooses all; a applies, in the Apply panel.")
+    );
+}
+
+// Live refresh
+
+#[test]
+fn a_change_on_disk_asks_to_read_everything_again() {
+    let mut app = app();
+    app.update(Msg::Changed);
+    assert_eq!(app.take_requests(), [Request::Reload]);
+}
+
+#[test]
+fn a_change_waits_while_a_dialog_is_open_and_reads_again_once_it_closes() {
+    let mut app = app();
+    press(&mut app, "?");
+    app.update(Msg::Changed);
+    assert!(app.take_requests().is_empty(), "never under a dialog");
+
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.take_requests(), [Request::Reload]);
+    // Once.
+    app.update(key(KeyCode::Char('j')));
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn a_refresh_keeps_the_selected_row_by_path() {
+    let mut app = app();
+    press(&mut app, "j");
+    assert_eq!(
+        app.rows(Panel::Capture)[1].file.path,
+        fixture::path("~/.gitconfig")
+    );
+
+    // A file changed here sorts before it.
+    let mut data = fixture::scenario();
+    let mut first = data.overview.capture[0].clone();
+    first.file.path = fixture::path("~/.aliases");
+    data.overview.capture.insert(0, first);
+    app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
+
+    assert_eq!(app.selected[Panel::Capture.index()], 2);
+}
+
+#[test]
+fn a_refresh_leaves_the_cursor_on_a_deletion_the_person_chose() {
+    let mut app = app();
+    // ~/.npmrc, deleted on laptop: a write moves off it, a refresh doesn't.
+    press(&mut app, "2jj");
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        app.rows(Panel::Apply)[app.selected[Panel::Apply.index()]]
+            .file
+            .path,
+        fixture::path("~/.npmrc")
+    );
+}
+
+#[test]
+fn a_refresh_keeps_an_undecided_folder_selected() {
+    let mut app = app();
+    // keys.toml, then the themes folder.
+    press(&mut app, "4j");
+    let mut data = fixture::scenario();
+    data.overview.undecided.remove(0);
+    app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
+    assert_eq!(app.selected[Panel::Undecided.index()], 0);
+}
+
+#[test]
+fn shift_r_reads_everything_again_and_checks_the_remote() {
+    let mut app = app();
+    press(&mut app, "R");
+    assert_eq!(app.take_requests(), [Request::Reload, Request::Fetch]);
+}
+
+/// The scenario with ~/.aliases changed here too, and, with `two`, ~/.bashrc.
+fn with_changes(two: bool) -> Data {
+    let mut data = fixture::scenario();
+    for (i, path) in ["~/.aliases", "~/.bashrc"].into_iter().enumerate() {
+        if i == 0 || two {
+            let mut row = data.overview.capture[0].clone();
+            row.file.path = fixture::path(path);
+            data.overview.capture.insert(i, row);
+        }
+    }
+    data
+}
+
+fn notice_text(app: &App) -> Option<(NoticeKind, String)> {
+    app.notice.as_ref().map(|n| (n.kind, n.text.clone()))
+}
+
+#[test]
+fn a_live_refresh_says_what_changed_in_the_panels() {
+    let mut app = app();
+    app.update(Msg::Reloaded(
+        Box::new(with_changes(false)),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Info,
+            "~/.aliases changed (live refresh).".into()
+        ))
+    );
+    app.update(Msg::Reloaded(Box::new(with_changes(true)), Reason::Refresh));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "~/.bashrc changed (live refresh).".into()))
+    );
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "2 files changed (live refresh).".into()))
+    );
+}
+
+#[test]
+fn a_live_refresh_with_nothing_new_in_the_panels_keeps_the_last_notice() {
+    let mut app = app();
+    let done = Notice {
+        kind: NoticeKind::Done,
+        text: "Captured 1 file.".into(),
+        warning: Some("1 left out (secret)".into()),
+    };
+    app.update(Msg::Notice(done.clone()));
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(app.notice, Some(done));
+}
+
+#[test]
+fn shift_r_always_answers() {
+    let mut app = app();
+    press(&mut app, "R");
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "Refreshed: nothing changed.".into()))
+    );
+    press(&mut app, "R");
+    app.update(Msg::Reloaded(
+        Box::new(with_changes(false)),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "Refreshed: ~/.aliases changed.".into()))
+    );
+}
+
+#[test]
+fn a_fetch_reads_again_without_a_notice_of_its_own() {
+    let mut app = app();
+    app.update(Msg::Reloaded(Box::new(with_changes(false)), Reason::Fetch));
+    assert_eq!(app.notice, None);
+}
+
+#[test]
+fn a_live_refresh_names_a_file_whose_contents_changed_in_the_same_state() {
+    let mut app = app();
+    let mut data = fixture::scenario();
+    let path = fixture::path("~/.gitconfig");
+    data.diffs.insert(path, Err("another diff".into()));
+    app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Info,
+            "~/.gitconfig changed (live refresh).".into()
+        ))
+    );
+}
+
+// Errors
+
+fn error(text: &str) -> Msg {
+    Msg::Notice(Notice {
+        kind: NoticeKind::Error,
+        text: text.into(),
+        warning: None,
+    })
+}
+
+#[test]
+fn an_error_that_fits_the_notice_line_stays_there() {
+    let mut app = app();
+    app.update(error("Another dotlens is working on this repo."));
+    assert_eq!(app.dialog, None);
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Error,
+            "Another dotlens is working on this repo.".into()
+        ))
+    );
+}
+
+#[test]
+fn an_error_too_long_for_the_notice_line_opens_in_a_box() {
+    let mut app = app();
+    let long = "`git push -q origin abc:refs/heads/main` failed: fatal: could not read from remote repository. Please make sure you have the correct access rights.";
+    app.update(error(long));
+
+    let Some(Dialog::Plan(plan)) = &app.dialog else {
+        panic!("no box: {:?}", app.dialog);
+    };
+    assert_eq!(plan.title, "Error");
+    assert_eq!(plan.confirm, None);
+    assert_eq!(app.notice, None);
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.dialog, None);
+}
+
+#[test]
+fn an_error_with_a_list_opens_in_a_box_line_by_line() {
+    let mut app = app();
+    app.update(error(
+        "`~/dotfiles/dotlens.toml` has problems:\n  - profile `work` isn't in dotlens.toml",
+    ));
+    assert!(matches!(&app.dialog, Some(Dialog::Plan(plan)) if plan.title == "Error"));
+    let text: Vec<String> = dialog::lines(&app, 80)
+        .iter()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            "`~/dotfiles/dotlens.toml` has problems:",
+            "  - profile `work` isn't in dotlens.toml"
+        ]
+    );
+}
+
+#[test]
+fn with_something_to_pull_p_is_named_beside_push() {
+    let mut app = app();
+    app.data.upstream = Some(Upstream {
+        ahead: 1,
+        behind: 1,
+    });
+    let hints = app.global_hints();
+    let at = |key: &str| hints.iter().position(|(k, _)| *k == key).unwrap();
+    assert_eq!(at("p"), at("P") + 1);
+    assert!(at("p") < at("u"), "{hints:?}");
+}
+
+#[test]
+fn the_quit_question_says_q_quits_too() {
+    let mut app = app();
+    press(&mut app, "q");
+    let text: String = dialog::lines(&app, 70)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("esc or q again quits; enter goes back."),
+        "{text}"
+    );
+}
+
+// Fetching
+
+#[test]
+fn while_the_remote_is_checked_the_header_says_so() {
+    let mut app = app();
+    app.update(Msg::Fetching);
+    let header = crate::ui::tests::screen(&app, 100, 30)
+        .backend()
+        .buffer()
+        .content[..100]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(
+        header.contains("↑1 commit to push · checking… ·"),
+        "{header}"
+    );
+
+    app.update(Msg::Fetched(Ok(Box::new(fixture::scenario()))));
+    assert!(!app.fetching);
+    assert_eq!(app.notice, None, "quiet");
+}
+
+#[test]
+fn a_fetch_that_fails_says_so_quietly() {
+    let mut app = app();
+    app.update(Msg::Fetching);
+    app.update(Msg::Fetched(Err("can't reach origin".into())));
+    assert!(!app.fetching);
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Info,
+            "Couldn't reach the remote: the counts are from the last check.".into()
+        ))
+    );
+}
+
+#[test]
+fn the_quit_footer_names_q_too() {
+    let mut app = app();
+    press(&mut app, "q");
+    assert_eq!(app.hints()[0], ("esc/q", "quit".to_string()));
+}
+
+#[test]
+fn the_keys_box_says_what_p_does_when_both_sides_moved_on() {
+    let mut app = app();
+    press(&mut app, "?");
+    let text: String = dialog::lines(&app, 70)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("offers to put this machine's commits after"),
+        "{text}"
     );
 }

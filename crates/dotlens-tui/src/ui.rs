@@ -75,9 +75,18 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
         Span::styled(" · ", fg(p.muted)),
         Span::styled(names, bold()),
     ];
-    let in_sync = match app.data.overview.in_sync.len() {
-        1 => " · 1 file in sync ".to_string(),
-        n => format!(" · {n} files in sync "),
+    // In sync against every tracked file, so the count has something to move against: files
+    // in the panels (Undecided's aren't tracked yet) and the ones in sync.
+    let overview = &app.data.overview;
+    let synced = overview.in_sync.len();
+    let tracked =
+        synced + overview.capture.len() + overview.restore.len() + overview.conflicts.len();
+    let in_sync = match (synced, tracked) {
+        (_, 0) => " · nothing tracked yet ".to_string(),
+        (1, 1) => " · 1 file in sync ".to_string(),
+        (n, t) if n == t => format!(" · all {t} files in sync "),
+        (n, 1) => format!(" · {n} of 1 file in sync "),
+        (n, t) => format!(" · {n} of {t} files in sync "),
     };
     // Counts of commits, not files: the panels list files.
     let ahead = |up: Upstream, short: bool| {
@@ -101,6 +110,8 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             fg(p.muted)
         };
         let text = match (short, up.behind) {
+            _ if app.fetching && short => "↓…".to_string(),
+            _ if app.fetching => "checking…".to_string(),
             (true, n) => format!("↓{n}"),
             (false, 0) => "none to pull".to_string(),
             (false, n) => format!("↓{n} to pull"),
@@ -124,20 +135,17 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             fg(p.muted),
         )]],
     };
-    // The long forms when they fit, then the short counts, then the compact names; with no
-    // room for even those, no counts.
+    // Each form of the counts, longest first, with the labelled names, then the compact ones:
+    // the labels go before the counts lose their words. With no room for even the shortest,
+    // no counts.
     let fits =
         |left: &[Span], right: &[Span]| area.width.saturating_sub(width(right)) > width(left) + 1;
-    let choice = forms
-        .iter()
-        .find(|form| fits(&long, form))
-        .map(|form| (long.clone(), form))
-        .or_else(|| {
-            forms
-                .last()
-                .filter(|form| fits(&compact, form))
-                .map(|form| (compact.clone(), form))
-        });
+    let choice = forms.iter().find_map(|form| {
+        [&long, &compact]
+            .into_iter()
+            .find(|left| fits(left, form))
+            .map(|left| (left.clone(), form))
+    });
     let (left, right) = match choice {
         Some((left, right)) => (left, Some(right.clone())),
         None => (long, None),
@@ -472,27 +480,24 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
     let highlight = selected && focused;
     let over = |style: Style| {
         if highlight {
-            style.fg(p.selected_fg).bg(p.selected_bg)
+            style.patch(p.selected())
         } else {
             style
         }
     };
     if highlight {
-        buf.set_style(at, Style::new().bg(p.selected_bg));
+        buf.set_style(at, p.selected());
     }
     let label_style = over(if selected && !focused {
         bold()
     } else {
         Style::new()
     });
-    // The selected row is marked besides its color, for terminals and eyes without it.
-    // Three cells: `›` on the selected row, the row's mark (● + × ±) beside it, a space. Each
-    // has its own column, so a marked row still shows the cursor without color.
-    let sel = if highlight { "›" } else { " " };
-    buf.set_string(at.x, at.y, sel, over(bold().fg(p.mark)));
-    buf.set_stringn(at.x + 1, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
-    buf.set_string(at.x + 3, at.y, row.prefix, label_style);
-    let x = at.x + 3 + row.prefix.chars().count() as u16;
+    // Two cells: the row's mark (● + × − ±), then a space. The selected row shows in reverse
+    // video, which needs no color.
+    buf.set_stringn(at.x, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
+    buf.set_string(at.x + 2, at.y, row.prefix, label_style);
+    let x = at.x + 2 + row.prefix.chars().count() as u16;
     let label_len = row.label.chars().count();
     // The note sits one cell in from the right edge; the path gets the rest. When the whole
     // path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,
@@ -681,4 +686,4 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
 mod tree;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -2,4 +2,4 @@
 source: crates/dotlens/tests/sync.rs
 expression: run.err.unwrap()
 ---
-the data repo and its remote have both moved on (1 new here, 1 new there), and only a fast-forward is pulled. In the data repo, run `git pull --rebase` and resolve any conflicts
+the data repo and its remote have both moved on (1 new here, 1 new there), and a plain pull only fast-forwards. `dotlens pull --rebase` puts this machine's commits after the remote's

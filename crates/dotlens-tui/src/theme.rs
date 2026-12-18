@@ -2,14 +2,12 @@
 //! palette decides the exact shades.
 
 use dotlens_core::Theme;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Palette {
     pub border: Color,
     pub focus: Color,
-    pub selected_bg: Color,
-    pub selected_fg: Color,
     pub muted: Color,
     /// Only keys are blue.
     pub key: Color,
@@ -28,14 +26,21 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
+    /// The selected row: the terminal's own text and background colors, swapped, so it reads
+    /// in every theme (a fixed pair like white on blue is unreadable where blue is pastel).
+    pub(crate) fn selected(&self) -> Style {
+        Style::new()
+            .fg(Color::Reset)
+            .bg(Color::Reset)
+            .add_modifier(Modifier::REVERSED)
+    }
+
     pub(crate) fn of(theme: Theme) -> Palette {
         use Color::*;
         match theme {
             Theme::Dark => Palette {
                 border: DarkGray,
                 focus: LightGreen,
-                selected_bg: Blue,
-                selected_fg: White,
                 muted: DarkGray,
                 key: LightBlue,
                 capture: Yellow,
@@ -54,8 +59,6 @@ impl Palette {
             Theme::Light => Palette {
                 border: DarkGray,
                 focus: Green,
-                selected_bg: Blue,
-                selected_fg: White,
                 muted: DarkGray,
                 key: Blue,
                 capture: Yellow,

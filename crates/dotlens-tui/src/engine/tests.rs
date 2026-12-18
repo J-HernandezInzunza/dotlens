@@ -83,7 +83,7 @@ fn c_captures_the_selected_file_after_showing_the_plan() {
         snapshot(&mini, ".gitconfig").as_deref(),
         Some("[user]\n\tname = Mini Me\n")
     );
-    assert_eq!(world.subjects(&mini)[0], "Capture 1 file from mini");
+    assert_eq!(world.subjects(&mini)[0], "Capture `~/.gitconfig` from mini");
     assert_eq!(notice(&app), (NoticeKind::Done, "Captured 1 file.".into()));
     assert!(paths(&app, Panel::Capture).is_empty());
     assert_eq!(
@@ -207,7 +207,10 @@ fn c_in_apply_keeps_this_machines_version() {
     drop(engine);
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
     assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
-    assert_eq!(world.subjects(&mini)[0], "Keep mini's version of ~/.zshrc");
+    assert_eq!(
+        world.subjects(&mini)[0],
+        "Keep mini's version of `~/.zshrc`"
+    );
     assert_eq!(
         notice(&app),
         (NoticeKind::Done, "Kept mini's version of ~/.zshrc.".into())
@@ -272,6 +275,12 @@ fn a_capture_that_leaves_everything_out_has_nothing_to_confirm() {
     keys(&mut app, &mut engine, "c");
     assert_eq!(confirm(&app), None);
     assert!(plan_text(&app).contains("Left out:"), "{}", plan_text(&app));
+    // Where to allow it, as the help names the data repo.
+    assert!(
+        plan_text(&app).contains("If it isn't one, allow it in ~/dotfiles/dotlens.toml:"),
+        "{}",
+        plan_text(&app)
+    );
     // The allow snippet is for copying: at 100 columns no line of it is cut.
     let place = dialog::place(&app, app.area).unwrap();
     let widest = dialog::lines(&app, place.body.width)
@@ -341,7 +350,7 @@ fn conflict_hints_name_both_machines() {
     assert_eq!(
         crate::app::tests::hints(&app),
         [
-            ("c", "capture mini's"),
+            ("c", "keep mini's"),
             ("a", "apply laptop's"),
             ("m", "merge both"),
             ("enter", "view diff")
@@ -395,7 +404,7 @@ fn m_on_a_merge_git_can_do_shows_the_merge_plan_straight_away() {
     let merged = "one-mini\ntwo\nthree-laptop\n";
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some(merged));
     assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(merged));
-    assert!(world.subjects(&mini)[0].starts_with("Merge 1 file on mini"));
+    assert!(world.subjects(&mini)[0].starts_with("Merge `~/.zshrc` on mini"));
     assert_eq!(
         notice(&app),
         (

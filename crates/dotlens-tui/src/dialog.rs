@@ -4,7 +4,6 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
@@ -160,10 +159,8 @@ fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Lin
         .unwrap_or(0);
     for (i, backup) in backups.iter().enumerate() {
         let files: Vec<String> = backup.files.iter().map(|f| f.to_string()).collect();
-        // `›` marks the selected backup, for a terminal without color too.
-        let sel = if i == selected { "›" } else { " " };
         let text = format!(
-            "{sel} {:<when$}  {:<7}  {}: {}",
+            " {:<when$}  {:<7}  {}: {}",
             backup.at,
             kind_word(backup.kind),
             count(files.len(), "file"),
@@ -171,7 +168,7 @@ fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Lin
         );
         let line = if i == selected {
             let padded = format!("{text:<width$}");
-            Line::styled(padded, Style::new().fg(p.selected_fg).bg(p.selected_bg))
+            Line::styled(padded, p.selected())
         } else {
             Line::raw(text)
         };
@@ -284,7 +281,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         (
             "Conflicts",
             vec![
-                ("c", "capture this machine's version"),
+                ("c", "keep this machine's version"),
                 ("a", "apply the other machine's version"),
                 (
                     "m",
@@ -341,6 +338,23 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
+            "Sync",
+            vec![
+                (
+                    "P",
+                    "push: see the commits and the secret scan of everything outgoing, then confirm",
+                ),
+                (
+                    "p",
+                    "pull: fast-forwards; if both sides moved on, offers to put this machine's commits after the remote's",
+                ),
+                (
+                    "R",
+                    "read everything again (the screen does this on its own when tracked files change)",
+                ),
+            ],
+        ),
+        (
             "Undo (u)",
             vec![(
                 "u",
@@ -361,7 +375,6 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("●", "chosen for the panel's action (Capture, Apply)"),
                 ("+  ×", "chosen to track / to ignore"),
                 ("−", "chosen to stop tracking (the tree)"),
-                ("›", "the selected row"),
                 ("±", "a mix of choices inside this folder"),
             ],
         ),
@@ -371,7 +384,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("?", "this list"),
                 (
                     "q  or  esc",
-                    "quit: asks first, saying what isn't saved or pushed; esc or q again quits, enter goes back",
+                    "quit, after asking: the question says what isn't saved or pushed yet",
                 ),
             ],
         ),
@@ -423,7 +436,7 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
             (
                 " Quit ".to_string(),
                 footer(vec![
-                    ("esc", "quit".into(), danger),
+                    ("esc/q", "quit".into(), danger),
                     ("enter", "go back".into(), false),
                 ]),
                 plan.scroll,

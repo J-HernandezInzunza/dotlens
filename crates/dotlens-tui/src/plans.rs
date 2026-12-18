@@ -1,9 +1,12 @@
 //! The engine's plan views as dialog lines: each file with what happens to it and its diff,
 //! what's left out and how to let it in, the commit, and what `enter` does.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use dotlens_core::{
-    Action, BackupKind, CaptureEntry, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry,
-    LeftOutReason, LineKind, MergeView, RestoreView, State, TrackWarning, UndoView, Warning,
+    Action, BackupKind, CaptureEntry, CaptureView, CommitInfo, FileDiff, FileStatus, HomePath,
+    LeftOutEntry, LeftOutReason, LineKind, MergeView, PushView, RestoreView, State, TrackWarning,
+    UndoView, Warning,
 };
 use ratatui::text::{Line, Span};
 
@@ -60,7 +63,13 @@ fn diff(p: &Palette, diff: &FileDiff) -> Vec<PaneLine> {
     lines
 }
 
-pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machine: &str) -> Plan {
+pub(crate) fn capture(
+    p: &Palette,
+    view: &CaptureView,
+    kind: CaptureKind,
+    machine: &str,
+    repo: &str,
+) -> Plan {
     let mut lines = Vec::new();
     if !view.items.is_empty() {
         let heading = match kind {
@@ -85,7 +94,7 @@ pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machin
         lines.extend(diff(p, manifest));
     }
     if !view.left_out.is_empty() {
-        lines.extend(left_out(p, "Left out:", &view.left_out));
+        lines.extend(left_out(p, "Left out:", &view.left_out, repo));
     }
     if kind == CaptureKind::KeepMine && !view.items.is_empty() {
         lines.push(prose(Line::styled(
@@ -202,6 +211,12 @@ fn capture_entry(p: &Palette, entry: &CaptureEntry, machine: &str) -> Vec<PaneLi
     lines
 }
 
+/// This machine's name and the data repo as the config names it, for plans that mention them.
+pub(crate) struct Here<'a> {
+    pub machine: &'a str,
+    pub repo: &'a str,
+}
+
 /// Undecided's choices: what's tracked, captured and ignored, the `dotlens.toml` change, and
 /// the one commit.
 pub(crate) fn choices(
@@ -211,8 +226,9 @@ pub(crate) fn choices(
     warnings: &[TrackWarning],
     chosen: usize,
     capture_on_track: bool,
-    machine: &str,
+    here: Here,
 ) -> Plan {
+    let Here { machine, repo } = here;
     let mut lines = Vec::new();
     let heading = |text: &str| prose(Line::styled(text.to_string(), bold().fg(p.capture)));
     if !tracks.is_empty() {
@@ -298,7 +314,7 @@ pub(crate) fn choices(
         lines.push(blank());
     }
     if !view.left_out.is_empty() {
-        lines.extend(left_out(p, "Left out:", &view.left_out));
+        lines.extend(left_out(p, "Left out:", &view.left_out, repo));
     }
     lines.push(commit(p, &view.message));
     let removes = view
@@ -370,7 +386,7 @@ fn commit(p: &Palette, message: &str) -> PaneLine {
 }
 
 /// Files a capture leaves out, and how to let each in, under `title`.
-fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry]) -> Vec<PaneLine> {
+fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry], repo: &str) -> Vec<PaneLine> {
     let mut lines = vec![prose(Line::styled(title.to_string(), bold().fg(p.gone)))];
     for entry in left_out {
         let path = &entry.file.path;
@@ -392,7 +408,7 @@ fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry]) -> Vec<PaneLine
                         fg(p.muted),
                     )));
                     lines.push(prose(Line::styled(
-                        "    If it isn't one, allow it in dotlens.toml:",
+                        format!("    If it isn't one, allow it in {repo}/dotlens.toml:"),
                         fg(p.muted),
                     )));
                     for snippet in [
@@ -468,7 +484,13 @@ pub(crate) fn apply(p: &Palette, view: &RestoreView) -> Plan {
 
 /// The merge plan: for each file what lands here and what the other machines get, the lines
 /// that don't survive, and the one commit.
-pub(crate) fn merge(p: &Palette, view: &MergeView, machine: &str, lost_base: bool) -> Plan {
+pub(crate) fn merge(
+    p: &Palette,
+    view: &MergeView,
+    machine: &str,
+    lost_base: bool,
+    repo: &str,
+) -> Plan {
     let mut lines = Vec::new();
     if lost_base {
         lines.extend([
@@ -530,6 +552,7 @@ pub(crate) fn merge(p: &Palette, view: &MergeView, machine: &str, lost_base: boo
             p,
             "Written here but not captured; it waits in Capture:",
             &view.left_out,
+            repo,
         ));
     }
     if let Some(message) = &view.message {
@@ -702,7 +725,7 @@ pub(crate) fn quit(p: &Palette, unsaved: usize, ahead: usize) -> Plan {
     }
     lines.push(blank());
     lines.push(prose(Line::styled(
-        "esc again quits; enter goes back.",
+        "esc or q again quits; enter goes back.",
         fg(p.muted),
     )));
     Plan {
@@ -746,5 +769,237 @@ fn unsaved_choices(n: usize) -> String {
         "1 unsaved choice".into()
     } else {
         format!("{n} unsaved choices")
+    }
+}
+
+/// What push and pull plans share: commits coming in, how to name repo paths, this machine,
+/// and the data repo as the config names it.
+pub(crate) struct Sync<'a> {
+    pub incoming: &'a [(CommitInfo, String)],
+    pub shown: &'a BTreeMap<String, String>,
+    pub machine: &'a str,
+    pub repo: &'a str,
+}
+
+impl Sync<'_> {
+    fn show(&self, path: &str) -> String {
+        self.shown
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.to_string())
+    }
+
+    /// Each commit with its id, subject and time, then its files.
+    fn commits<'c>(
+        &self,
+        p: &Palette,
+        commits: impl IntoIterator<Item = (&'c CommitInfo, &'c String)>,
+    ) -> Vec<PaneLine> {
+        let mut lines = Vec::new();
+        for (commit, time) in commits {
+            lines.push(cut(Line::from(vec![
+                Span::styled(format!("  {}  ", short(&commit.id)), fg(p.hunk)),
+                Span::raw(commit.subject.clone()),
+                Span::styled(format!("  {time}"), fg(p.muted)),
+            ])));
+            for file in &commit.files {
+                lines.push(cut(Line::styled(
+                    format!("           {}", self.show(file)),
+                    fg(p.muted),
+                )));
+            }
+        }
+        lines
+    }
+
+    /// Whose the incoming commits are: "laptop's", "laptop's and work's", or `None` when
+    /// no commit names its machine.
+    fn whose(&self) -> Option<String> {
+        let mut machines: Vec<&str> = self
+            .incoming
+            .iter()
+            .filter_map(|(commit, _)| commit.machine.as_deref())
+            .collect();
+        machines.sort_unstable();
+        machines.dedup();
+        let named: Vec<String> = machines.iter().map(|m| format!("{m}'s")).collect();
+        (!named.is_empty()).then(|| named.join(" and "))
+    }
+
+    /// The rebase's confirm: "put mini's 1 commit after laptop's".
+    fn rebase(&self, ahead: usize, push: bool) -> Confirm {
+        Confirm {
+            label: format!(
+                "put {}'s {} after {}",
+                self.machine,
+                count(ahead, "commit"),
+                self.whose().unwrap_or_else(|| "the remote's".into())
+            ),
+            danger: false,
+            then: Then::Ask(Request::PullRebase { push }),
+        }
+    }
+}
+
+/// What a push sends: each commit with its time and files (as this machine's paths), the
+/// secret scan, and what has to happen first: secrets out, or the remote's commits in (the
+/// confirm puts this machine's after them, then plans the push again).
+pub(crate) fn push(p: &Palette, sync: Sync, view: &PushView, times: &[String]) -> Plan {
+    let target = format!("{}/{}", view.remote, view.branch);
+    let mut lines = vec![
+        prose(Line::styled(
+            format!("Send {} to {target}:", sync.repo),
+            bold().fg(p.focus),
+        )),
+        blank(),
+    ];
+    lines.extend(sync.commits(p, view.commits.iter().zip(times)));
+    lines.push(blank());
+    if view.first {
+        lines.push(prose(Line::styled(
+            format!(
+                "This is the first push to {}. Your config will be stored there: make sure that repository is private.",
+                view.remote
+            ),
+            bold().fg(p.capture),
+        )));
+        lines.push(blank());
+    }
+    if view.behind > 0 {
+        let commits = if view.behind == 1 {
+            "1 commit".to_string()
+        } else {
+            format!("{} commits", view.behind)
+        };
+        let coming = match sync.whose() {
+            Some(whose) => format!(": {whose}, coming in first."),
+            None => ", coming in first.".into(),
+        };
+        lines.push(prose(Line::styled(
+            format!("{target} has {commits} this machine doesn't{coming}"),
+            bold().fg(p.capture),
+        )));
+        lines.extend(sync.commits(p, sync.incoming.iter().map(|(c, t)| (c, t))));
+        lines.push(prose(Line::styled(
+            format!(
+                "Enter puts {}'s {} after them (a rebase: if both machines changed the same file, it stops and changes nothing), then shows this push again.",
+                sync.machine,
+                if view.commits.len() == 1 { "commit" } else { "commits" }
+            ),
+            fg(p.muted),
+        )));
+        lines.push(blank());
+    }
+    if view.findings.is_empty() {
+        lines.push(prose(Line::from(vec![
+            Span::styled("Secret scan of everything outgoing: ", fg(p.muted)),
+            Span::styled("no findings", fg(p.ok)),
+        ])));
+    } else {
+        lines.push(prose(Line::styled(
+            "Secrets in lines these commits add:",
+            bold().fg(p.gone),
+        )));
+        let mut allow = BTreeSet::new();
+        for found in &view.findings {
+            lines.push(prose(Line::from(vec![
+                Span::styled(format!("  {}  ", short(&found.commit)), fg(p.hunk)),
+                Span::styled(sync.show(&found.path), bold()),
+                Span::styled(
+                    format!(", line {} ({}):", found.finding.line, found.finding.rule),
+                    fg(p.gone),
+                ),
+            ])));
+            lines.push(cut(Line::styled(
+                format!("    {}", found.finding.masked.trim()),
+                fg(p.muted),
+            )));
+            allow.insert((&found.path, found.finding.rule, &found.finding.fingerprint));
+        }
+        lines.push(blank());
+        lines.push(prose(Line::styled(
+            format!(
+                "If it is a secret, take it out of those commits with git before pushing. If it isn't, allow it in {}/dotlens.toml:",
+                sync.repo
+            ),
+            fg(p.muted),
+        )));
+        for (path, rule, fingerprint) in allow {
+            for snippet in [
+                "[[secrets.allow]]".to_string(),
+                format!("file = \"{path}\""),
+                format!("rule = \"{rule}\""),
+                format!("fingerprint = \"{fingerprint}\""),
+            ] {
+                lines.push(cut(Line::styled(format!("    {snippet}"), fg(p.hunk))));
+            }
+        }
+    }
+    let confirm = if !view.findings.is_empty() {
+        None
+    } else if view.behind > 0 {
+        Some(sync.rebase(view.commits.len(), true))
+    } else {
+        Some(Confirm::apply(
+            format!("push {}", count(view.commits.len(), "commit")),
+            false,
+        ))
+    };
+    Plan {
+        title: "Push".into(),
+        lines,
+        confirm,
+        scroll: 0,
+    }
+}
+
+/// A pull that can't fast-forward: both sides have commits the other doesn't. Lists what's
+/// coming in; enter puts this machine's commits after them.
+pub(crate) fn diverged(p: &Palette, sync: Sync, ahead: usize, behind: usize) -> Plan {
+    let mut lines = vec![
+        prose(Line::styled(
+            format!(
+                "{} and the remote have both moved on: {} here, {behind} there.",
+                sync.machine,
+                count(ahead, "new commit"),
+            ),
+            bold().fg(p.capture),
+        )),
+        prose(Line::styled(
+            format!(
+                "Enter puts {}'s {} after the remote's, as git's rebase does: your config files aren't merged, and if both machines changed the same file it stops and changes nothing.",
+                sync.machine,
+                if ahead == 1 { "commit" } else { "commits" }
+            ),
+            fg(p.muted),
+        )),
+        blank(),
+        prose(Line::styled("Coming in:", bold())),
+    ];
+    lines.extend(sync.commits(p, sync.incoming.iter().map(|(c, t)| (c, t))));
+    Plan {
+        title: "Pull".into(),
+        lines,
+        confirm: Some(sync.rebase(ahead, false)),
+        scroll: 0,
+    }
+}
+
+/// A commit id as git shortens it.
+fn short(id: &str) -> &str {
+    &id[..id.len().min(7)]
+}
+
+/// An error too long for the notice line, line by line: prose wraps, a list keeps its indent.
+pub(crate) fn error(p: &Palette, text: &str) -> Plan {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default().to_string();
+    let mut shown = vec![prose(Line::styled(first, bold().fg(p.error)))];
+    shown.extend(lines.map(|line| prose(line.to_string())));
+    Plan {
+        title: "Error".into(),
+        lines: shown,
+        confirm: None,
+        scroll: 0,
     }
 }

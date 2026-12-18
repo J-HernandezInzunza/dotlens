@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use dotlens_core::{Context, PushView};
+use dotlens_core::{Context, PushView, view};
 
 use crate::render::count;
 use crate::{CliError, Terminal, status};
@@ -74,8 +74,12 @@ pub(crate) fn push(ctx: &Context, term: &mut Terminal, yes: bool) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn pull(ctx: &mut Context, term: &mut Terminal) -> Result<(), CliError> {
-    let outcome = ctx.pull()?;
+pub(crate) fn pull(ctx: &mut Context, term: &mut Terminal, rebase: bool) -> Result<(), CliError> {
+    let outcome = if rebase {
+        ctx.pull_rebase()?
+    } else {
+        ctx.pull()?
+    };
     if outcome.commits.is_empty() {
         writeln!(term.out, "Already up to date.")?;
         return Ok(());
@@ -87,6 +91,18 @@ pub(crate) fn pull(ctx: &mut Context, term: &mut Terminal) -> Result<(), CliErro
     )?;
     for commit in &outcome.commits {
         writeln!(term.out, "  {}  {}", short(&commit.id), commit.subject)?;
+    }
+    let ahead = view::upstream(ctx)?.map_or(0, |up| up.ahead);
+    if rebase && ahead > 0 {
+        writeln!(
+            term.out,
+            "This machine's {} after them; share with `dotlens push`.",
+            if ahead == 1 {
+                "commit now comes".to_string()
+            } else {
+                format!("{ahead} commits now come")
+            }
+        )?;
     }
     writeln!(term.out)?;
     status::status(ctx, term, false)

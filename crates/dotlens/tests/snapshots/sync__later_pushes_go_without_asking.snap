@@ -3,5 +3,5 @@ source: crates/dotlens/tests/sync.rs
 expression: out
 ---
 To push to origin/main:
-  3fd9599  Capture 1 file from mini
+  42156af  Capture `~/.zshrc` from mini
 Pushed 1 commit to origin/main.

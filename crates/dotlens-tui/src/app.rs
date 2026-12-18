@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
-    Action, BackupKind, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing,
-    MergeView, Overview, Pick, ProfileName, RepoState, RestoreView, Row, State, Theme,
-    TrackWarning, UndoView,
+    Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, HomePath, LeftOutEntry,
+    Listing, MergeView, Overview, Pick, ProfileName, PushView, RepoState, RestoreView, Row, State,
+    Theme, TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -18,6 +18,25 @@ use crate::pane;
 use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
 use crate::tree::{Tree, TreeChoice};
+
+/// A listed file as the screen shows it, to tell what a refresh changed.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    state: State,
+    diff: Option<Result<FileDiff, String>>,
+    conflict: Option<Result<ConflictDiff, String>>,
+}
+
+/// Why everything was read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// A write the person confirmed.
+    Write,
+    /// A push or pull fetched: the header's counts.
+    Fetch,
+    /// Files changed on disk, or `R`.
+    Refresh,
+}
 
 /// What a cell belongs to.
 enum Hit {
@@ -99,7 +118,6 @@ pub(crate) enum UndecidedRow<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "drawn now; set once live refresh reports changes")]
 pub(crate) enum NoticeKind {
     Done,
     Error,
@@ -146,8 +164,20 @@ pub(crate) enum Msg {
         data: Option<Box<Data>>,
         notice: Notice,
     },
+    /// Everything read again outside a write: after a fetch, a change on disk, or `R`.
+    Reloaded(Box<Data>, Reason),
+    /// Files that can change what status shows changed on disk, and the disk is quiet again.
+    Changed,
     /// Something to say that changed nothing.
     Notice(Notice),
+    /// The notice has been up long enough.
+    ClearNotice,
+    /// A fetch of the remote started, away from the screen.
+    Fetching,
+    /// The fetch finished: everything read again, or why it couldn't check.
+    Fetched(Result<Box<Data>, String>),
+    /// An answer that changes nothing.
+    Nothing,
     /// The backups an undo can put back, newest first.
     Backups(Result<Vec<Backup>, String>),
 }
@@ -160,13 +190,6 @@ pub(crate) struct Backup {
     /// "today 14:32".
     pub at: String,
     pub files: Vec<HomePath>,
-}
-
-impl Msg {
-    /// A plan, or why it couldn't be made.
-    pub(crate) fn planned<E: std::fmt::Display>(planned: Result<Planned, E>) -> Msg {
-        Msg::Planned(planned.map(Box::new).map_err(|err| err.to_string()))
-    }
 }
 
 /// A plan the engine made, for the screen to show.
@@ -195,6 +218,22 @@ pub(crate) enum Planned {
     Undo {
         view: UndoView,
         at: String,
+    },
+    /// What a push sends; `times` are its commits' times as people read them, `shown` names
+    /// repo paths as this machine's files.
+    Push {
+        view: PushView,
+        times: Vec<String>,
+        shown: BTreeMap<String, String>,
+        /// The commits it's behind, with their times: they come in first.
+        incoming: Vec<(CommitInfo, String)>,
+    },
+    /// A pull stopped: this machine and the remote both have commits the other doesn't.
+    Diverged {
+        ahead: usize,
+        behind: usize,
+        incoming: Vec<(CommitInfo, String)>,
+        shown: BTreeMap<String, String>,
     },
     /// Git couldn't merge the file on its own: ask before opening the merge tool.
     AskTool {
@@ -252,6 +291,19 @@ pub(crate) enum Request {
     Backups,
     /// What undoing this backup puts back.
     PlanUndo(String),
+    /// What a push sends, after a fetch and a secret scan.
+    PlanPush,
+    /// Fetch and fast-forward; nothing to confirm, since it writes only the data repo.
+    Pull,
+    /// Put this machine's commits after the remote's, confirmed from the Pull dialog or the
+    /// push plan; `push` plans the push again once it's done.
+    PullRebase {
+        push: bool,
+    },
+    /// Read everything again, for a change on disk.
+    Reload,
+    /// Fetch the remote in the background, so the header's counts are current.
+    Fetch,
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -289,6 +341,12 @@ pub(crate) struct App {
     back: Option<Dialog>,
     /// The home tree, over the panels while it's open.
     pub tree: Option<Tree>,
+    /// Files changed on disk while a dialog was open: read again once it closes.
+    stale: bool,
+    /// `R` asked for the next refresh, so it says something even when nothing changed.
+    asked: bool,
+    /// A fetch of the remote is running: the header says it's checking.
+    pub fetching: bool,
     requests: Vec<Request>,
     pub quit: bool,
 }
@@ -312,20 +370,17 @@ impl App {
             dialog: None,
             back: None,
             tree: None,
+            stale: false,
+            asked: false,
+            fetching: false,
             requests: Vec::new(),
             quit: false,
         };
         if let Some(panel) = Panel::ALL.into_iter().find(|p| app.len(*p) > 0) {
             app.focus = panel;
         }
-        let busy = match app.data.repo_state {
-            RepoState::Ready => None,
-            RepoState::Merging => Some("in the middle of a merge"),
-            RepoState::Rebasing => Some("in the middle of a rebase"),
-            RepoState::CherryPicking => Some("in the middle of a cherry-pick"),
-            RepoState::Reverting => Some("in the middle of a revert"),
-            RepoState::Detached => Some("not on a branch (detached HEAD)"),
-        };
+        let state = app.data.repo_state;
+        let busy = (state != RepoState::Ready).then(|| state.doing());
         app.notice = busy.map(|busy| Notice {
             kind: NoticeKind::Info,
             text: format!(
@@ -344,11 +399,61 @@ impl App {
             Msg::Wheel { column, row, down } => self.wheel(column, row, down),
             Msg::Listed { dir, listing } => self.listed(dir, listing),
             Msg::Planned(planned) => self.planned(planned),
-            Msg::Applied { data, notice } => self.applied(data, notice),
+            Msg::Applied { data, notice } => {
+                // A save took the tree's choices with it.
+                if notice.kind == NoticeKind::Done
+                    && let Some(tree) = &mut self.tree
+                {
+                    tree.marks.clear();
+                }
+                self.notice = Some(notice);
+                if let Some(data) = data {
+                    self.reload(*data, Reason::Write);
+                }
+            }
+            Msg::Reloaded(data, reason) => self.reload(*data, reason),
+            // Never under a dialog: a plan on screen stays as it was shown.
+            Msg::Changed => self.stale = true,
             Msg::Notice(notice) => self.notice = Some(notice),
+            Msg::ClearNotice => self.notice = None,
+            Msg::Fetching => self.fetching = true,
+            Msg::Fetched(fetched) => {
+                self.fetching = false;
+                match fetched {
+                    Ok(data) => self.reload(*data, Reason::Fetch),
+                    Err(_) => {
+                        self.info("Couldn't reach the remote: the counts are from the last check.")
+                    }
+                }
+            }
+            Msg::Nothing => {}
             Msg::Backups(backups) => self.backups(backups),
         }
+        self.box_long_error();
+        if self.stale && self.dialog.is_none() {
+            self.stale = false;
+            self.requests.push(Request::Reload);
+        }
         self.settle();
+    }
+
+    /// An error that doesn't fit the notice line (a list, or a long git message) opens in a
+    /// box, over whatever was open; esc goes back to that.
+    fn box_long_error(&mut self) {
+        let Some(notice) = &self.notice else {
+            return;
+        };
+        // The line leaves a cell each side and starts with the glyph.
+        let room = self.area.width.saturating_sub(4) as usize;
+        let fits = !notice.text.contains('\n') && notice.text.chars().count() <= room;
+        if notice.kind != NoticeKind::Error || fits {
+            return;
+        }
+        let text = self.notice.take().map(|n| n.text).unwrap_or_default();
+        if let Some(under) = self.dialog.take() {
+            self.back = Some(under);
+        }
+        self.dialog = Some(Dialog::Plan(plans::error(&self.palette, &text)));
     }
 
     fn planned(&mut self, planned: Result<Box<Planned>, String>) {
@@ -363,7 +468,8 @@ impl App {
         }
         match planned {
             Ok(Planned::Capture(view, kind)) => {
-                let plan = plans::capture(&self.palette, &view, kind, &machine);
+                let repo = &self.data.settings.repo;
+                let plan = plans::capture(&self.palette, &view, kind, &machine, repo);
                 self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::Apply(view)) => {
@@ -374,7 +480,8 @@ impl App {
                 lost_base,
                 from_tool,
             }) => {
-                let plan = plans::merge(&self.palette, &view, &machine, lost_base);
+                let repo = &self.data.settings.repo;
+                let plan = plans::merge(&self.palette, &view, &machine, lost_base, repo);
                 self.dialog = Some(Dialog::Plan(plan));
                 if from_tool {
                     self.notice = Some(Notice {
@@ -398,7 +505,10 @@ impl App {
                     &warnings,
                     chosen,
                     capture_on_track,
-                    &machine,
+                    plans::Here {
+                        machine: &machine,
+                        repo: &self.data.settings.repo,
+                    },
                 );
                 self.dialog = Some(Dialog::Plan(plan));
             }
@@ -409,6 +519,44 @@ impl App {
                     &at,
                     &machine,
                 )));
+            }
+            Ok(Planned::Push {
+                view,
+                times,
+                shown,
+                incoming,
+            }) => {
+                let plan = plans::push(
+                    &self.palette,
+                    plans::Sync {
+                        incoming: &incoming,
+                        shown: &shown,
+                        machine: &machine,
+                        repo: &self.data.settings.repo,
+                    },
+                    &view,
+                    &times,
+                );
+                self.dialog = Some(Dialog::Plan(plan));
+            }
+            Ok(Planned::Diverged {
+                ahead,
+                behind,
+                incoming,
+                shown,
+            }) => {
+                let plan = plans::diverged(
+                    &self.palette,
+                    plans::Sync {
+                        incoming: &incoming,
+                        shown: &shown,
+                        machine: &machine,
+                        repo: &self.data.settings.repo,
+                    },
+                    ahead,
+                    behind,
+                );
+                self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::AskTool {
                 path,
@@ -464,14 +612,26 @@ impl App {
         }
     }
 
-    /// After a write: the panels as they are now, marks kept on rows still there, the cursor off
-    /// any deletion, and focus moved on from a panel that emptied.
-    fn applied(&mut self, data: Option<Box<Data>>, notice: Notice) {
-        self.notice = Some(notice);
-        let Some(data) = data else {
-            return;
-        };
-        self.data = *data;
+    /// The panels as they are now: marks kept on rows still there, each panel's selection kept
+    /// on its row, and focus moved on from a panel that emptied. After a write the cursor also
+    /// moves off any deletion and the diff goes back to its top.
+    fn reload(&mut self, data: Data, reason: Reason) {
+        let keys = Panel::ALL.map(|panel| self.row_key(panel, self.selected[panel.index()]));
+        let before = self.waiting();
+        self.data = data;
+        if reason == Reason::Refresh {
+            self.say_changed(&before);
+        }
+        for panel in Panel::ALL {
+            let Some(key) = &keys[panel.index()] else {
+                continue;
+            };
+            if let Some(at) =
+                (0..self.len(panel)).find(|i| self.row_key(panel, *i).as_ref() == Some(key))
+            {
+                self.selected[panel.index()] = at;
+            }
+        }
         for panel in Panel::ALL {
             let paths: BTreeSet<HomePath> = self
                 .rows(panel)
@@ -483,28 +643,97 @@ impl App {
         // Choices stay on files still waiting for one.
         let waiting: BTreeSet<HomePath> = self.undecided_files().into_iter().collect();
         self.choices.retain(|path, _| waiting.contains(path));
-        // The tree reads its folders again: their statuses changed. A save took its choices.
-        let saved = self
-            .notice
-            .as_ref()
-            .is_some_and(|n| n.kind == NoticeKind::Done);
+        // The tree reads its folders again: their statuses may have changed.
         if let Some(tree) = &mut self.tree {
-            if saved {
-                tree.marks.clear();
-            }
             tree.reselect = tree.selected_row().map(|row| row.node.path.clone());
             let dirs: Vec<Option<HomePath>> = tree.listings.keys().cloned().collect();
             tree.listings.clear();
             self.requests.extend(dirs.into_iter().map(Request::List));
         }
-        self.off_deletions(self.focus);
+        if reason == Reason::Write {
+            self.off_deletions(self.focus);
+            self.diff_scroll = 0;
+        }
         if !self.diff
             && self.len(self.focus) == 0
             && let Some(next) = Panel::ALL.into_iter().find(|p| self.len(*p) > 0)
         {
             self.focus_panel(next);
         }
-        self.diff_scroll = 0;
+    }
+
+    /// `R`: read everything again, and say what changed even if nothing did; then check the
+    /// remote.
+    fn refresh(&mut self) {
+        self.asked = true;
+        self.requests.push(Request::Reload);
+        self.fetch();
+    }
+
+    /// Check the remote in the background: when the view opens, and on `R`.
+    pub(crate) fn fetch(&mut self) {
+        self.requests.push(Request::Fetch);
+    }
+
+    /// Every file a panel lists, with its state and what its diff shows.
+    fn waiting(&self) -> BTreeMap<HomePath, Shown> {
+        let overview = &self.data.overview;
+        overview
+            .capture
+            .iter()
+            .chain(&overview.restore)
+            .chain(&overview.conflicts)
+            .chain(overview.undecided.iter().flat_map(|group| &group.files))
+            .map(|row| {
+                let path = &row.file.path;
+                let shown = Shown {
+                    state: row.file.state,
+                    diff: self.data.diffs.get(path).cloned(),
+                    conflict: self.data.conflicts.get(path).cloned(),
+                };
+                (path.clone(), shown)
+            })
+            .collect()
+    }
+
+    /// After a refresh: the files that came into a panel, left one, or changed state in one.
+    /// A refresh that changed nothing on screen keeps the last notice (the refresh a write's
+    /// own files cause, right after it), unless `R` asked.
+    fn say_changed(&mut self, before: &BTreeMap<HomePath, Shown>) {
+        let after = self.waiting();
+        let changed: BTreeSet<&HomePath> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        let what = match changed.iter().collect::<Vec<_>>().as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} changed")),
+            all => Some(format!("{} files changed", all.len())),
+        };
+        let text = match (std::mem::take(&mut self.asked), what) {
+            (true, None) => "Refreshed: nothing changed.".to_string(),
+            (true, Some(what)) => format!("Refreshed: {what}."),
+            (false, Some(what)) => format!("{what} (live refresh)."),
+            (false, None) => return,
+        };
+        self.info(&text);
+    }
+
+    /// What a panel's row stands for, to find it again after a reload: a file's or a folder's
+    /// path.
+    fn row_key(&self, panel: Panel, index: usize) -> Option<HomePath> {
+        if panel != Panel::Undecided {
+            return self.rows(panel).get(index).map(|row| row.file.path.clone());
+        }
+        Some(match self.undecided_rows().get(index)? {
+            UndecidedRow::File { row, .. } => row.file.path.clone(),
+            UndecidedRow::Folder { group, .. } => {
+                self.data.overview.undecided[*group].folder.clone()?
+            }
+            UndecidedRow::Suggested { index, .. } => self.data.suggested[*index].folder.clone(),
+            UndecidedRow::SuggestedFile { path } => (*path).clone(),
+        })
     }
 
     /// Moves the panel's selection to the nearest row that isn't a deletion, when it's on one.
@@ -575,6 +804,9 @@ impl App {
             KeyCode::Char('q') => self.ask_quit(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('u') => self.requests.push(Request::Backups),
+            KeyCode::Char('P') => self.requests.push(Request::PlanPush),
+            KeyCode::Char('p') => self.requests.push(Request::Pull),
+            KeyCode::Char('R') => self.refresh(),
             KeyCode::Char(' ') => self.tree_choose(None),
             KeyCode::Char('t') => self.tree_choose(Some(TreeChoice::Track)),
             KeyCode::Char('i') => self.tree_choose(Some(TreeChoice::Ignore)),
@@ -742,6 +974,9 @@ impl App {
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('+') => self.open_tree(),
             KeyCode::Char('u') if !ctrl => self.requests.push(Request::Backups),
+            KeyCode::Char('P') => self.requests.push(Request::PlanPush),
+            KeyCode::Char('p') => self.requests.push(Request::Pull),
+            KeyCode::Char('R') => self.refresh(),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
             KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
@@ -1487,7 +1722,7 @@ impl App {
                     .as_deref()
                     .map_or("the repo's".to_string(), |m| format!("{m}'s"));
                 let mut actions = vec![
-                    ("c", format!("capture {machine}'s")),
+                    ("c", format!("keep {machine}'s")),
                     ("a", format!("apply {other}")),
                 ];
                 if row.actions.contains(&Action::Merge) {
@@ -1516,7 +1751,7 @@ impl App {
     fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
         match &self.dialog {
             Some(Dialog::Keys { .. }) => return vec![("j/k", "scroll"), ("esc", "close")],
-            Some(Dialog::Quit(_)) => return vec![("esc", "quit"), ("enter", "go back")],
+            Some(Dialog::Quit(_)) => return vec![("esc/q", "quit"), ("enter", "go back")],
             Some(Dialog::Undo { .. }) => {
                 return vec![
                     ("j/k", "choose"),
@@ -1577,17 +1812,35 @@ impl App {
             return Vec::new();
         }
         if self.tree.is_some() {
-            return vec![("?", "keys, setup"), ("q", "quit")];
+            return vec![
+                ("?", "keys, setup"),
+                ("q", "quit"),
+                ("P", "push"),
+                ("p", "pull"),
+            ];
         }
-        vec![
+        let mut hints = vec![
             ("1-4", "panels"),
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
-            // Last, so a narrow row drops them before help and quit; ? lists them.
-            ("u", "undo"),
-            ("+", "track more"),
-        ]
+        ];
+        // Push and pull come forward when there's something to push (or nothing was ever
+        // pushed) or to pull; otherwise pull goes last, so the row keeps room for the rest.
+        let upstream = self.data.upstream;
+        if upstream.is_none_or(|up| up.ahead > 0) {
+            hints.push(("P", "push"));
+        }
+        let behind = upstream.is_some_and(|up| up.behind > 0);
+        if behind {
+            hints.push(("p", "pull"));
+        }
+        // Last, so a narrow row drops them before help and quit; ? lists them all.
+        hints.extend([("u", "undo"), ("+", "track more")]);
+        if !behind {
+            hints.push(("p", "pull"));
+        }
+        hints
     }
 
     /// A file new in a tracked folder, not captured yet.

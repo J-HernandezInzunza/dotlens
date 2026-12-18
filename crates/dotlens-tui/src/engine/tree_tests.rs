@@ -149,7 +149,7 @@ fn s_saves_the_trees_choices_in_one_commit_and_the_tree_reads_again() {
     drop(engine);
     assert_eq!(
         world.subjects(&mini)[0],
-        "Stop tracking ~/.npmrc in base; track ~/.config/ghostty/config in base; capture 1 file from mini"
+        "Stop tracking ~/.npmrc in base; track ~/.config/ghostty/config in base; capture `~/.config/ghostty/config` from mini"
     );
     assert_eq!(snapshot(&mini, ".npmrc"), None);
     assert_eq!(

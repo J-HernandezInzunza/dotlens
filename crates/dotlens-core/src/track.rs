@@ -1872,7 +1872,7 @@ include = ["settings.json", "old.json"]
         let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
         assert_eq!(
             subject.trim(),
-            "Stop tracking ~/.config/app in base; track ~/.pi/agent/themes in base; capture 1 file from test-mac"
+            "Stop tracking ~/.config/app in base; track ~/.pi/agent/themes in base; capture `~/.pi/agent/themes/dark.json` from test-mac"
         );
         let manifest = Manifest::load(&f.repo).unwrap();
         assert!(
@@ -1917,7 +1917,7 @@ include = ["settings.json", "old.json"]
         let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
         assert_eq!(
             subject.trim(),
-            "Track ~/.config/app/sub/keep.conf in base; capture 1 file from test-mac; ignore ~/.config/app/sub"
+            "Track ~/.config/app/sub/keep.conf in base; capture `~/.config/app/sub/keep.conf` from test-mac; ignore ~/.config/app/sub"
         );
     }
 
@@ -2027,7 +2027,7 @@ include = ["settings.json", "old.json"]
         let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
         assert_eq!(
             subject.trim(),
-            "Track ~/.pi/agent/themes in base; capture 1 file from test-mac"
+            "Track ~/.pi/agent/themes in base; capture `~/.config/app/new.conf` from test-mac"
         );
     }
 

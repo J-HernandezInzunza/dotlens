@@ -10,4 +10,4 @@ Copy into the data repo and commit, from this machine (mini):
     -	name = Mini
     +	name = Mini Me
 
-One commit: Capture 1 file from mini
+One commit: Capture `~/.gitconfig` from mini

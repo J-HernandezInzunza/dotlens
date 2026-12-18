@@ -104,7 +104,38 @@ pub enum Action {
     Merge,
 }
 
+impl Action {
+    /// The action in words, as a frontend offers it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Action::Capture => "capture",
+            Action::Restore => "apply",
+            Action::Track => "track",
+            Action::Ignore => "ignore",
+            Action::CaptureDeletion => "capture the deletion",
+            Action::DeleteHere => "delete here",
+            Action::KeepLive => "keep this machine's version",
+            Action::TakeSnapshot => "take the data repo's version",
+            Action::Merge => "merge",
+        }
+    }
+}
+
 impl State {
+    /// The state in words, without naming machines (frontends that know them say more).
+    pub fn name(&self) -> &'static str {
+        match self {
+            State::Clean { .. } => "in sync",
+            State::MissingHere => "not here yet",
+            State::Untracked => "new here",
+            State::ChangedHere { .. } => "changed here",
+            State::DeletedHere => "deleted here",
+            State::ChangedThere { .. } => "changed in the data repo",
+            State::DeletedThere => "deleted in the data repo",
+            State::Conflict { .. } => "changed on both sides",
+        }
+    }
+
     /// What the frontend offers for this state, in order.
     pub fn actions(&self) -> &'static [Action] {
         use Action::*;

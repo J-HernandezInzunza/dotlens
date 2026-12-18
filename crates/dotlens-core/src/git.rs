@@ -68,6 +68,28 @@ pub enum RepoState {
     Detached,
 }
 
+impl RepoState {
+    /// What the repo is in the middle of: "in the middle of a merge". `Ready` is "ready".
+    pub fn doing(&self) -> &'static str {
+        match self {
+            RepoState::Ready => "ready",
+            RepoState::Merging => "in the middle of a merge",
+            RepoState::Rebasing => "in the middle of a rebase",
+            RepoState::CherryPicking => "in the middle of a cherry-pick",
+            RepoState::Reverting => "in the middle of a revert",
+            RepoState::Detached => "not on a branch (detached HEAD)",
+        }
+    }
+
+    /// What gets the repo ready again.
+    pub fn way_out(&self) -> &'static str {
+        match self {
+            RepoState::Detached => "switch to a branch with git first",
+            _ => "finish or abort it with git first",
+        }
+    }
+}
+
 /// The repo's HEAD commit.
 pub(crate) fn head(env: &Env, repo: &Path) -> Result<String> {
     Ok(run(env, repo, &["rev-parse", "HEAD"])?.trim().to_string())

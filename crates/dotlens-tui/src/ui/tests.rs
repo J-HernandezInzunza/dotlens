@@ -5,7 +5,7 @@ use ratatui::backend::TestBackend;
 use crate::app::{App, Notice, NoticeKind, Request};
 use crate::fixture;
 
-fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
+pub(crate) fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| super::draw(app, frame)).unwrap();
     terminal
@@ -140,12 +140,14 @@ fn a_narrow_tree_has_no_details() {
 }
 
 #[test]
-fn the_selected_row_has_a_marker_besides_its_color() {
+fn the_selected_row_starts_with_its_path_no_marker() {
     let app = App::new(fixture::scenario(), Theme::Dark);
     let terminal = screen(&app, 100, 30);
-    let cell = |x: u16, y: u16| terminal.backend().buffer()[(x, y)].symbol().to_string();
-    assert_eq!(cell(1, 2), "›", "Capture's selected row");
-    assert_eq!(cell(1, 13), " ", "an unfocused panel's selection has none");
+    let row = text_row(&terminal, 2);
+    // The border, the mark's two cells, then the path.
+    assert!(row.starts_with("│  ~/.config/gh/config.yml"), "{row}");
+    let all: String = (0..30).map(|y| text_row(&terminal, y)).collect();
+    assert!(!all.contains('›'), "{all}");
 }
 
 #[test]
@@ -264,10 +266,10 @@ fn marked_rows_and_their_count_show() {
         rows.iter().any(|r| r.contains("╭ 2 Apply (3) · 2 marked ")),
         "{rows:#?}"
     );
-    // The mark has its own column, beside the selection's `›`.
+    // The mark has its own column, first after the border.
     let marked = rows
         .iter()
-        .filter(|r| r.chars().nth(2) == Some('●'))
+        .filter(|r| r.chars().nth(1) == Some('●'))
         .count();
     assert_eq!(marked, 2, "{rows:#?}");
 }
@@ -339,18 +341,18 @@ fn undecided_rows_show_what_is_chosen_folded_or_open() {
     assert!(find("╭ 4 Undecided").contains("· 2 chosen"), "{rows:#?}");
     let keys = find("keys.toml");
     assert!(
-        keys.starts_with("│ + ") && keys.contains("→ track"),
+        keys.starts_with("│+ ") && keys.contains("→ track"),
         "{keys}"
     );
     let themes = find("themes/");
-    assert!(themes.starts_with("│ ± "), "{themes}");
+    assert!(themes.starts_with("│± "), "{themes}");
     assert!(
         themes.contains("1 ignore"),
         "the folder says what's chosen: {themes}"
     );
     let dusk = find("dusk.toml");
     assert!(
-        dusk.starts_with("│ × ") && dusk.contains("→ ignore"),
+        dusk.starts_with("│× ") && dusk.contains("→ ignore"),
         "{dusk}"
     );
     assert!(find("dawn.toml").contains(" new "), "dawn has no choice");
@@ -404,12 +406,12 @@ fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
             .clone()
     };
     let npmrc = find(".npmrc ");
-    assert!(npmrc.starts_with("│ − "), "{npmrc}");
+    assert!(npmrc.starts_with("│− "), "{npmrc}");
     assert!(npmrc.contains("→ stop tracking"), "{npmrc}");
     let claude_md = find("CLAUDE.md ");
     assert!(claude_md.contains("→ ignore"), "{claude_md}");
     let claude = find(".claude/ ");
-    assert!(claude.starts_with("│ ± "), "{claude}");
+    assert!(claude.starts_with("│± "), "{claude}");
     assert!(claude.contains("1 chosen inside"), "{claude}");
 
     let (_, lines) = super::tree::details(&app, 40);
@@ -437,7 +439,7 @@ fn a_chosen_suggested_folder_no_longer_says_nothing_is_chosen() {
 }
 
 #[test]
-fn the_selected_row_keeps_its_marker_beside_a_choice() {
+fn a_marked_row_shows_its_mark_where_the_lead_starts() {
     let mut app = App::new(fixture::scenario(), Theme::Dark);
     for c in "2 ".chars() {
         app.update(crate::app::Msg::Key(
@@ -447,9 +449,9 @@ fn the_selected_row_keeps_its_marker_beside_a_choice() {
     let terminal = screen(&app, 100, 30);
     let marked: Vec<String> = (0..30)
         .map(|y| text_row(&terminal, y))
-        .filter(|r| r.starts_with("│›● "))
+        .filter(|r| r.starts_with("│● ~"))
         .collect();
-    assert_eq!(marked.len(), 1, "selected and marked: both show");
+    assert_eq!(marked.len(), 1, "the mark, then the path");
 }
 
 #[test]
@@ -469,11 +471,79 @@ fn the_undo_list_marks_the_selected_backup() {
     let terminal = screen(&app, 100, 30);
     let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
     assert!(
-        rows.iter().any(|r| r.contains("› today 14:30")),
+        rows.iter()
+            .any(|r| r.contains(" today 14:30") && !r.contains('›')),
         "{rows:#?}"
     );
     assert!(
         rows.iter().any(|r| r.contains("  today 14:32")),
         "{rows:#?}"
     );
+}
+
+/// The header row as text.
+fn header(app: &App) -> String {
+    screen(app, 120, 30).backend().buffer().content[..120]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn the_header_counts_files_in_sync_against_every_tracked_file() {
+    // Capture 2, Apply 3, Conflicts 1, in sync 3; Undecided's new files aren't tracked yet.
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    assert!(
+        header(&app).contains("· 3 of 9 files in sync"),
+        "{}",
+        header(&app)
+    );
+
+    let app = App::new(fixture::quiet(), Theme::Dark);
+    assert!(
+        header(&app).contains("all 3 files in sync"),
+        "{}",
+        header(&app)
+    );
+
+    let mut data = fixture::quiet();
+    data.overview.in_sync.truncate(1);
+    let app = App::new(data, Theme::Dark);
+    assert!(
+        header(&app).contains("· 1 file in sync"),
+        "{}",
+        header(&app)
+    );
+
+    let mut data = fixture::quiet();
+    data.overview.in_sync.clear();
+    let app = App::new(data, Theme::Dark);
+    assert!(
+        header(&app).contains("nothing tracked yet"),
+        "{}",
+        header(&app)
+    );
+}
+
+#[test]
+fn the_selected_row_is_drawn_in_reverse_with_the_terminals_own_colors() {
+    use ratatui::style::{Color, Modifier};
+    for theme in [Theme::Dark, Theme::Light] {
+        let app = App::new(fixture::scenario(), theme);
+        let terminal = screen(&app, 100, 30);
+        let buffer = terminal.backend().buffer();
+        // Row 2 is Capture's first row, selected: its text and the rest of the row.
+        for x in [4, 30] {
+            let cell = &buffer[(x, 2)];
+            assert!(
+                cell.modifier.contains(Modifier::REVERSED),
+                "{theme:?} {x}: {cell:?}"
+            );
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (Color::Reset, Color::Reset),
+                "{theme:?} {x}"
+            );
+        }
+    }
 }

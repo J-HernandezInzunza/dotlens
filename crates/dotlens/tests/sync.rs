@@ -490,3 +490,48 @@ fn pull_refuses_a_diverged_history() {
     insta::assert_snapshot!(run.err.unwrap());
     assert_eq!(mini.read_live(".zshrc").unwrap(), "mini\n");
 }
+
+#[test]
+fn pull_rebase_puts_this_machines_commits_after_the_remotes() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n")
+        .live(".gitconfig", "[user]\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+    laptop.live(".zshrc", "laptop\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.live(".gitconfig", "[user]\n\tname = Mini\n");
+    mini.ok(&["capture", "--yes"]);
+
+    let out = mini.ok(&["pull", "--rebase"]);
+
+    insta::assert_snapshot!(out);
+    let pushed = mini.ok(&["push", "--yes"]);
+    assert!(pushed.contains("Pushed 1 commit"), "{pushed}");
+}
+
+#[test]
+fn pull_rebase_that_conflicts_changes_nothing() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+    laptop.live(".zshrc", "laptop\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.live(".zshrc", "mini\n");
+    mini.ok(&["capture", "--yes"]);
+    let head = git(&mini.repo(), &["rev-parse", "HEAD"]);
+
+    let run = mini.run(&["pull", "--rebase"]);
+
+    insta::assert_snapshot!(run.err.unwrap());
+    assert_eq!(git(&mini.repo(), &["rev-parse", "HEAD"]), head);
+}

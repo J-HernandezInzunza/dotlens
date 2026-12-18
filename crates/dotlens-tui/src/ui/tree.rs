@@ -260,13 +260,13 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     let p = &app.palette;
     let over = |style: Style| {
         if selected {
-            style.fg(p.selected_fg).bg(p.selected_bg)
+            style.patch(p.selected())
         } else {
             style
         }
     };
     if selected {
-        buf.set_style(at, Style::new().bg(p.selected_bg));
+        buf.set_style(at, p.selected());
     }
     let node = row.node;
     let open = app
@@ -280,13 +280,12 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     } else {
         "▸ "
     };
-    // A choice's mark takes the lead; a selected row without one gets `›`, as in the panels.
-    // `›` on the selected row, then the row's mark in its own column, as in the panels.
-    let mark = if selected { "›" } else { " " };
-    let lead = format!("{mark}  {}{fold}", "  ".repeat(row.depth));
+    // The row's mark in its own column, as in the panels; the selected row shows in reverse
+    // video.
+    let lead = format!("  {}{fold}", "  ".repeat(row.depth));
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
     if let Some((glyph, color)) = glyph(app, node) {
-        buf.set_string(at.x + 1, at.y, glyph, over(bold().fg(color)));
+        buf.set_string(at.x, at.y, glyph, over(bold().fg(color)));
     }
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {

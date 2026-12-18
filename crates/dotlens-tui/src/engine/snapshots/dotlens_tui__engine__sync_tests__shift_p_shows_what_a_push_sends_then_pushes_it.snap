@@ -1,0 +1,10 @@
+---
+source: crates/dotlens-tui/src/engine/sync_tests.rs
+expression: "plan_text(&app).replace(head.trim(), \"<commit>\")"
+---
+Send ~/dotfiles to origin/main:
+
+  <commit>  Capture `~/.zshrc` from mini  today 05:46
+           ~/.zshrc
+
+Secret scan of everything outgoing: no findings

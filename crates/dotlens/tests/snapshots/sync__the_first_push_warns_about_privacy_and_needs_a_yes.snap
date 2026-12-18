@@ -5,6 +5,6 @@ expression: refused.out
 To push to origin/main:
   fbfa5c7  Start a dotlens data repo
   32ce76c  Track ~/.zshrc in base
-  9f85922  Capture 1 file from mini
+  155d9a9  Capture `~/.zshrc` from mini
 
 This is the first push to origin. Your config will be stored there: make sure that repository is private.

@@ -11,6 +11,8 @@ dotlens keeps config files in sync across your machines through a git repo you o
 files, it doesn't link them, and it shows you every change as a diff before it writes anything,
 on this machine or in the repo.
 
+![A change to ~/.gitconfig captured and pushed on mini, then pulled and applied on laptop](assets/intro.gif)
+
 ```
 $ dotlens status
 Data repo ~/dotfiles · machine mini · profiles base
@@ -40,8 +42,8 @@ Changed on both sides; choose for each:
 - **No secrets in the repo.** Capture and push scan for keys and tokens and stop on a finding.
   Known secret files (`auth.json`, private keys, history, caches) are always left out.
 
-dotlens is early: v1 is a command-line tool, used daily on macOS. It builds and tests on Linux,
-but per-OS paths (VS Code's settings folder, say) come later.
+dotlens is early: a command-line tool and a full-screen view, used daily on macOS. It builds and
+tests on Linux, but per-OS paths (VS Code's settings folder, say) come later.
 
 ## Install
 
@@ -72,14 +74,41 @@ dotlens clone git@github.com:you/dotfiles.git
 dotlens apply                # shows what lands here, backs up, writes
 ```
 
+## The full-screen view
+
+![Capture a change, push it past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
+
+Run `dotlens` with no arguments, on a machine that's set up, to open it. Four panels hold what
+needs you, and the selected file's diff sits beside them:
+
+- **Capture**: changed or deleted here. `c` copies it into the data repo.
+- **Apply**: changed, deleted or new on another machine. `a` writes it here after a backup; `c`
+  keeps this machine's version instead.
+- **Conflicts**: changed on both sides. `c` keeps this machine's version, `a` takes the other
+  machine's, `m` merges the two.
+- **Undecided**: new files in tracked folders, and folders a recipe suggests. `space` chooses
+  track or ignore; `s` saves every choice in one commit.
+
+`P` pushes, after showing each outgoing commit and the secret scan; `p` pulls. When both machines
+moved on, either one offers to put this machine's commits after the remote's, and changes nothing
+if they touch the same file. The header counts what's waiting on the remote, checked when the view
+opens and on `R`.
+
+`u` undoes an apply or a merge, `+` browses your home folder's config to track more, and `?` lists
+every key. Every write shows its plan and asks once, as the commands do. The view refreshes on its
+own when a tracked file changes on disk, so it stays current while your apps rewrite their
+settings. `--theme light` suits a light terminal, and the mouse works too.
+
 ## Day to day
+
+Everything the view does is also a command, for scripts and for a quick look:
 
 | Command | What it does |
 | --- | --- |
 | `dotlens status` | Every tracked file that differs, grouped by what to do about it. `--all` lists clean ones too |
 | `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
 | `dotlens apply [paths]` | Write the data repo's changes onto this machine, after a backup |
-| `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull only fast-forwards |
+| `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull fast-forwards, and `pull --rebase` puts this machine's commits after the remote's when both moved on |
 | `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only) |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
 | `dotlens untrack <path>` | Stop tracking a whole file or folder: its copies leave the repo, the files here stay |

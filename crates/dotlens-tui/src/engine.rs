@@ -1,16 +1,22 @@
 //! The screen's only caller of the engine: answers what `App` asks for, and holds a plan from
 //! the moment it's shown until it's confirmed, so what's applied is what was shown.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::sync::mpsc;
 
 use dotlens_core::{
-    BackupKind, CapturePlan, CaptureView, Context, HomePath, LeftOutReason, MergePlan, MergeTool,
-    MergeView, Merged, ProfileName, RestorePlan, RestoreView, UndoView,
+    BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
+    MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan,
+    RestoreView, UndoView,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::app::{App, Backup, Msg, Notice, NoticeKind, Planned, Request, Write, WriteKind};
+use crate::app::{
+    App, Backup, Msg, Notice, NoticeKind, Planned, Reason, Request, Write, WriteKind,
+};
+use crate::feedback::error_text;
 use crate::load;
 use crate::plans::{CaptureKind, count, kind_word};
 use crate::time::readable;
@@ -24,6 +30,10 @@ pub(crate) struct Engine<'a> {
     pub tool: MergeTool,
     /// Where backup times are read: the system's timezone, or UTC in tests.
     pub tz: TimeZone,
+    /// Everything was read again since the last `take_read`.
+    read: bool,
+    /// A fetch running on its own thread, and where its result comes back.
+    fetch: Option<mpsc::Receiver<dotlens_core::Result<()>>>,
 }
 
 /// The merge tool needs the terminal: `run` gives it up before the tool and takes it back
@@ -65,6 +75,7 @@ enum Pending {
         chosen: (usize, usize, usize),
         left_out: Option<String>,
     },
+    Push(PushPlan),
 }
 
 impl<'a> Engine<'a> {
@@ -74,7 +85,84 @@ impl<'a> Engine<'a> {
             pending: None,
             tool: MergeTool::Configured,
             tz: TimeZone::system(),
+            read: false,
+            fetch: None,
         }
+    }
+
+    /// Starts a fetch of the upstream on its own thread, unless one is running or there's no
+    /// upstream.
+    fn start_fetch(&mut self) -> Msg {
+        if self.fetch.is_some() {
+            return Msg::Fetching;
+        }
+        match self.ctx.fetcher() {
+            Ok(Some(fetcher)) => {
+                let (send, result) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = send.send(fetcher.run());
+                });
+                self.fetch = Some(result);
+                Msg::Fetching
+            }
+            Ok(None) => Msg::Nothing,
+            Err(err) => Msg::Fetched(Err(self.say(&err))),
+        }
+    }
+
+    /// The finished fetch's answer, if it's done.
+    pub(crate) fn poll_fetch(&mut self) -> Option<Msg> {
+        let result = match self.fetch.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.fetch = None;
+                return Some(Msg::Fetched(Err("the fetch stopped".into())));
+            }
+        };
+        self.fetch = None;
+        Some(self.fetched(result))
+    }
+
+    /// Waits for the running fetch, as the run loop would see it finish.
+    pub(crate) fn wait_fetch(&mut self) -> Option<Msg> {
+        let result = self.fetch.take()?.recv().ok()?;
+        Some(self.fetched(result))
+    }
+
+    fn fetched(&mut self, result: dotlens_core::Result<()>) -> Msg {
+        let read = result.and_then(|()| self.read());
+        Msg::Fetched(read.map(Box::new).map_err(|err| self.say(&err)))
+    }
+
+    /// An engine error as the screen says it: every cause, home as `~`, as sentences.
+    fn say(&self, err: &Error) -> String {
+        error_text(err, &self.ctx.env().home)
+    }
+
+    /// A plan for the screen, or why it couldn't be made.
+    fn planned(&self, planned: dotlens_core::Result<Planned>) -> Msg {
+        Msg::Planned(planned.map(Box::new).map_err(|err| self.say(&err)))
+    }
+
+    /// Everything the screen shows, read again, starting from the machine config, the manifest
+    /// and the sync state: another dotlens, or a hand edit, may have changed them. If they no
+    /// longer load, the screen keeps what it had.
+    fn read(&mut self) -> dotlens_core::Result<crate::app::Data> {
+        self.read = true;
+        self.ctx.refresh()?;
+        load(self.ctx)
+    }
+
+    /// True when everything was read again since the last call: the manifest may have changed,
+    /// so the watch plan should be made again.
+    pub(crate) fn take_read(&mut self) -> bool {
+        std::mem::take(&mut self.read)
+    }
+
+    /// What to watch, and which changes count, as of the manifest now.
+    pub(crate) fn watch_plan(&self) -> dotlens_core::Result<dotlens_core::WatchPlan> {
+        self.ctx.watch_plan()
     }
 
     /// Answers every request, and any the answers lead to, handing the terminal over around
@@ -90,6 +178,15 @@ impl<'a> Engine<'a> {
                 return Ok(());
             }
             for request in requests {
+                let fetched = matches!(
+                    request,
+                    Request::PlanPush | Request::Pull | Request::PullRebase { .. }
+                );
+                let then_push = matches!(request, Request::PullRebase { push: true });
+                // Push and pull fetch too: never two fetches at once.
+                if fetched && let Some(msg) = self.wait_fetch() {
+                    app.update(msg);
+                }
                 let msg = match &request {
                     Request::MergeTool { banner, .. } => {
                         handover(Handover::Suspend { banner })?;
@@ -99,7 +196,25 @@ impl<'a> Engine<'a> {
                     }
                     _ => self.answer(request),
                 };
+                // Push and pull fetch: when the answer doesn't read everything again itself,
+                // read it here, so the header counts what's on the remote now.
+                if fetched
+                    && !matches!(msg, Msg::Applied { .. })
+                    && let Ok(data) = self.read()
+                {
+                    app.update(Msg::Reloaded(Box::new(data), Reason::Fetch));
+                }
                 app.update(msg);
+                // A rebase from the push plan shows the push again, now that it can go.
+                if then_push
+                    && app
+                        .notice
+                        .as_ref()
+                        .is_some_and(|n| n.kind == NoticeKind::Done)
+                {
+                    let msg = self.plan_push();
+                    app.update(msg);
+                }
             }
         }
     }
@@ -110,17 +225,20 @@ impl<'a> Engine<'a> {
                 listing: self
                     .ctx
                     .list_home(dir.as_ref())
-                    .map_err(|err| err.to_string()),
+                    .map_err(|err| self.say(&err)),
                 dir,
             },
-            Request::Plan(write) => Msg::planned(self.plan(write)),
+            Request::Plan(write) => {
+                let planned = self.plan(write);
+                self.planned(planned)
+            }
             Request::Merge(repo_path) => {
                 self.pending = None;
                 let merged = self.ctx.merge(&repo_path, &MergeTool::GitOnly);
                 match merged {
                     Ok(Some(merged)) => self.plan_merge(merged, false),
-                    Ok(None) => Msg::planned(self.ask_tool(repo_path)),
-                    Err(err) => Msg::Planned(Err(err.to_string())),
+                    Ok(None) => self.planned(self.ask_tool(repo_path)),
+                    Err(err) => Msg::Planned(Err(self.say(&err))),
                 }
             }
             Request::MergeTool { repo_path, .. } => {
@@ -135,15 +253,206 @@ impl<'a> Engine<'a> {
                         ),
                         warning: None,
                     }),
-                    Err(err) => Msg::Planned(Err(err.to_string())),
+                    Err(err) => Msg::Planned(Err(self.say(&err))),
                 }
             }
-            Request::Backups => Msg::Backups(self.backups().map_err(|err| err.to_string())),
+            Request::Backups => Msg::Backups(self.backups().map_err(|err| self.say(&err))),
             Request::PlanUndo(id) => {
                 self.pending = None;
-                Msg::planned(self.plan_undo(id))
+                let planned = self.plan_undo(id);
+                self.planned(planned)
             }
+            Request::PlanPush => {
+                self.pending = None;
+                self.plan_push()
+            }
+            Request::Pull => self.pull(false),
+            Request::PullRebase { .. } => self.pull(true),
+            Request::Fetch => self.start_fetch(),
+            Request::Reload => match self.read() {
+                Ok(data) => Msg::Reloaded(Box::new(data), Reason::Refresh),
+                Err(err) => Msg::Notice(error(format!(
+                    "Reading the repo again failed. {}",
+                    self.say(&err)
+                ))),
+            },
             Request::Apply => self.apply(),
+        }
+    }
+
+    fn plan_push(&mut self) -> Msg {
+        let plan = match self.ctx.plan_push() {
+            Ok(plan) => plan,
+            Err(err) => return Msg::Planned(Err(self.say(&err))),
+        };
+        if plan.commits().is_empty() {
+            return Msg::Notice(Notice {
+                kind: NoticeKind::Info,
+                text: format!(
+                    "Nothing to push: {}/{} has every commit.",
+                    plan.remote(),
+                    plan.branch()
+                ),
+                warning: None,
+            });
+        }
+        let view = PushView::new(&plan);
+        let times = view
+            .commits
+            .iter()
+            .map(|commit| self.readable(commit.time))
+            .collect();
+        let incoming = if view.behind > 0 {
+            match self.incoming() {
+                Ok(incoming) => incoming,
+                Err(err) => return Msg::Planned(Err(self.say(&err))),
+            }
+        } else {
+            Vec::new()
+        };
+        let paths = view
+            .commits
+            .iter()
+            .chain(incoming.iter().map(|(commit, _)| commit))
+            .flat_map(|commit| &commit.files)
+            .chain(view.findings.iter().map(|found| &found.path));
+        let shown = self.shown_all(paths);
+        self.pending = Some(Pending::Push(plan));
+        Msg::Planned(Ok(Box::new(Planned::Push {
+            view,
+            times,
+            shown,
+            incoming,
+        })))
+    }
+
+    /// The commits the remote has that this machine doesn't, with their times.
+    fn incoming(&self) -> dotlens_core::Result<Vec<(CommitInfo, String)>> {
+        Ok(self
+            .ctx
+            .incoming()?
+            .into_iter()
+            .map(|commit| {
+                let time = self.readable(commit.time);
+                (commit, time)
+            })
+            .collect())
+    }
+
+    /// Each repo path named as this machine's file, where it is one.
+    fn shown_all<'p>(&self, paths: impl Iterator<Item = &'p String>) -> BTreeMap<String, String> {
+        paths
+            .filter_map(|path| Some((path.clone(), self.shown(path)?)))
+            .collect()
+    }
+
+    /// A data repo path as the file it stands for, `~/.zshrc` for `base/.zshrc`; `None` for the
+    /// repo's own files (`dotlens.toml`).
+    fn shown(&self, repo_path: &str) -> Option<String> {
+        let (profile, inside) = repo_path.split_once('/')?;
+        let known = self
+            .ctx
+            .manifest()
+            .profiles
+            .keys()
+            .any(|name| name.as_str() == profile);
+        known.then(|| format!("~/{inside}"))
+    }
+
+    /// Fetches and fast-forwards, then reads everything again; says what came in and what now
+    /// waits here.
+    fn pull(&mut self, rebase: bool) -> Msg {
+        self.pending = None;
+        let pulled = if rebase {
+            self.ctx.pull_rebase()
+        } else {
+            self.ctx.pull()
+        };
+        let outcome = match pulled {
+            Ok(outcome) => outcome,
+            Err(Error::Diverged { ahead, behind }) => {
+                let incoming = match self.incoming() {
+                    Ok(incoming) => incoming,
+                    Err(err) => return Msg::Notice(error(self.say(&err))),
+                };
+                let paths = incoming.iter().flat_map(|(commit, _)| &commit.files);
+                let shown = self.shown_all(paths);
+                return Msg::Planned(Ok(Box::new(Planned::Diverged {
+                    ahead,
+                    behind,
+                    incoming,
+                    shown,
+                })));
+            }
+            Err(Error::NoUpstream(_)) => {
+                return Msg::Notice(Notice {
+                    kind: NoticeKind::Info,
+                    text: "Nothing to pull yet: this data repo hasn't been pushed. P pushes it."
+                        .into(),
+                    warning: None,
+                });
+            }
+            Err(err) => return Msg::Notice(error(self.say(&err))),
+        };
+        if outcome.commits.is_empty() {
+            return Msg::Notice(Notice {
+                kind: NoticeKind::Info,
+                text: "Already up to date.".into(),
+                warning: None,
+            });
+        }
+        let machines: BTreeSet<&str> = outcome
+            .commits
+            .iter()
+            .filter_map(|commit| commit.machine.as_deref())
+            .collect();
+        let mut text = format!("Pulled {}", count(outcome.commits.len(), "commit"));
+        if !machines.is_empty() {
+            let machines: Vec<&str> = machines.into_iter().collect();
+            text.push_str(&format!(" from {}", machines.join(", ")));
+        }
+        match self.read() {
+            Ok(data) => {
+                let ahead = data.upstream.map_or(0, |up| up.ahead);
+                if rebase && ahead > 0 {
+                    let machine = self.ctx.config().machine.to_string();
+                    let it = if outcome.commits.len() == 1 {
+                        "it"
+                    } else {
+                        "them"
+                    };
+                    text.push_str(&format!(", with {machine}'s {ahead} after {it}"));
+                }
+                text.push('.');
+                let (apply, conflicts) =
+                    (data.overview.restore.len(), data.overview.conflicts.len());
+                // Short, to fit the notice line: "4 files to apply, 1 in Conflicts."
+                let mut waiting = Vec::new();
+                if apply > 0 {
+                    waiting.push(format!("{} to apply", count(apply, "file")));
+                }
+                if conflicts > 0 {
+                    waiting.push(format!("{conflicts} in Conflicts"));
+                }
+                if !waiting.is_empty() {
+                    text.push_str(&format!(" {}.", waiting.join(", ")));
+                }
+                Msg::Applied {
+                    data: Some(Box::new(data)),
+                    notice: Notice {
+                        kind: NoticeKind::Done,
+                        text,
+                        warning: None,
+                    },
+                }
+            }
+            Err(err) => Msg::Applied {
+                data: None,
+                notice: error(format!(
+                    "{text}. Then reading the repo failed. {}",
+                    self.say(&err)
+                )),
+            },
         }
     }
 
@@ -263,7 +572,7 @@ impl<'a> Engine<'a> {
                 from_tool,
             })
         })();
-        Msg::planned::<dotlens_core::Error>(planned)
+        self.planned(planned)
     }
 
     fn plan(&mut self, write: Write) -> dotlens_core::Result<Planned> {
@@ -394,6 +703,16 @@ impl<'a> Engine<'a> {
                 text: saved(chosen, outcome.captured.len()),
                 warning: left_out,
             }),
+            Pending::Push(plan) => self.ctx.push(&plan).map(|()| Notice {
+                kind: NoticeKind::Done,
+                text: format!(
+                    "Pushed {} to {}/{}.",
+                    count(plan.commits().len(), "commit"),
+                    plan.remote(),
+                    plan.branch()
+                ),
+                warning: None,
+            }),
             Pending::Undo { id, kind, at } => self.ctx.undo_restore(&id).map(|undone| Notice {
                 kind: NoticeKind::Done,
                 text: format!(
@@ -404,8 +723,8 @@ impl<'a> Engine<'a> {
                 warning: None,
             }),
         }
-        .unwrap_or_else(|err| error(err.to_string()));
-        match load(self.ctx) {
+        .unwrap_or_else(|err| error(self.say(&err)));
+        match self.read() {
             Ok(data) => Msg::Applied {
                 data: Some(Box::new(data)),
                 notice,
@@ -415,8 +734,9 @@ impl<'a> Engine<'a> {
             Err(err) => Msg::Applied {
                 data: None,
                 notice: error(format!(
-                    "{} Then reading the repo failed: {err}",
-                    notice.text
+                    "{} Then reading the repo failed. {}",
+                    notice.text,
+                    self.say(&err)
                 )),
             },
         }
@@ -487,6 +807,10 @@ fn left_out(view: &CaptureView) -> Option<String> {
     ))
 }
 
+#[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

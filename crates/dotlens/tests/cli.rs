@@ -642,7 +642,7 @@ fn capture_asks_about_each_new_file_then_confirms_once() {
     // One commit for the capture and its ignore, naming both.
     assert_eq!(
         git(&fx.repo, &["log", "-1", "--format=%s"]).trim(),
-        "Capture 1 file from mini; ignore ~/.config/app/scratch.toml"
+        "Capture `~/.config/app/keep.toml` from mini; ignore ~/.config/app/scratch.toml"
     );
     assert_eq!(
         git(&fx.repo, &["show", "--name-only", "--format=", "HEAD"]),
