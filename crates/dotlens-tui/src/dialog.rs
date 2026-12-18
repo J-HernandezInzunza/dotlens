@@ -388,7 +388,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("?", "this list"),
                 (
                     "q  or  esc",
-                    "quit: asks first, saying what isn't saved or pushed; esc or q again quits, enter goes back",
+                    "quit, after asking: the question says what isn't saved or pushed yet",
                 ),
             ],
         ),

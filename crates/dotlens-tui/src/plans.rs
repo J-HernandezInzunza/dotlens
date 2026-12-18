@@ -705,7 +705,7 @@ pub(crate) fn quit(p: &Palette, unsaved: usize, ahead: usize) -> Plan {
     }
     lines.push(blank());
     lines.push(prose(Line::styled(
-        "esc again quits; enter goes back.",
+        "esc or q again quits; enter goes back.",
         fg(p.muted),
     )));
     Plan {

@@ -882,3 +882,31 @@ fn an_error_with_a_list_opens_in_a_box_line_by_line() {
         ]
     );
 }
+
+#[test]
+fn with_something_to_pull_p_is_named_beside_push() {
+    let mut app = app();
+    app.data.upstream = Some(Upstream {
+        ahead: 1,
+        behind: 1,
+    });
+    let hints = app.global_hints();
+    let at = |key: &str| hints.iter().position(|(k, _)| *k == key).unwrap();
+    assert_eq!(at("p"), at("P") + 1);
+    assert!(at("p") < at("u"), "{hints:?}");
+}
+
+#[test]
+fn the_quit_question_says_q_quits_too() {
+    let mut app = app();
+    press(&mut app, "q");
+    let text: String = dialog::lines(&app, 70)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("esc or q again quits; enter goes back."),
+        "{text}"
+    );
+}

@@ -1754,13 +1754,21 @@ impl App {
             ("?", "keys, setup"),
             ("q", "quit"),
         ];
-        // Push is named when there's something to push (or nothing was ever pushed), so the
-        // row keeps room for the rest.
-        if self.data.upstream.is_none_or(|up| up.ahead > 0) {
+        // Push and pull come forward when there's something to push (or nothing was ever
+        // pushed) or to pull; otherwise pull goes last, so the row keeps room for the rest.
+        let upstream = self.data.upstream;
+        if upstream.is_none_or(|up| up.ahead > 0) {
             hints.push(("P", "push"));
         }
+        let behind = upstream.is_some_and(|up| up.behind > 0);
+        if behind {
+            hints.push(("p", "pull"));
+        }
         // Last, so a narrow row drops them before help and quit; ? lists them all.
-        hints.extend([("u", "undo"), ("+", "track more"), ("p", "pull")]);
+        hints.extend([("u", "undo"), ("+", "track more")]);
+        if !behind {
+            hints.push(("p", "pull"));
+        }
         hints
     }
 
