@@ -4,7 +4,7 @@ expression: "screen(&app, 100, 30).backend()"
 ---
 " dotlens   mini · base                      ↑1 commit to push · none to pull · 3 of 9 files in sync "
 "╭ ╭ Apply ───────────────────────────────────────────────────────────────────────────────────────╮─╮"
-"│›│                                                                                              │ │"
+"│ │                                                                                              │ │"
 "│ │ Write onto this machine, after a backup:                                                     │ │"
 "│ │                                                                                              │ │"
 "│ │   ~/.zshrc · changed on laptop                                                               │ │"

@@ -4,5 +4,5 @@ expression: undo_list(&app)
 ---
 Put back what an apply or merge replaced here:
 
-› today 05:46  apply    1 file: ~/.zshrc
-  today 05:46  apply    1 file: ~/.aliases
+ today 05:46  apply    1 file: ~/.zshrc
+ today 05:46  apply    1 file: ~/.aliases

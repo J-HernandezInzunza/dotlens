@@ -159,10 +159,8 @@ fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Lin
         .unwrap_or(0);
     for (i, backup) in backups.iter().enumerate() {
         let files: Vec<String> = backup.files.iter().map(|f| f.to_string()).collect();
-        // `›` marks the selected backup, for a terminal without color too.
-        let sel = if i == selected { "›" } else { " " };
         let text = format!(
-            "{sel} {:<when$}  {:<7}  {}: {}",
+            " {:<when$}  {:<7}  {}: {}",
             backup.at,
             kind_word(backup.kind),
             count(files.len(), "file"),
@@ -377,7 +375,6 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("●", "chosen for the panel's action (Capture, Apply)"),
                 ("+  ×", "chosen to track / to ignore"),
                 ("−", "chosen to stop tracking (the tree)"),
-                ("›", "the selected row"),
                 ("±", "a mix of choices inside this folder"),
             ],
         ),

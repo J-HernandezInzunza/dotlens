@@ -493,14 +493,11 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
     } else {
         Style::new()
     });
-    // The selected row is marked besides its color, for terminals and eyes without it.
-    // Three cells: `›` on the selected row, the row's mark (● + × ±) beside it, a space. Each
-    // has its own column, so a marked row still shows the cursor without color.
-    let sel = if highlight { "›" } else { " " };
-    buf.set_string(at.x, at.y, sel, over(bold().fg(p.mark)));
-    buf.set_stringn(at.x + 1, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
-    buf.set_string(at.x + 3, at.y, row.prefix, label_style);
-    let x = at.x + 3 + row.prefix.chars().count() as u16;
+    // Two cells: the row's mark (● + × − ±), then a space. The selected row shows in reverse
+    // video, which needs no color.
+    buf.set_stringn(at.x, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
+    buf.set_string(at.x + 2, at.y, row.prefix, label_style);
+    let x = at.x + 2 + row.prefix.chars().count() as u16;
     let label_len = row.label.chars().count();
     // The note sits one cell in from the right edge; the path gets the rest. When the whole
     // path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,

@@ -280,13 +280,12 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     } else {
         "▸ "
     };
-    // A choice's mark takes the lead; a selected row without one gets `›`, as in the panels.
-    // `›` on the selected row, then the row's mark in its own column, as in the panels.
-    let mark = if selected { "›" } else { " " };
-    let lead = format!("{mark}  {}{fold}", "  ".repeat(row.depth));
+    // The row's mark in its own column, as in the panels; the selected row shows in reverse
+    // video.
+    let lead = format!("  {}{fold}", "  ".repeat(row.depth));
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
     if let Some((glyph, color)) = glyph(app, node) {
-        buf.set_string(at.x + 1, at.y, glyph, over(bold().fg(color)));
+        buf.set_string(at.x, at.y, glyph, over(bold().fg(color)));
     }
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {
