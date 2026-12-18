@@ -144,6 +144,8 @@ pub(crate) enum Msg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     List(Option<HomePath>),
+    /// Carry out the plan that was just confirmed.
+    Apply,
 }
 
 /// Lines the diff moves for `ctrl-d` / `ctrl-u`, and for a turn of the wheel.
@@ -363,10 +365,18 @@ impl App {
             self.tree_key(key);
             return;
         }
-        if let Some(Dialog::Keys { scroll }) = &mut self.dialog {
+        if let Some(dialog) = &mut self.dialog {
+            let keys = matches!(dialog, Dialog::Keys { .. });
+            let confirm = matches!(dialog, Dialog::Plan(plan) if plan.confirm.is_some());
+            let scroll = dialog.scroll_mut();
             match key.code {
                 KeyCode::Char('q') => self.quit = true,
-                KeyCode::Esc | KeyCode::Char('?') => self.dialog = None,
+                KeyCode::Esc => self.dialog = None,
+                KeyCode::Char('?') if keys => self.dialog = None,
+                KeyCode::Enter if confirm => {
+                    self.dialog = None;
+                    self.requests.push(Request::Apply);
+                }
                 KeyCode::Char('d') if ctrl => *scroll += PAGE,
                 KeyCode::Char('u') if ctrl => *scroll = scroll.saturating_sub(PAGE),
                 KeyCode::Char('j') | KeyCode::Down => *scroll += 1,
@@ -514,7 +524,8 @@ impl App {
 
     fn wheel(&mut self, column: u16, row: u16, down: bool) {
         let step = if down { 1 } else { -1 };
-        if let Some(Dialog::Keys { scroll }) = &mut self.dialog {
+        if let Some(dialog) = &mut self.dialog {
+            let scroll = dialog.scroll_mut();
             if down {
                 *scroll += 2;
             } else {
@@ -569,10 +580,10 @@ impl App {
         }
         if let Some(place) = dialog::place(self, self.area) {
             let lines = dialog::lines(self, place.body.width).len();
-            let Some(Dialog::Keys { scroll }) = &mut self.dialog else {
-                return;
-            };
-            *scroll = (*scroll).min(lines.saturating_sub(place.body.height as usize));
+            if let Some(dialog) = &mut self.dialog {
+                let scroll = dialog.scroll_mut();
+                *scroll = (*scroll).min(lines.saturating_sub(place.body.height as usize));
+            }
         }
     }
 
@@ -643,9 +654,28 @@ impl App {
     }
 
     /// The focused panel's keys, in priority order: only keys that do something.
-    pub(crate) fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        if self.dialog.is_some() {
-            return vec![("j/k", "scroll"), ("esc", "close")];
+    pub(crate) fn hints(&self) -> Vec<(&'static str, String)> {
+        // A plan's enter names what it does ("restore 2 files"); every other hint is fixed.
+        if let Some(Dialog::Plan(plan)) = &self.dialog
+            && let Some(confirm) = &plan.confirm
+        {
+            return vec![
+                ("enter", confirm.label.clone()),
+                ("esc", "cancel".into()),
+                ("j/k", "scroll".into()),
+            ];
+        }
+        self.fixed_hints()
+            .into_iter()
+            .map(|(key, what)| (key, what.to_string()))
+            .collect()
+    }
+
+    fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
+        match &self.dialog {
+            Some(Dialog::Keys { .. }) => return vec![("j/k", "scroll"), ("esc", "close")],
+            Some(Dialog::Plan(_)) => return vec![("esc", "close"), ("j/k", "scroll")],
+            None => {}
         }
         if let Some(tree) = &self.tree {
             let dot = if tree.show_hidden {
@@ -731,4 +761,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -62,6 +62,14 @@ fn undecided_lists_files_then_folders_open_and_suggestions_folded() {
     );
 }
 
+/// The focused panel's hints, comparable with string literals (leaked: tests only).
+pub(crate) fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    app.hints()
+        .into_iter()
+        .map(|(key, what)| (key, &*what.leak()))
+        .collect()
+}
+
 fn ctrl(c: char) -> Msg {
     Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
 }
@@ -291,14 +299,14 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
 #[test]
 fn hints_name_only_keys_that_work_here() {
     let mut app = app();
-    assert_eq!(app.hints(), [("enter", "view diff")]);
+    assert_eq!(hints(&app), [("enter", "view diff")]);
     press(&mut app, "4j");
-    assert_eq!(app.hints(), [("enter", "hide files")]);
+    assert_eq!(hints(&app), [("enter", "hide files")]);
     app.update(key(KeyCode::Enter));
-    assert_eq!(app.hints(), [("enter", "show files")]);
+    assert_eq!(hints(&app), [("enter", "show files")]);
     press(&mut app, "0");
     assert_eq!(
-        app.hints(),
+        hints(&app),
         [
             ("j/k", "scroll"),
             ("ctrl-d/u", "page"),
@@ -306,9 +314,9 @@ fn hints_name_only_keys_that_work_here() {
         ]
     );
     let mut quiet = App::new(fixture::quiet(), Theme::Dark);
-    assert!(quiet.hints().is_empty());
+    assert!(hints(&quiet).is_empty());
     quiet.update(key(KeyCode::Tab));
-    assert!(quiet.hints().is_empty());
+    assert!(hints(&quiet).is_empty());
     assert_eq!(
         app.global_hints(),
         [
@@ -378,7 +386,7 @@ fn a_click_outside_a_dialog_closes_it_and_inside_does_nothing() {
 fn the_keys_hints() {
     let mut app = app();
     press(&mut app, "?");
-    assert_eq!(app.hints(), [("j/k", "scroll"), ("esc", "close")]);
+    assert_eq!(hints(&app), [("j/k", "scroll"), ("esc", "close")]);
     assert!(app.global_hints().is_empty());
 }
 
@@ -394,4 +402,128 @@ fn below_80_columns_a_click_under_the_lists_focuses_the_diff() {
     assert!(app.diff);
     app.update(click(30, 3));
     assert_eq!((app.focus, app.diff), (Panel::Capture, false));
+}
+
+fn confirm(label: &str, danger: bool) -> Option<crate::dialog::Confirm> {
+    Some(crate::dialog::Confirm {
+        label: label.into(),
+        danger,
+    })
+}
+
+fn with_plan(confirm: Option<crate::dialog::Confirm>) -> App {
+    let mut app = app();
+    app.dialog = Some(Dialog::Plan(fixture::plan(confirm)));
+    app.update(Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    app
+}
+
+fn plan_scroll(app: &App) -> usize {
+    match &app.dialog {
+        Some(Dialog::Plan(plan)) => plan.scroll,
+        other => panic!("no plan open: {other:?}"),
+    }
+}
+
+#[test]
+fn a_plan_scrolls_within_its_wrapped_lines() {
+    let mut app = with_plan(confirm("restore 1 file", false));
+    press(&mut app, "jj");
+    assert_eq!(plan_scroll(&app), 2);
+    press(&mut app, "k");
+    assert_eq!(plan_scroll(&app), 1);
+    app.update(ctrl('d'));
+    assert_eq!(plan_scroll(&app), 11);
+    app.update(ctrl('u'));
+    assert_eq!(plan_scroll(&app), 1);
+    press(&mut app, "G");
+    let place = crate::dialog::place(&app, app.area).unwrap();
+    let lines = crate::dialog::lines(&app, place.body.width).len();
+    assert_eq!(plan_scroll(&app), lines - place.body.height as usize);
+    press(&mut app, "j");
+    assert_eq!(
+        plan_scroll(&app),
+        lines - place.body.height as usize,
+        "stops at the last line"
+    );
+    press(&mut app, "g");
+    assert_eq!(plan_scroll(&app), 0);
+}
+
+#[test]
+fn enter_confirms_a_plan_and_esc_cancels_it() {
+    let mut app = with_plan(confirm("restore 1 file", false));
+    app.update(key(KeyCode::Enter));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.take_requests(), [Request::Apply]);
+
+    let mut app = with_plan(confirm("restore 1 file", false));
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn a_plan_with_nothing_to_confirm_only_closes() {
+    let mut app = with_plan(None);
+    app.update(key(KeyCode::Enter));
+    assert!(app.dialog.is_some());
+    assert!(app.take_requests().is_empty());
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn keys_under_a_plan_stay_in_it() {
+    let mut app = with_plan(confirm("restore 1 file", false));
+    press(&mut app, "2?+");
+    assert!(matches!(app.dialog, Some(Dialog::Plan(_))));
+    assert_eq!(app.focus, Panel::Capture);
+    assert!(app.tree.is_none());
+}
+
+#[test]
+fn a_click_outside_a_plan_cancels_it() {
+    let mut app = with_plan(confirm("restore 1 file", false));
+    app.update(click(50, 15));
+    assert!(app.dialog.is_some(), "a click inside does nothing");
+    app.update(click(0, 0));
+    assert!(app.dialog.is_none());
+    assert!(app.take_requests().is_empty(), "cancelled, not confirmed");
+}
+
+#[test]
+fn the_wheel_scrolls_a_plan() {
+    let mut app = with_plan(confirm("restore 1 file", false));
+    app.update(Msg::Wheel {
+        column: 50,
+        row: 15,
+        down: true,
+    });
+    assert_eq!(plan_scroll(&app), 2);
+    app.update(Msg::Wheel {
+        column: 50,
+        row: 15,
+        down: false,
+    });
+    assert_eq!(plan_scroll(&app), 0);
+}
+
+#[test]
+fn a_plans_hints_name_what_enter_does() {
+    let app = with_plan(confirm("delete ~/.npmrc", true));
+    assert_eq!(
+        hints(&app),
+        [
+            ("enter", "delete ~/.npmrc"),
+            ("esc", "cancel"),
+            ("j/k", "scroll")
+        ]
+    );
+    assert!(app.global_hints().is_empty());
+    let app = with_plan(None);
+    assert_eq!(hints(&app), [("esc", "close"), ("j/k", "scroll")]);
 }

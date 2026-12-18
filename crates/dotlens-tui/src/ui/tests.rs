@@ -160,3 +160,82 @@ fn the_keys_box_says_it_holds_the_setup_too() {
         .collect();
     assert!(top.contains("╭ Keys and setup ─"), "{top}");
 }
+
+fn with_plan(label: &str, danger: bool) -> App {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.dialog = Some(crate::dialog::Dialog::Plan(fixture::plan(Some(
+        crate::dialog::Confirm {
+            label: label.into(),
+            danger,
+        },
+    ))));
+    app
+}
+
+fn text_row(terminal: &Terminal<TestBackend>, y: u16) -> String {
+    let width = terminal.backend().buffer().area.width;
+    (0..width)
+        .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+        .collect()
+}
+
+#[test]
+fn a_plan_at_100_by_30() {
+    let app = with_plan("restore 1 file", false);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn a_plan_wraps_its_prose_and_cuts_its_diffs() {
+    let mut app = with_plan("restore 1 file", false);
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    let path = rows.iter().position(|r| r.contains("export PATH")).unwrap();
+    assert!(
+        !rows[path + 1].contains("homebrew"),
+        "the diff line isn't wrapped: {}",
+        rows[path + 1]
+    );
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('G')),
+    ));
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    let first = rows
+        .iter()
+        .position(|r| r.contains("Afterwards ~/.zshrc"))
+        .unwrap();
+    assert!(
+        rows[first + 1].contains("if this turns out wrong"),
+        "the prose wraps onto the next line: {}",
+        rows[first + 1]
+    );
+}
+
+#[test]
+fn a_plan_that_deletes_says_so_in_red() {
+    let app = with_plan("delete ~/.npmrc", true);
+    let terminal = screen(&app, 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (y, row) = (0..30)
+        .map(|y| (y, text_row(&terminal, y)))
+        .find(|(_, r)| r.contains("enter delete ~/.npmrc · esc cancel"))
+        .expect("the confirm key on the box's bottom edge");
+    let x = row[..row.find("delete").unwrap()].chars().count() as u16;
+    let cell = &buffer[(x, y)];
+    assert_eq!(cell.fg, app.palette.error);
+    assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+
+    let app = with_plan("restore 1 file", false);
+    let terminal = screen(&app, 100, 30);
+    let (y, row) = (0..30)
+        .map(|y| (y, text_row(&terminal, y)))
+        .find(|(_, r)| r.contains("enter restore 1 file · esc cancel"))
+        .unwrap();
+    let x = row[..row.find("restore 1").unwrap()].chars().count() as u16;
+    assert_ne!(terminal.backend().buffer()[(x, y)].fg, app.palette.error);
+}

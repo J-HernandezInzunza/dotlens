@@ -1,6 +1,7 @@
 use dotlens_core::Theme;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::tests::hints;
 use crate::app::{App, Msg, Request};
 use crate::fixture::{self, path};
 
@@ -28,7 +29,9 @@ pub(crate) fn opened() -> App {
 
 pub(crate) fn answer(app: &mut App) {
     for request in app.take_requests() {
-        let Request::List(dir) = request;
+        let Request::List(dir) = request else {
+            panic!("only listings are asked for here: {request:?}");
+        };
         let listing = match dir.as_ref().map(|d| d.to_string()).as_deref() {
             None => fixture::home(),
             Some("~/.claude") => fixture::claude(),
@@ -218,16 +221,16 @@ fn clicks_select_and_a_second_click_opens_a_folder() {
 fn the_tree_hints() {
     let mut app = opened();
     assert_eq!(
-        app.hints(),
+        hints(&app),
         [("enter", "open"), (".", "show hidden"), ("esc", "back")]
     );
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert_eq!(app.hints()[0], ("enter", "close"));
+    assert_eq!(hints(&app)[0], ("enter", "close"));
     // A file: enter does nothing there, so no hint for it.
     press(&mut app, "j");
-    assert_eq!(app.hints(), [(".", "show hidden"), ("esc", "back")]);
+    assert_eq!(hints(&app), [(".", "show hidden"), ("esc", "back")]);
     press(&mut app, ".");
-    assert_eq!(app.hints()[0], (".", "hide hidden"));
+    assert_eq!(hints(&app)[0], (".", "hide hidden"));
     assert_eq!(app.global_hints(), [("?", "keys, setup"), ("q", "quit")]);
 }

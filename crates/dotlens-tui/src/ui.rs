@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
 use crate::app::{App, NoticeKind, Panel, UndecidedRow};
-use crate::dialog;
+use crate::dialog::{self, Dialog};
 use crate::layout::{self, Areas};
 use crate::pane;
 use crate::theme::Palette;
@@ -532,7 +532,9 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
         "Tree",
     ];
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
-    let here = if app.dialog.is_some() {
+    let here = if let Some(Dialog::Plan(plan)) = &app.dialog {
+        plan.title.as_str()
+    } else if app.dialog.is_some() {
         "Keys"
     } else if app.tree.is_some() {
         "Tree"
@@ -541,11 +543,16 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     } else {
         app.focus.title()
     };
-    let rows = [(here, app.hints()), ("Global", app.global_hints())];
+    let global = app
+        .global_hints()
+        .into_iter()
+        .map(|(key, what)| (key, what.to_string()))
+        .collect();
+    let rows = [(here, app.hints()), ("Global", global)];
     for ((name, mut hints), area) in rows.into_iter().zip(rows_at) {
         let label = format!("{:<pad$}", format!("{name}:"));
         let room = area.width.saturating_sub(2) as usize;
-        let len = |hints: &[(&str, &str)]| {
+        let len = |hints: &[(&str, String)]| {
             label.len()
                 + hints
                     .iter()

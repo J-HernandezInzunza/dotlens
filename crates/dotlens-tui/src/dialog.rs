@@ -1,5 +1,6 @@
-//! Boxes over the screen. For now "Keys and setup" (`?`): every key that works, by group, with the
-//! data repo, this machine, its profiles and the settings.
+//! Boxes over the screen: "Keys and setup" (`?`), every key that works by group with the data
+//! repo, this machine, its profiles and the settings; and a plan, what a write will do, shown
+//! before it's confirmed.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -7,12 +8,48 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use crate::app::App;
-use crate::pane::wrap;
+use crate::pane::{PaneLine, flow, wrap};
 use crate::ui::{bold, fg};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
-    Keys { scroll: usize },
+    Keys {
+        scroll: usize,
+    },
+    #[allow(
+        dead_code,
+        reason = "built only by tests until the panels' write keys open plans"
+    )]
+    Plan(Plan),
+}
+
+impl Dialog {
+    /// The first line shown.
+    pub(crate) fn scroll_mut(&mut self) -> &mut usize {
+        match self {
+            Dialog::Keys { scroll } | Dialog::Plan(Plan { scroll, .. }) => scroll,
+        }
+    }
+}
+
+/// What a write will do: its files and diffs, what it leaves out, the commit. Nothing is written
+/// until it's confirmed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Plan {
+    pub title: String,
+    pub lines: Vec<PaneLine>,
+    /// `None` when there's nothing to confirm (everything was left out): esc closes it.
+    pub confirm: Option<Confirm>,
+    pub scroll: usize,
+}
+
+/// What `enter` does, named on the box and in the hints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    /// "restore 2 files", "delete ~/.npmrc".
+    pub label: String,
+    /// It deletes something: the label is red.
+    pub danger: bool,
 }
 
 /// Where a dialog goes: its box, and the lines inside it (a blank line above and below).
@@ -22,13 +59,18 @@ pub(crate) struct Place {
 }
 
 const KEYS_WIDTH: u16 = 72;
+/// Plans are wider: their diffs aren't wrapped.
+const PLAN_WIDTH: u16 = 86;
 /// The key column, indent included.
 const KEY_COLUMN: usize = 26;
 
 /// The dialog's box, centered on the screen, as tall as its lines need.
 pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
-    app.dialog?;
-    let width = screen.width.saturating_sub(4).min(KEYS_WIDTH);
+    let widest = match app.dialog.as_ref()? {
+        Dialog::Keys { .. } => KEYS_WIDTH,
+        Dialog::Plan(_) => PLAN_WIDTH,
+    };
+    let width = screen.width.saturating_sub(4).min(widest);
     let lines = lines(app, width.saturating_sub(4)).len() as u16;
     let height = (lines + 4).min(screen.height.saturating_sub(4));
     if width < 10 || height < 5 {
@@ -51,8 +93,9 @@ pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
 
 /// The dialog's lines at `width` cells.
 pub(crate) fn lines(app: &App, width: u16) -> Vec<Line<'static>> {
-    match app.dialog {
+    match &app.dialog {
         Some(Dialog::Keys { .. }) => keys(app, width as usize),
+        Some(Dialog::Plan(plan)) => flow(plan.lines.iter().cloned(), width),
         None => Vec::new(),
     }
 }
@@ -180,16 +223,38 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
 
 pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
     let p = &app.palette;
-    let (Some(place), Some(Dialog::Keys { scroll })) = (place(app, screen), app.dialog) else {
+    let (Some(place), Some(dialog)) = (place(app, screen), &app.dialog) else {
         return;
+    };
+    let (title, footer, scroll) = match dialog {
+        Dialog::Keys { scroll } => (
+            " Keys and setup ".to_string(),
+            Line::styled(" esc close ", fg(p.focus)),
+            *scroll,
+        ),
+        Dialog::Plan(plan) => {
+            let footer = match &plan.confirm {
+                // A plan that deletes says so on its confirm key, in red.
+                Some(confirm) => Line::styled(
+                    format!(" enter {} · esc cancel ", confirm.label),
+                    if confirm.danger {
+                        bold().fg(p.error)
+                    } else {
+                        fg(p.focus)
+                    },
+                ),
+                None => Line::styled(" esc close ", fg(p.focus)),
+            };
+            (format!(" {} ", plan.title), footer, plan.scroll)
+        }
     };
     let lines = lines(app, place.body.width);
     Clear.render(place.frame, buf);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(bold().fg(p.focus))
-        .title(Line::styled(" Keys and setup ", bold().fg(p.focus)))
-        .title_bottom(Line::styled(" esc close ", fg(p.focus)).right_aligned());
+        .title(Line::styled(title, bold().fg(p.focus)))
+        .title_bottom(footer.right_aligned());
     let visible = place.body.height as usize;
     if lines.len() > visible {
         block = block.title_bottom(Line::styled(

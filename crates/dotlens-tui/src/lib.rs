@@ -89,6 +89,8 @@ pub fn run(ctx: &Context, theme: Option<Theme>) -> Result<(), Error> {
                         listing: ctx.list_home(dir.as_ref()).map_err(|err| err.to_string()),
                         dir,
                     },
+                    // No key opens a plan yet, so there's nothing to apply.
+                    Request::Apply => continue,
                 };
                 app.update(msg);
             }

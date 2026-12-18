@@ -11,27 +11,41 @@ use crate::app::{App, Panel, UndecidedRow};
 use crate::theme::Palette;
 use crate::ui::{bold, fg, row_text};
 
-/// One line of the pane: prose wraps, a diff line is cut at the edge.
-struct PaneLine {
+/// One line of the pane or a dialog: prose wraps, a diff line is cut at the edge.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PaneLine {
     line: Line<'static>,
     wraps: bool,
 }
 
-fn prose(line: impl Into<Line<'static>>) -> PaneLine {
+pub(crate) fn prose(line: impl Into<Line<'static>>) -> PaneLine {
     PaneLine {
         line: line.into(),
         wraps: true,
     }
 }
 
-fn blank() -> PaneLine {
+pub(crate) fn blank() -> PaneLine {
     prose("")
+}
+
+/// A line that's never wrapped: a diff's, or a file list's.
+pub(crate) fn cut(line: impl Into<Line<'static>>) -> PaneLine {
+    PaneLine {
+        line: line.into(),
+        wraps: false,
+    }
 }
 
 /// The pane's title and its lines at `width` cells, prose wrapped.
 pub(crate) fn lines(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     let (title, lines) = content(app);
-    let lines = lines
+    (title, flow(lines, width))
+}
+
+/// Lines at `width` cells: prose wrapped, the rest as they are.
+pub(crate) fn flow(lines: impl IntoIterator<Item = PaneLine>, width: u16) -> Vec<Line<'static>> {
+    lines
         .into_iter()
         .flat_map(|line| {
             if line.wraps {
@@ -40,8 +54,7 @@ pub(crate) fn lines(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
                 vec![line.line]
             }
         })
-        .collect();
-    (title, lines)
+        .collect()
 }
 
 /// Wraps a line at spaces to `width` cells, keeping each word's style. A line that starts with
@@ -341,7 +354,6 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
 
 fn diff_lines(p: &Palette, diff: &FileDiff, indent: &str) -> Vec<PaneLine> {
     let mut lines = Vec::new();
-    let cut = |line: Line<'static>| PaneLine { line, wraps: false };
     match (&diff.old, &diff.new) {
         (Side::Text { mode: old }, Side::Text { mode: new }) if old != new => {
             lines.push(prose(Line::styled(
