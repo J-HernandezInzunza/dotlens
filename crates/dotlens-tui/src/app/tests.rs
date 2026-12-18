@@ -1,0 +1,397 @@
+use dotlens_core::Theme;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::*;
+use crate::fixture;
+
+fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+#[test]
+fn starts_on_the_first_panel_with_rows() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    assert_eq!(app.focus, Panel::Capture);
+
+    let mut data = fixture::scenario();
+    data.overview.capture.clear();
+    let app = App::new(data, Theme::Dark);
+    assert_eq!(app.focus, Panel::Restore);
+
+    let app = App::new(fixture::quiet(), Theme::Dark);
+    assert_eq!(app.focus, Panel::Capture);
+}
+
+#[test]
+fn q_quits() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    assert!(!app.quit);
+    app.update(key(KeyCode::Char('q')));
+    assert!(app.quit);
+}
+
+#[test]
+fn undecided_lists_files_then_folders_open_and_suggestions_folded() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let rows: Vec<String> = app
+        .undecided_rows()
+        .iter()
+        .map(|row| match row {
+            UndecidedRow::File { row, inside } => format!("file {} {inside}", row.file.path),
+            UndecidedRow::Folder { group, open } => {
+                format!(
+                    "folder {} {open}",
+                    app.data.overview.undecided[*group].folder.as_ref().unwrap()
+                )
+            }
+            UndecidedRow::Suggested { index, open } => {
+                format!("suggested {} {open}", app.data.suggested[*index].folder)
+            }
+            UndecidedRow::SuggestedFile { path } => format!("suggested file {path}"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "file ~/.config/herdr/keys.toml false",
+            "folder ~/.config/herdr/themes true",
+            "file ~/.config/herdr/themes/dawn.toml true",
+            "file ~/.config/herdr/themes/dusk.toml true",
+            "suggested ~/.claude/commands false",
+        ]
+    );
+}
+
+fn ctrl(c: char) -> Msg {
+    Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+fn press(app: &mut App, keys: &str) {
+    for c in keys.chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+}
+
+fn app() -> App {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    app
+}
+
+#[test]
+fn number_keys_focus_panels() {
+    let mut app = app();
+    for (k, panel) in ['2', '3', '4', '1'].into_iter().zip([
+        Panel::Restore,
+        Panel::Conflicts,
+        Panel::Undecided,
+        Panel::Capture,
+    ]) {
+        press(&mut app, &k.to_string());
+        assert_eq!((app.focus, app.diff), (panel, false), "{k}");
+    }
+}
+
+#[test]
+fn tab_cycles_through_the_panels_and_the_diff() {
+    let mut app = app();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        app.update(key(KeyCode::Tab));
+        seen.push((app.focus, app.diff));
+    }
+    assert_eq!(
+        seen,
+        [
+            (Panel::Restore, false),
+            (Panel::Conflicts, false),
+            (Panel::Undecided, false),
+            (Panel::Undecided, true),
+            (Panel::Capture, false),
+        ]
+    );
+    // Back from Capture: the pane, still showing Capture's file, then Undecided.
+    app.update(key(KeyCode::BackTab));
+    assert_eq!((app.focus, app.diff), (Panel::Capture, true));
+    app.update(key(KeyCode::BackTab));
+    assert_eq!((app.focus, app.diff), (Panel::Undecided, false));
+}
+
+#[test]
+fn j_and_k_move_within_the_panel() {
+    let mut app = app();
+    press(&mut app, "2");
+    press(&mut app, "j");
+    assert_eq!(app.selected[1], 1);
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.selected[1], 2, "stops at the last row");
+    press(&mut app, "k");
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.selected[1], 0, "stops at the first row");
+    press(&mut app, "G");
+    assert_eq!(app.selected[1], 2);
+    press(&mut app, "g");
+    assert_eq!(app.selected[1], 0);
+}
+
+#[test]
+fn enter_and_0_focus_the_diff_and_esc_goes_back() {
+    let mut app = app();
+    app.update(key(KeyCode::Enter));
+    assert_eq!((app.focus, app.diff), (Panel::Capture, true));
+    app.update(key(KeyCode::Esc));
+    assert_eq!((app.focus, app.diff), (Panel::Capture, false));
+    press(&mut app, "0");
+    assert!(app.diff);
+    press(&mut app, "3");
+    assert_eq!((app.focus, app.diff), (Panel::Conflicts, false));
+}
+
+#[test]
+fn enter_on_an_undecided_folder_folds_it_and_stays() {
+    let mut app = app();
+    press(&mut app, "4j");
+    assert!(matches!(
+        app.undecided_rows()[1],
+        UndecidedRow::Folder { open: true, .. }
+    ));
+    app.update(key(KeyCode::Enter));
+    assert!(!app.diff);
+    assert_eq!(app.selected[3], 1);
+    assert_eq!(app.len(Panel::Undecided), 3, "its two files are hidden");
+    // The suggested folder is now the third row; enter opens it.
+    press(&mut app, "j");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.len(Panel::Undecided), 5);
+    assert!(matches!(
+        app.undecided_rows()[3],
+        UndecidedRow::SuggestedFile { .. }
+    ));
+}
+
+#[test]
+fn the_diff_scrolls_within_its_lines() {
+    let mut app = app();
+    // A pane 4 lines high for a diff of 6 lines: Restore's first file.
+    app.update(Msg::Resize {
+        width: 100,
+        height: 10,
+    });
+    press(&mut app, "2J");
+    assert_eq!(app.diff_scroll, 1);
+    for _ in 0..5 {
+        press(&mut app, "J");
+    }
+    assert_eq!(app.diff_scroll, 2, "stops with the last line at the bottom");
+    press(&mut app, "KKK");
+    assert_eq!(app.diff_scroll, 0);
+    app.update(ctrl('d'));
+    assert_eq!(app.diff_scroll, 2);
+    app.update(ctrl('u'));
+    assert_eq!(app.diff_scroll, 0);
+    // In the diff, j and k scroll it.
+    press(&mut app, "0j");
+    assert_eq!(app.diff_scroll, 1);
+    // Choosing another row starts its diff at the top.
+    app.update(key(KeyCode::Esc));
+    press(&mut app, "j");
+    assert_eq!(app.diff_scroll, 0);
+    // So does going to another panel.
+    press(&mut app, "kJ1");
+    assert_eq!(app.diff_scroll, 0);
+}
+
+#[test]
+fn a_long_panel_scrolls_to_keep_the_selection_in_view_and_stays_put_going_back() {
+    let mut app = app();
+    // At 18 rows high, focused Undecided shows 3 of its 5 rows.
+    app.update(Msg::Resize {
+        width: 100,
+        height: 18,
+    });
+    press(&mut app, "4");
+    let visible = app.visible_rows(Panel::Undecided);
+    assert!(visible < 5, "{visible}");
+    press(&mut app, "G");
+    assert_eq!(app.offset[3], 5 - visible);
+    press(&mut app, "k");
+    assert_eq!(
+        app.offset[3],
+        5 - visible,
+        "moving up inside the view keeps it"
+    );
+    press(&mut app, "g");
+    assert_eq!(app.offset[3], 0);
+}
+
+fn click(column: u16, row: u16) -> Msg {
+    Msg::Click { column, row }
+}
+
+#[test]
+fn a_click_on_a_row_focuses_its_panel_and_selects_it() {
+    let mut app = app();
+    // At 100x30 with Capture focused, Restore's rows are lines 13 to 15.
+    app.update(click(5, 14));
+    assert_eq!((app.focus, app.diff), (Panel::Restore, false));
+    assert_eq!(app.selected[1], 1);
+    // A click on a panel's border focuses it without moving its selection.
+    app.update(click(5, 1));
+    assert_eq!(app.focus, Panel::Capture);
+    assert_eq!(app.selected[0], 0);
+}
+
+#[test]
+fn a_click_on_the_pane_focuses_the_diff() {
+    let mut app = app();
+    app.update(click(60, 10));
+    assert_eq!((app.focus, app.diff), (Panel::Capture, true));
+}
+
+#[test]
+fn a_second_click_on_a_folder_folds_it() {
+    let mut app = app();
+    // Undecided's folder row at line 22 while Capture is focused.
+    app.update(click(5, 22));
+    assert_eq!((app.focus, app.selected[3]), (Panel::Undecided, 1));
+    assert_eq!(app.len(Panel::Undecided), 5);
+    // Focused, Undecided takes the spare height: its rows start at line 14.
+    app.update(click(5, 15));
+    assert_eq!(app.len(Panel::Undecided), 3);
+}
+
+#[test]
+fn the_wheel_scrolls_what_is_under_the_pointer() {
+    let mut app = app();
+    app.update(Msg::Wheel {
+        column: 5,
+        row: 14,
+        down: true,
+    });
+    assert_eq!(app.selected[1], 1, "Restore's selection moves");
+    assert_eq!(app.focus, Panel::Capture, "focus stays");
+    app.update(Msg::Resize {
+        width: 100,
+        height: 10,
+    });
+    press(&mut app, "2g");
+    app.update(Msg::Wheel {
+        column: 60,
+        row: 5,
+        down: true,
+    });
+    assert_eq!(app.diff_scroll, 2, "three lines, kept within the diff");
+}
+
+#[test]
+fn hints_name_only_keys_that_work_here() {
+    let mut app = app();
+    assert_eq!(app.hints(), [("enter", "view diff")]);
+    press(&mut app, "4j");
+    assert_eq!(app.hints(), [("enter", "hide files")]);
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.hints(), [("enter", "show files")]);
+    press(&mut app, "0");
+    assert_eq!(
+        app.hints(),
+        [
+            ("j/k", "scroll"),
+            ("ctrl-d/u", "page"),
+            ("esc", "back to the list")
+        ]
+    );
+    let mut quiet = App::new(fixture::quiet(), Theme::Dark);
+    assert!(quiet.hints().is_empty());
+    quiet.update(key(KeyCode::Tab));
+    assert!(quiet.hints().is_empty());
+    assert_eq!(
+        app.global_hints(),
+        [
+            ("1-4", "panels"),
+            ("tab", "next"),
+            ("?", "keys, setup"),
+            ("q", "quit"),
+            ("+", "track more")
+        ]
+    );
+}
+
+#[test]
+fn question_mark_opens_the_keys_and_esc_or_question_mark_closes_them() {
+    let mut app = app();
+    press(&mut app, "?");
+    assert!(matches!(app.dialog, Some(Dialog::Keys { .. })));
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+    press(&mut app, "??");
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn keys_under_a_dialog_stay_in_it() {
+    let mut app = app();
+    press(&mut app, "?2j");
+    assert_eq!(app.focus, Panel::Capture, "2 didn't reach the panels");
+    assert_eq!(app.selected[0], 0);
+    press(&mut app, "q");
+    assert!(app.quit, "q quits from anywhere");
+}
+
+#[test]
+fn the_keys_scroll_within_their_lines() {
+    let mut app = app();
+    app.update(Msg::Resize {
+        width: 100,
+        height: 14,
+    });
+    press(&mut app, "?");
+    press(&mut app, "j");
+    assert_eq!(app.dialog, Some(Dialog::Keys { scroll: 1 }));
+    for _ in 0..200 {
+        press(&mut app, "j");
+    }
+    let Some(Dialog::Keys { scroll }) = app.dialog else {
+        panic!()
+    };
+    assert!(scroll > 1 && scroll < 100, "{scroll}");
+    press(&mut app, "g");
+    assert_eq!(app.dialog, Some(Dialog::Keys { scroll: 0 }));
+}
+
+#[test]
+fn a_click_outside_a_dialog_closes_it_and_inside_does_nothing() {
+    let mut app = app();
+    press(&mut app, "?");
+    app.update(click(50, 15));
+    assert!(app.dialog.is_some());
+    app.update(click(0, 0));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.focus, Panel::Capture, "the click only closed it");
+}
+
+#[test]
+fn the_keys_hints() {
+    let mut app = app();
+    press(&mut app, "?");
+    assert_eq!(app.hints(), [("j/k", "scroll"), ("esc", "close")]);
+    assert!(app.global_hints().is_empty());
+}
+
+#[test]
+fn below_80_columns_a_click_under_the_lists_focuses_the_diff() {
+    let mut app = app();
+    app.update(Msg::Resize {
+        width: 64,
+        height: 24,
+    });
+    // 20 rows between header and notice: the lists take 11, the diff the 9 below.
+    app.update(click(30, 15));
+    assert!(app.diff);
+    app.update(click(30, 3));
+    assert_eq!((app.focus, app.diff), (Panel::Capture, false));
+}

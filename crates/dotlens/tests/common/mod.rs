@@ -28,7 +28,8 @@ pub fn run_cli(env: &Env, cwd: &Path, args: &[&str], answers: Option<&str>, root
         input: &mut input,
         interactive: answers.is_some(),
     };
-    let result = run(cli, env.clone(), cwd, &mut terminal);
+    let command = cli.command.expect("tests name a command");
+    let result = run(command, env.clone(), cwd, &mut terminal);
     let redact = |text: String| text.replace(&root.display().to_string(), "[tmp]");
     Run {
         out: redact(String::from_utf8(out).unwrap()),

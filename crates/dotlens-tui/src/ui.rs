@@ -1,0 +1,584 @@
+//! Draws the `App` into a frame: header, the four panels, the right pane, the notice line and
+//! two rows of key hints. Reads the state; never changes it.
+
+use dotlens_core::view::Upstream;
+use dotlens_core::{Row, State};
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Widget};
+
+use crate::app::{App, NoticeKind, Panel, UndecidedRow};
+use crate::dialog;
+use crate::layout::{self, Areas};
+use crate::pane;
+use crate::theme::Palette;
+
+pub(crate) fn draw(app: &App, frame: &mut Frame) {
+    let Some(areas) = layout::areas(app, frame.area()) else {
+        return;
+    };
+    let screen = frame.area();
+    let buf = frame.buffer_mut();
+    header(app, buf, areas.header);
+    match layout::tree(screen) {
+        Some(tree_areas) if app.tree.is_some() => tree::draw(app, buf, tree_areas),
+        _ => {
+            panels(app, buf, &areas);
+            pane(app, buf, areas.pane);
+        }
+    }
+    notice(app, buf, areas.notice);
+    hints(app, buf, areas.hints);
+    dialog::draw(app, buf, screen);
+}
+
+pub(crate) fn bold() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+
+pub(crate) fn fg(color: Color) -> Style {
+    Style::new().fg(color)
+}
+
+fn width(spans: &[Span]) -> u16 {
+    spans.iter().map(|s| s.width() as u16).sum()
+}
+
+fn header(app: &App, buf: &mut Buffer, area: Rect) {
+    let p = &app.palette;
+    let header = &app.data.overview.header;
+    let profiles: Vec<&str> = header.profiles.iter().map(|p| p.as_str()).collect();
+    let names = profiles.join(", ");
+    let long = vec![
+        Span::styled(" dotlens ", bold().fg(Color::Black).bg(p.focus)),
+        Span::styled("  this machine: ", fg(p.muted)),
+        Span::styled(header.machine.to_string(), bold()),
+        Span::styled(
+            if profiles.len() == 1 {
+                " · profile: "
+            } else {
+                " · profiles: "
+            },
+            fg(p.muted),
+        ),
+        Span::styled(names.clone(), bold()),
+    ];
+    // Tight: the labels go before the names or the counts do.
+    let compact = vec![
+        Span::styled(" dotlens ", bold().fg(Color::Black).bg(p.focus)),
+        Span::raw("  "),
+        Span::styled(header.machine.to_string(), bold()),
+        Span::styled(" · ", fg(p.muted)),
+        Span::styled(names, bold()),
+    ];
+    let in_sync = match app.data.overview.in_sync.len() {
+        1 => " · 1 file in sync ".to_string(),
+        n => format!(" · {n} files in sync "),
+    };
+    // Counts of commits, not files: the panels list files.
+    let ahead = |up: Upstream, short: bool| {
+        let style = if up.ahead > 0 {
+            bold().fg(p.key)
+        } else {
+            fg(p.muted)
+        };
+        let text = match (short, up.ahead) {
+            (true, n) => format!("↑{n}"),
+            (false, 0) => "no commits to push".to_string(),
+            (false, 1) => "↑1 commit to push".to_string(),
+            (false, n) => format!("↑{n} commits to push"),
+        };
+        Span::styled(text, style)
+    };
+    let behind = |up: Upstream, short: bool| {
+        let style = if up.behind > 0 {
+            bold().fg(p.key)
+        } else {
+            fg(p.muted)
+        };
+        let text = match (short, up.behind) {
+            (true, n) => format!("↓{n}"),
+            (false, 0) => "none to pull".to_string(),
+            (false, n) => format!("↓{n} to pull"),
+        };
+        Span::styled(text, style)
+    };
+    let forms: Vec<Vec<Span>> = match app.data.upstream {
+        Some(up) => [false, true]
+            .into_iter()
+            .map(|short| {
+                vec![
+                    ahead(up, short),
+                    Span::styled(if short { " " } else { " · " }, fg(p.muted)),
+                    behind(up, short),
+                    Span::styled(in_sync.clone(), fg(p.muted)),
+                ]
+            })
+            .collect(),
+        None => vec![vec![Span::styled(
+            format!("not shared yet{in_sync}"),
+            fg(p.muted),
+        )]],
+    };
+    // The long forms when they fit, then the short counts, then the compact names; with no
+    // room for even those, no counts.
+    let fits =
+        |left: &[Span], right: &[Span]| area.width.saturating_sub(width(right)) > width(left) + 1;
+    let choice = forms
+        .iter()
+        .find(|form| fits(&long, form))
+        .map(|form| (long.clone(), form))
+        .or_else(|| {
+            forms
+                .last()
+                .filter(|form| fits(&compact, form))
+                .map(|form| (compact.clone(), form))
+        });
+    let (left, right) = match choice {
+        Some((left, right)) => (left, Some(right.clone())),
+        None => (long, None),
+    };
+    Line::from(left).render(area, buf);
+    if let Some(form) = right {
+        let w = width(&form);
+        Line::from(form).render(
+            Rect {
+                x: area.right() - w,
+                width: w,
+                ..area
+            },
+            buf,
+        );
+    }
+}
+
+fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
+    let p = &app.palette;
+    for (panel, rect) in Panel::ALL.into_iter().zip(areas.panels) {
+        if rect.is_empty() {
+            continue;
+        }
+        let focused = app.focus == panel && !app.diff;
+        let count = match panel {
+            Panel::Undecided => {
+                let (new, suggested) = app.undecided_counts();
+                let parts: Vec<String> = [(new, "new"), (suggested, "suggested")]
+                    .into_iter()
+                    .filter(|(n, _)| *n > 0)
+                    .map(|(n, what)| format!("{n} {what}"))
+                    .collect();
+                if parts.is_empty() {
+                    "0".to_string()
+                } else {
+                    parts.join(" · ")
+                }
+            }
+            _ => app.len(panel).to_string(),
+        };
+        let title = format!(" {} {} ({count}) ", panel.index() + 1, panel.title());
+        let len = app.len(panel);
+        let inner = layout::inner(rect);
+        let visible = inner.height as usize;
+        let offset = app.offset[panel.index()];
+        let selected = app.selected[panel.index()];
+        let mut block = framed(p, focused, title, rect.width);
+        if len > visible && visible > 0 {
+            block = block.title_bottom(
+                Line::styled(
+                    format!(" {}–{} of {len} ", offset + 1, (offset + visible).min(len)),
+                    fg(if focused { p.focus } else { p.muted }),
+                )
+                .right_aligned(),
+            );
+        }
+        block.render(rect, buf);
+        if len == 0 {
+            let empty = match panel {
+                Panel::Capture => "Nothing to capture.",
+                Panel::Restore => "Nothing to restore.",
+                Panel::Conflicts => "No conflicts.",
+                Panel::Undecided => "Nothing new to track.",
+            };
+            Span::styled(empty, fg(p.muted)).render(
+                Rect {
+                    x: inner.x + 1,
+                    width: inner.width.saturating_sub(1),
+                    height: inner.height.min(1),
+                    ..inner
+                },
+                buf,
+            );
+            continue;
+        }
+        let lines: Vec<RowText> = match panel {
+            Panel::Undecided => app
+                .undecided_rows()
+                .iter()
+                .map(|row| undecided_text(app, row))
+                .collect(),
+            _ => app.rows(panel).iter().map(|row| row_text(p, row)).collect(),
+        };
+        for (k, line) in lines.iter().skip(offset).take(visible).enumerate() {
+            let at = Rect {
+                y: inner.y + k as u16,
+                height: 1,
+                ..inner
+            };
+            draw_row(p, buf, at, line, offset + k == selected, focused);
+        }
+    }
+}
+
+/// A rounded box, its border and title in the focus color when focused. A title too long for
+/// the box is cut, ending in "…".
+pub(crate) fn framed(p: &Palette, focused: bool, title: String, width: u16) -> Block<'static> {
+    let room = width.saturating_sub(2) as usize;
+    let title = if title.chars().count() > room && room >= 2 {
+        let kept: String = title.chars().take(room - 2).collect();
+        format!("{kept}… ")
+    } else {
+        title
+    };
+    let (border, title_style) = if focused {
+        (bold().fg(p.focus), bold().fg(p.focus))
+    } else {
+        (fg(p.border), bold().fg(Color::Reset))
+    };
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(Line::styled(title, title_style))
+}
+
+/// A row's parts: the mark, a fold arrow or indent, the path, and the note at the right edge.
+pub(crate) struct RowText {
+    lead: &'static str,
+    lead_color: Color,
+    /// Never cut, unlike the path after it.
+    prefix: &'static str,
+    label: String,
+    pub note: String,
+    /// The note without its detail, for a tight row.
+    short: String,
+    note_color: Color,
+}
+
+/// Where the other side's change came from: a machine, or the data repo when it was this
+/// machine's own commit.
+fn there(row: &Row) -> String {
+    match &row.file.changed_by {
+        Some(machine) => format!("on {machine}"),
+        None => "in the repo".into(),
+    }
+}
+
+pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
+    let mode = |mode_only: bool| if mode_only { "mode " } else { "" };
+    let (note, short, note_color) = match row.file.state {
+        State::ChangedHere { mode_only } => {
+            let note = format!("{}changed here", mode(mode_only));
+            (note.clone(), note, p.capture)
+        }
+        State::DeletedHere => ("deleted here".into(), "deleted".into(), p.gone),
+        State::Untracked => ("new".into(), "new".into(), p.fresh),
+        State::ChangedThere { mode_only } => (
+            format!("{}changed {}", mode(mode_only), there(row)),
+            format!("{}changed", mode(mode_only)),
+            p.restore,
+        ),
+        State::DeletedThere => (format!("deleted {}", there(row)), "deleted".into(), p.gone),
+        State::MissingHere => ("not here yet".into(), "not here".into(), p.restore),
+        State::Conflict {
+            first_sync: true, ..
+        } => (
+            "differs · first sync here".into(),
+            "differs".into(),
+            p.conflict,
+        ),
+        State::Conflict { mode_only, .. } => (
+            format!("{}changed here and {}", mode(mode_only), there(row)),
+            "both sides".into(),
+            p.conflict,
+        ),
+        State::Clean { .. } => ("in sync".into(), "in sync".into(), p.muted),
+    };
+    RowText {
+        lead: "  ",
+        lead_color: p.mark,
+        prefix: "",
+        label: row.file.path.to_string(),
+        note,
+        short,
+        note_color,
+    }
+}
+
+fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
+    let p = &app.palette;
+    let fold = |open: bool| if open { "▾ " } else { "▸ " };
+    let name = |path: &dotlens_core::HomePath| {
+        let path = path.to_string();
+        path.rsplit('/').next().unwrap_or(&path).to_string()
+    };
+    const INSIDE: &str = "    ";
+    let (prefix, label, note, short, note_color) = match *row {
+        UndecidedRow::File { row, inside: true } => (
+            INSIDE,
+            name(&row.file.path),
+            "new".into(),
+            "new".into(),
+            p.muted,
+        ),
+        UndecidedRow::File { row, inside: false } => (
+            "",
+            row.file.path.to_string(),
+            "new".into(),
+            "new".into(),
+            p.muted,
+        ),
+        UndecidedRow::Folder { group, open } => {
+            let group = &app.data.overview.undecided[group];
+            let folder = group.folder.as_ref().expect("a folder group");
+            let note = format!("{} new", group.files.len());
+            (
+                fold(open),
+                format!("{folder}/"),
+                note.clone(),
+                note,
+                p.fresh,
+            )
+        }
+        UndecidedRow::Suggested { index, open } => {
+            let suggested = &app.data.suggested[index];
+            (
+                fold(open),
+                format!("{}/", suggested.folder),
+                format!("{} files · suggested", suggested.files.len()),
+                "suggested".into(),
+                p.muted,
+            )
+        }
+        UndecidedRow::SuggestedFile { path } => (
+            INSIDE,
+            name(path),
+            "suggested".into(),
+            "suggested".into(),
+            p.muted,
+        ),
+    };
+    RowText {
+        lead: "  ",
+        lead_color: p.mark,
+        prefix,
+        label,
+        note,
+        short,
+        note_color,
+    }
+}
+
+fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bool, focused: bool) {
+    let highlight = selected && focused;
+    let over = |style: Style| {
+        if highlight {
+            style.fg(p.selected_fg).bg(p.selected_bg)
+        } else {
+            style
+        }
+    };
+    if highlight {
+        buf.set_style(at, Style::new().bg(p.selected_bg));
+    }
+    let label_style = over(if selected && !focused {
+        bold()
+    } else {
+        Style::new()
+    });
+    // The selected row is marked besides its color, for terminals and eyes without it.
+    let lead = if highlight && row.lead == "  " {
+        "› "
+    } else {
+        row.lead
+    };
+    buf.set_stringn(at.x, at.y, lead, 2, over(bold().fg(row.lead_color)));
+    buf.set_string(at.x + 2, at.y, row.prefix, label_style);
+    let x = at.x + 2 + row.prefix.chars().count() as u16;
+    let label_len = row.label.chars().count();
+    // The note sits one cell in from the right edge; the path gets the rest. When the whole
+    // path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,
+    // then the note goes and the path takes the line.
+    let place = |note: &str| {
+        let note_x = at.right().saturating_sub(1 + note.chars().count() as u16);
+        (note_x, note_x.saturating_sub(1 + x) as usize)
+    };
+    let (long_x, long_room) = place(&row.note);
+    let (short_x, short_room) = place(&row.short);
+    let chosen = if long_room >= label_len {
+        Some((long_x, long_room, &row.note))
+    } else if short_room >= label_len.min(12) {
+        Some((short_x, short_room, &row.short))
+    } else {
+        None
+    };
+    match chosen {
+        Some((note_x, room, note)) => {
+            buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
+            buf.set_string(note_x, at.y, note, over(fg(row.note_color)));
+        }
+        None => {
+            let room = at.right().saturating_sub(1 + x) as usize;
+            buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
+        }
+    }
+}
+
+/// Cuts a path from the left so the file name stays, at a folder boundary when there is one:
+/// `…/herdr/config.toml`.
+pub(crate) fn fit_path(path: &str, max: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max {
+        return path.to_string();
+    }
+    if max <= 1 {
+        return "…".chars().take(max).collect();
+    }
+    let tail: String = chars[chars.len() - (max - 1)..].iter().collect();
+    match tail.find('/') {
+        Some(slash) if slash < tail.len() - 1 => format!("…{}", &tail[slash..]),
+        _ => format!("…{tail}"),
+    }
+}
+
+/// The selected row's diff or description, scrolled; framed in the focus color when focused.
+fn pane(app: &App, buf: &mut Buffer, area: Rect) {
+    let p = &app.palette;
+    let text = layout::pane_text(area);
+    let (title, lines) = pane::lines(app, text.width);
+    let visible = text.height as usize;
+    let mut block = framed(p, app.diff, title, area.width);
+    if lines.len() > visible {
+        block = block.title_bottom(
+            Line::styled(
+                format!(
+                    " {}–{} of {} ",
+                    app.diff_scroll + 1,
+                    (app.diff_scroll + visible).min(lines.len()),
+                    lines.len()
+                ),
+                fg(if app.diff { p.focus } else { p.muted }),
+            )
+            .right_aligned(),
+        );
+    }
+    block.render(area, buf);
+    for (k, line) in lines
+        .into_iter()
+        .skip(app.diff_scroll)
+        .take(visible)
+        .enumerate()
+    {
+        line.render(
+            Rect {
+                y: text.y + k as u16,
+                height: 1,
+                ..text
+            },
+            buf,
+        );
+    }
+}
+
+fn notice(app: &App, buf: &mut Buffer, area: Rect) {
+    let p = &app.palette;
+    let Some(notice) = &app.notice else {
+        return;
+    };
+    let (glyph, color) = match notice.kind {
+        NoticeKind::Done => ("✓ ", p.ok),
+        NoticeKind::Error => ("✗ ", p.error),
+        NoticeKind::Info => ("↻ ", p.info),
+    };
+    let mut spans = vec![
+        Span::styled(glyph, bold().fg(color)),
+        Span::styled(notice.text.clone(), fg(color)),
+    ];
+    if let Some(warning) = &notice.warning {
+        spans.push(Span::styled(format!(" · {warning}"), fg(p.conflict)));
+    }
+    Line::from(spans).render(
+        Rect {
+            x: area.x + 1,
+            width: area.width.saturating_sub(2),
+            ..area
+        },
+        buf,
+    );
+}
+
+/// The focused panel's keys, then the keys that work everywhere. Labels pad to one width so
+/// the keys line up; a row that doesn't fit drops hints from its end, never cutting a key.
+fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
+    let p = &app.palette;
+    let names = [
+        "Capture",
+        "Restore",
+        "Conflicts",
+        "Undecided",
+        "Diff",
+        "Global",
+        "Tree",
+    ];
+    let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
+    let here = if app.dialog.is_some() {
+        "Keys"
+    } else if app.tree.is_some() {
+        "Tree"
+    } else if app.diff {
+        "Diff"
+    } else {
+        app.focus.title()
+    };
+    let rows = [(here, app.hints()), ("Global", app.global_hints())];
+    for ((name, mut hints), area) in rows.into_iter().zip(rows_at) {
+        let label = format!("{:<pad$}", format!("{name}:"));
+        let room = area.width.saturating_sub(2) as usize;
+        let len = |hints: &[(&str, &str)]| {
+            label.len()
+                + hints
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (key, what))| if i > 0 { 3 } else { 0 } + key.chars().count() + 1 + what.chars().count())
+                    .sum::<usize>()
+        };
+        while hints.len() > 1 && len(&hints) > room {
+            hints.pop();
+        }
+        if hints.is_empty() {
+            continue;
+        }
+        let mut spans = vec![Span::styled(label, fg(p.muted))];
+        for (i, (key, what)) in hints.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", fg(p.muted)));
+            }
+            spans.push(Span::styled(key.to_string(), bold().fg(p.key)));
+            spans.push(Span::raw(format!(" {what}")));
+        }
+        Line::from(spans).render(
+            Rect {
+                x: area.x + 1,
+                width: area.width.saturating_sub(2),
+                ..area
+            },
+            buf,
+        );
+    }
+}
+
+mod tree;
+
+#[cfg(test)]
+mod tests;

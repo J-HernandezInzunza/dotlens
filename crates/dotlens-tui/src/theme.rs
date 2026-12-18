@@ -1,0 +1,76 @@
+//! Colors by role. Both themes pick from the terminal's 16 named colors, so the terminal's own
+//! palette decides the exact shades.
+
+use dotlens_core::Theme;
+use ratatui::style::Color;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Palette {
+    pub border: Color,
+    pub focus: Color,
+    pub selected_bg: Color,
+    pub selected_fg: Color,
+    pub muted: Color,
+    /// Only keys are blue.
+    pub key: Color,
+    pub capture: Color,
+    pub restore: Color,
+    pub conflict: Color,
+    pub fresh: Color,
+    pub gone: Color,
+    pub added: Color,
+    pub removed: Color,
+    pub hunk: Color,
+    pub ok: Color,
+    pub error: Color,
+    pub info: Color,
+    pub mark: Color,
+}
+
+impl Palette {
+    pub(crate) fn of(theme: Theme) -> Palette {
+        use Color::*;
+        match theme {
+            Theme::Dark => Palette {
+                border: DarkGray,
+                focus: LightGreen,
+                selected_bg: Blue,
+                selected_fg: White,
+                muted: DarkGray,
+                key: LightBlue,
+                capture: Yellow,
+                restore: LightCyan,
+                conflict: LightMagenta,
+                fresh: LightGreen,
+                gone: LightRed,
+                added: Green,
+                removed: Red,
+                hunk: Cyan,
+                ok: LightGreen,
+                error: LightRed,
+                info: LightCyan,
+                mark: LightYellow,
+            },
+            Theme::Light => Palette {
+                border: DarkGray,
+                focus: Green,
+                selected_bg: Blue,
+                selected_fg: White,
+                muted: DarkGray,
+                key: Blue,
+                capture: Yellow,
+                restore: Cyan,
+                conflict: Magenta,
+                fresh: Green,
+                gone: Red,
+                added: Green,
+                removed: Red,
+                hunk: Cyan,
+                ok: Green,
+                error: Red,
+                info: Cyan,
+                mark: Yellow,
+            },
+        }
+    }
+}

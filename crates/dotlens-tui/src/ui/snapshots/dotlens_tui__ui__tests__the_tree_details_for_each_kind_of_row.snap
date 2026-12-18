@@ -1,0 +1,70 @@
+---
+source: crates/dotlens-tui/src/ui/tests.rs
+assertion_line: 127
+expression: "all.join(\"\\n\\n\")"
+---
+[~/.claude/]
+Tracked with the claude recipe:
+dotlens's built-in setup for this app's
+folder, saying what to take and what to
+leave out.
+`dotlens rules claude` in a shell lists
+it.
+
+  .credentials.json  credentials · left out
+  CLAUDE.md
+  commands/
+  settings.json
+  skills/
+  statusline.sh  script
+
+Holds 1 script: statusline.sh. Scripts
+sync as they are to every machine that
+uses its profile. Read them first.
+
+[~/.claude/.credentials.json]
+dotlens always leaves this out (built-in
+list: credentials).
+No setting overrides it; `dotlens rules`
+in a shell shows the lists.
+
+[~/.claude/CLAUDE.md]
+Tracked as part of ~/.claude/.
+
+[~/.claude/commands/]
+The recipe for ~/.claude/ suggests this
+folder: it holds plain config.
+Nothing in it is tracked until you
+choose.
+
+enter opens it
+
+[~/.claude/settings.json]
+Tracked as part of ~/.claude/.
+
+[~/.claude/skills/]
+Not tracked: ~/.claude/'s lists leave it
+out.
+
+enter opens it
+
+[~/.claude/statusline.sh]
+Tracked as part of ~/.claude/.
+
+A script: it syncs as it is to every
+machine that uses its profile.
+
+[~/.config/]
+Not tracked itself; it holds tracked
+files.
+
+enter opens it
+
+[~/.gitconfig]
+Tracked, as its own entry.
+
+[~/.npmrc]
+Tracked, as its own entry.
+
+[~/.zshrc]
+Tracked, as its own entry.

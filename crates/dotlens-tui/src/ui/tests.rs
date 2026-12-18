@@ -1,0 +1,162 @@
+use dotlens_core::Theme;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+
+use crate::app::{App, Notice, NoticeKind};
+use crate::fixture;
+
+fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| super::draw(app, frame)).unwrap();
+    terminal
+}
+
+#[test]
+fn the_main_screen_at_100_by_30() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn the_main_screen_at_80_by_24() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    insta::assert_snapshot!(screen(&app, 80, 24).backend());
+}
+
+#[test]
+fn the_dark_theme_colors() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    insta::assert_debug_snapshot!(screen(&app, 100, 30).backend().buffer());
+}
+
+#[test]
+fn the_light_theme_colors() {
+    let app = App::new(fixture::scenario(), Theme::Light);
+    insta::assert_debug_snapshot!(screen(&app, 100, 30).backend().buffer());
+}
+
+#[test]
+fn nothing_to_do_and_no_upstream() {
+    let app = App::new(fixture::quiet(), Theme::Dark);
+    insta::assert_snapshot!(screen(&app, 80, 24).backend());
+}
+
+#[test]
+fn a_notice_above_the_hints() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.notice = Some(Notice {
+        kind: NoticeKind::Done,
+        text: "Captured 2 files".into(),
+        warning: Some("1 left out (secret)".into()),
+    });
+    let terminal = screen(&app, 100, 30);
+    let row: String = (0..100)
+        .map(|x| terminal.backend().buffer()[(x, 27)].symbol().to_string())
+        .collect();
+    assert_eq!(row.trim_end(), " ✓ Captured 2 files · 1 left out (secret)");
+}
+
+#[test]
+fn notes_drop_their_detail_before_a_path_is_cut() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let terminal = screen(&app, 80, 24);
+    let row = |y: u16| -> String {
+        (0..32)
+            .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+            .collect()
+    };
+    // At 80 columns the conflict row can't hold "changed here and on laptop" beside ~/.zshrc.
+    let conflict = (0..24).map(row).find(|r| r.contains("~/.zshrc")).unwrap();
+    assert!(conflict.contains("both sides"), "{conflict}");
+}
+
+#[test]
+fn a_title_too_long_for_its_box_ends_in_an_ellipsis() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let terminal = screen(&app, 80, 24);
+    // Undecided's box is 33 columns wide here.
+    let top: String = (0..33)
+        .map(|x| terminal.backend().buffer()[(x, 14)].symbol().to_string())
+        .collect();
+    assert!(top.starts_with("╭ 4 Undecided (3 new"), "{top}");
+    assert!(top.ends_with("… ╮"), "{top}");
+}
+
+#[test]
+fn the_keys_screen() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('?')),
+    ));
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+fn tree_with_claude_open(width: u16, height: u16) -> App {
+    let mut app = crate::tree::tests::opened();
+    app.update(crate::app::Msg::Resize { width, height });
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Enter),
+    ));
+    crate::tree::tests::answer(&mut app);
+    app
+}
+
+#[test]
+fn the_tree_at_100_by_30() {
+    let app = tree_with_claude_open(100, 30);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn the_tree_at_80_by_24() {
+    let app = tree_with_claude_open(80, 24);
+    insta::assert_snapshot!(screen(&app, 80, 24).backend());
+}
+
+#[test]
+fn the_tree_details_for_each_kind_of_row() {
+    let mut app = tree_with_claude_open(100, 30);
+    let mut all = Vec::new();
+    let rows = app.tree.as_ref().unwrap().rows().len();
+    for row in 0..rows {
+        app.tree.as_mut().unwrap().selected = row;
+        let (title, lines) = super::tree::details(&app, 40);
+        let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        all.push(format!("[{title}]\n{}", body.join("\n")));
+    }
+    insta::assert_snapshot!(all.join("\n\n"));
+}
+
+#[test]
+fn below_80_columns_the_diff_goes_under_the_lists() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    insta::assert_snapshot!(screen(&app, 64, 24).backend());
+}
+
+#[test]
+fn a_narrow_tree_has_no_details() {
+    let app = tree_with_claude_open(64, 24);
+    insta::assert_snapshot!(screen(&app, 64, 24).backend());
+}
+
+#[test]
+fn the_selected_row_has_a_marker_besides_its_color() {
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let terminal = screen(&app, 100, 30);
+    let cell = |x: u16, y: u16| terminal.backend().buffer()[(x, y)].symbol().to_string();
+    assert_eq!(cell(1, 2), "›", "Capture's selected row");
+    assert_eq!(cell(1, 13), " ", "an unfocused panel's selection has none");
+}
+
+#[test]
+fn the_keys_box_says_it_holds_the_setup_too() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('?')),
+    ));
+    let terminal = screen(&app, 100, 30);
+    let top: String = (0..100)
+        .map(|x| terminal.backend().buffer()[(x, 2)].symbol().to_string())
+        .collect();
+    assert!(top.contains("╭ Keys and setup ─"), "{top}");
+}

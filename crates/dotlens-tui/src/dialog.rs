@@ -1,0 +1,216 @@
+//! Boxes over the screen. For now "Keys and setup" (`?`): every key that works, by group, with the
+//! data repo, this machine, its profiles and the settings.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Widget};
+
+use crate::app::App;
+use crate::pane::wrap;
+use crate::ui::{bold, fg};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    Keys { scroll: usize },
+}
+
+/// Where a dialog goes: its box, and the lines inside it (a blank line above and below).
+pub(crate) struct Place {
+    pub frame: Rect,
+    pub body: Rect,
+}
+
+const KEYS_WIDTH: u16 = 72;
+/// The key column, indent included.
+const KEY_COLUMN: usize = 26;
+
+/// The dialog's box, centered on the screen, as tall as its lines need.
+pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
+    app.dialog?;
+    let width = screen.width.saturating_sub(4).min(KEYS_WIDTH);
+    let lines = lines(app, width.saturating_sub(4)).len() as u16;
+    let height = (lines + 4).min(screen.height.saturating_sub(4));
+    if width < 10 || height < 5 {
+        return None;
+    }
+    let frame = Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    };
+    let body = Rect {
+        x: frame.x + 2,
+        y: frame.y + 2,
+        width: width - 4,
+        height: height - 4,
+    };
+    Some(Place { frame, body })
+}
+
+/// The dialog's lines at `width` cells.
+pub(crate) fn lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    match app.dialog {
+        Some(Dialog::Keys { .. }) => keys(app, width as usize),
+        None => Vec::new(),
+    }
+}
+
+fn keys(app: &App, width: usize) -> Vec<Line<'static>> {
+    let p = &app.palette;
+    let header = &app.data.overview.header;
+    let settings = &app.data.settings;
+    let profiles: Vec<&str> = header.profiles.iter().map(|p| p.as_str()).collect();
+    let mut lines = Vec::new();
+    lines.extend(wrap(
+        Line::from(vec![
+            Span::styled("Data repo  ", fg(p.muted)),
+            Span::styled(settings.repo.clone(), bold()),
+            Span::styled("  ·  this machine  ", fg(p.muted)),
+            Span::styled(header.machine.to_string(), bold()),
+            Span::styled(
+                if profiles.len() == 1 {
+                    "  ·  profile  "
+                } else {
+                    "  ·  profiles  "
+                },
+                fg(p.muted),
+            ),
+            Span::styled(profiles.join(", "), bold()),
+        ]),
+        width,
+    ));
+    lines.extend(wrap(
+        Line::from(vec![
+            Span::styled("Settings   ", fg(p.muted)),
+            Span::styled(
+                format!(
+                    "capture_on_track = {} · theme = \"{}\"",
+                    settings.capture_on_track, settings.theme
+                ),
+                bold(),
+            ),
+        ]),
+        width,
+    ));
+    for note in [
+        format!("in {}", settings.config),
+        "capture_on_track: tracking a file also captures it, in the same commit".to_string(),
+    ] {
+        lines.extend(wrap(
+            Line::styled(format!("           {note}"), fg(p.muted)),
+            width,
+        ));
+    }
+    for (group, keys) in groups() {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(group, bold().fg(p.focus)));
+        for (key, what) in keys {
+            let room = width.saturating_sub(KEY_COLUMN).max(10);
+            for (i, piece) in wrap(Line::raw(what), room).into_iter().enumerate() {
+                let lead = if i == 0 {
+                    format!("  {key:<width$}", width = KEY_COLUMN - 2)
+                } else {
+                    " ".repeat(KEY_COLUMN)
+                };
+                let mut spans = vec![Span::styled(lead, bold().fg(p.key))];
+                spans.extend(piece.spans);
+                lines.push(Line::from(spans));
+            }
+        }
+    }
+    lines
+}
+
+/// Keys by group: only the ones that work.
+fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    vec![
+        (
+            "Move",
+            vec![
+                ("1–4", "focus a panel"),
+                (
+                    "tab / shift-tab",
+                    "next / previous panel; the diff comes last",
+                ),
+                ("j k  ↑ ↓", "move"),
+                ("g / G", "first / last"),
+                ("0 or enter", "focus the diff"),
+                ("J K  ctrl-d/u", "scroll the diff"),
+                ("esc", "back to the list"),
+            ],
+        ),
+        (
+            "Undecided",
+            vec![(
+                "enter on a folder",
+                "show or hide its files (suggested folders too)",
+            )],
+        ),
+        (
+            "Track more (+)",
+            vec![
+                (
+                    "+",
+                    "browse home's config: what's tracked, suggested, ignored or left out",
+                ),
+                (
+                    "enter  l / h",
+                    "open or close a folder; h on a file goes to its folder",
+                ),
+                (
+                    ".",
+                    "show or hide what's hidden at home's top: left-out folders, caches and toolchains",
+                ),
+                ("esc", "back to the panels"),
+            ],
+        ),
+        (
+            "Mouse",
+            vec![
+                ("click", "select a row and focus its panel"),
+                ("click a folder again", "show or hide its files"),
+                ("wheel", "scroll what's under the pointer"),
+            ],
+        ),
+        ("App", vec![("?", "this list"), ("q", "quit")]),
+    ]
+}
+
+pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
+    let p = &app.palette;
+    let (Some(place), Some(Dialog::Keys { scroll })) = (place(app, screen), app.dialog) else {
+        return;
+    };
+    let lines = lines(app, place.body.width);
+    Clear.render(place.frame, buf);
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(bold().fg(p.focus))
+        .title(Line::styled(" Keys and setup ", bold().fg(p.focus)))
+        .title_bottom(Line::styled(" esc close ", fg(p.focus)).right_aligned());
+    let visible = place.body.height as usize;
+    if lines.len() > visible {
+        block = block.title_bottom(Line::styled(
+            format!(
+                " {}–{} of {} ",
+                scroll + 1,
+                (scroll + visible).min(lines.len()),
+                lines.len()
+            ),
+            fg(p.focus),
+        ));
+    }
+    block.render(place.frame, buf);
+    for (k, line) in lines.into_iter().skip(scroll).take(visible).enumerate() {
+        line.render(
+            Rect {
+                y: place.body.y + k as u16,
+                height: 1,
+                ..place.body
+            },
+            buf,
+        );
+    }
+}
