@@ -110,6 +110,11 @@ impl World {
             .collect()
     }
 
+    /// A path in the world's temp folder, outside every home.
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
     /// Runs git in a data repo.
     pub(crate) fn git_at(&self, repo: &Path, args: &[&str]) -> String {
         self.git_in(repo, args)
@@ -214,6 +219,6 @@ pub(crate) fn keys(app: &mut App, engine: &mut Engine, keys: &str) {
             c => KeyCode::Char(c),
         };
         app.update(Msg::Key(KeyEvent::from(code)));
-        engine.answer_all(app);
+        engine.answer_all(app, |_| Ok(())).unwrap();
     }
 }

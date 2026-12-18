@@ -2,7 +2,7 @@ use dotlens_core::Theme;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use crate::app::{App, Notice, NoticeKind};
+use crate::app::{App, Notice, NoticeKind, Request};
 use crate::fixture;
 
 fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
@@ -156,7 +156,7 @@ fn the_keys_box_says_it_holds_the_setup_too() {
     ));
     let terminal = screen(&app, 100, 30);
     let top: String = (0..100)
-        .map(|x| terminal.backend().buffer()[(x, 2)].symbol().to_string())
+        .map(|x| terminal.backend().buffer()[(x, 1)].symbol().to_string())
         .collect();
     assert!(top.contains("╭ Keys and setup ─"), "{top}");
 }
@@ -167,6 +167,7 @@ fn with_plan(label: &str, danger: bool) -> App {
         crate::dialog::Confirm {
             label: label.into(),
             danger,
+            request: Request::Apply,
         },
     ))));
     app
@@ -261,4 +262,20 @@ fn marked_rows_and_their_count_show() {
     );
     let marked = rows.iter().filter(|r| r.starts_with("│● ")).count();
     assert_eq!(marked, 2, "{rows:#?}");
+}
+
+#[test]
+fn a_tall_dialog_leaves_the_header_and_notice_line_showing() {
+    let mut app = with_plan("restore 1 file", false);
+    app.notice = Some(Notice {
+        kind: NoticeKind::Info,
+        text: "Back from the merge tool: review the result, then confirm.".into(),
+        warning: None,
+    });
+    let terminal = screen(&app, 100, 30);
+    assert!(text_row(&terminal, 0).starts_with(" dotlens "));
+    assert_eq!(
+        text_row(&terminal, 27).trim_end(),
+        " ↻ Back from the merge tool: review the result, then confirm."
+    );
 }

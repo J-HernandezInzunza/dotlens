@@ -30,9 +30,10 @@ use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
 use app::{App, Data, Msg, Settings};
-use engine::Engine;
+use engine::{Engine, Handover};
 
 #[derive(Debug)]
 pub enum Error {
@@ -89,7 +90,19 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
             if let Some(msg) = message(event::read()?) {
                 app.update(msg);
             }
-            engine.answer_all(&mut app);
+            engine.answer_all(&mut app, |handover| match handover {
+                Handover::Suspend { banner } => {
+                    execute!(io::stdout(), DisableMouseCapture)?;
+                    ratatui::try_restore()?;
+                    println!("{banner}");
+                    Ok(())
+                }
+                Handover::Resume => {
+                    enable_raw_mode()?;
+                    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+                    terminal.clear()
+                }
+            })?;
         }
         Ok(())
     })?;

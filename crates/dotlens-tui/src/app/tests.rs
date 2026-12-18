@@ -429,6 +429,7 @@ fn confirm(label: &str, danger: bool) -> Option<crate::dialog::Confirm> {
     Some(crate::dialog::Confirm {
         label: label.into(),
         danger,
+        request: Request::Apply,
     })
 }
 

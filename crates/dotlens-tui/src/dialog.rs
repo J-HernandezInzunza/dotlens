@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
-use crate::app::App;
+use crate::app::{App, Request};
 use crate::pane::{PaneLine, flow, wrap};
 use crate::ui::{bold, fg};
 
@@ -44,6 +44,19 @@ pub(crate) struct Confirm {
     pub label: String,
     /// It deletes something: the label is red.
     pub danger: bool,
+    /// What `enter` asks of the engine: apply the plan, or a next step such as the merge tool.
+    pub request: Request,
+}
+
+impl Confirm {
+    /// Enter applies the plan.
+    pub(crate) fn apply(label: String, danger: bool) -> Confirm {
+        Confirm {
+            label,
+            danger,
+            request: Request::Apply,
+        }
+    }
 }
 
 /// Where a dialog goes: its box, and the lines inside it (a blank line above and below).
@@ -59,7 +72,7 @@ const PLAN_WIDTH: u16 = 96;
 /// The key column, indent included.
 const KEY_COLUMN: usize = 26;
 
-/// The dialog's box, centered on the screen, as tall as its lines need.
+/// The dialog's box, centered over the panels, as tall as its lines need.
 pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
     let widest = match app.dialog.as_ref()? {
         Dialog::Keys { .. } => KEYS_WIDTH,
@@ -67,13 +80,15 @@ pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
     };
     let width = screen.width.saturating_sub(4).min(widest);
     let lines = lines(app, width.saturating_sub(4)).len() as u16;
-    let height = (lines + 4).min(screen.height.saturating_sub(4));
+    // Between the header and the notice line, so what just happened stays in sight.
+    let room = screen.height.saturating_sub(4);
+    let height = (lines + 4).min(room);
     if width < 10 || height < 5 {
         return None;
     }
     let frame = Rect {
         x: screen.x + (screen.width - width) / 2,
-        y: screen.y + (screen.height - height) / 2,
+        y: screen.y + 1 + (room - height) / 2,
         width,
         height,
     };
@@ -191,6 +206,17 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "keep this machine's version: capture it over the incoming change",
                 ),
                 ("esc", "clear the marks"),
+            ],
+        ),
+        (
+            "Conflicts",
+            vec![
+                ("c", "capture this machine's version"),
+                ("r", "restore the other machine's version"),
+                (
+                    "m",
+                    "merge both: git first; if it can't, your merge tool, after asking",
+                ),
             ],
         ),
         (

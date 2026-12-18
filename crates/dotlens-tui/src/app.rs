@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Suggested, Upstream};
 use dotlens_core::{
-    Action, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing, Overview, Pick,
-    RepoState, RestoreView, Row, State, Theme,
+    Action, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing, MergeView,
+    Overview, Pick, RepoState, RestoreView, Row, State, Theme,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -145,6 +145,8 @@ pub(crate) enum Msg {
         data: Option<Box<Data>>,
         notice: Notice,
     },
+    /// Something to say that changed nothing.
+    Notice(Notice),
 }
 
 /// A plan the engine made, for the screen to show.
@@ -152,6 +154,20 @@ pub(crate) enum Msg {
 pub(crate) enum Planned {
     Capture(CaptureView, CaptureKind),
     Restore(RestoreView),
+    Merge {
+        view: MergeView,
+        /// The version both machines last agreed on is gone, so git compared only the two.
+        lost_base: bool,
+        /// The result came from the merge tool, just closed.
+        from_tool: bool,
+    },
+    /// Git couldn't merge the file on its own: ask before opening the merge tool.
+    AskTool {
+        path: HomePath,
+        repo_path: String,
+        /// The configured `merge.tool`; `None` when git picks one itself.
+        tool: Option<String>,
+    },
 }
 
 /// A write the screen asks the engine to plan.
@@ -174,6 +190,14 @@ pub(crate) enum WriteKind {
 pub(crate) enum Request {
     List(Option<HomePath>),
     Plan(Write),
+    /// Merge a conflict with git alone; a plan if git can, else the question about the tool.
+    Merge(String),
+    /// Merge a conflict in the merge tool, which takes the terminal until it closes. `banner`
+    /// is printed above it: which side is which.
+    MergeTool {
+        repo_path: String,
+        banner: String,
+    },
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -261,6 +285,7 @@ impl App {
             Msg::Listed { dir, listing } => self.listed(dir, listing),
             Msg::Planned(planned) => self.planned(planned),
             Msg::Applied { data, notice } => self.applied(data, notice),
+            Msg::Notice(notice) => self.notice = Some(notice),
         }
         self.settle();
     }
@@ -274,6 +299,39 @@ impl App {
             }
             Ok(Planned::Restore(view)) => {
                 self.dialog = Some(Dialog::Plan(plans::restore(&self.palette, &view)));
+            }
+            Ok(Planned::Merge {
+                view,
+                lost_base,
+                from_tool,
+            }) => {
+                let plan = plans::merge(&self.palette, &view, &machine, lost_base);
+                self.dialog = Some(Dialog::Plan(plan));
+                if from_tool {
+                    self.notice = Some(Notice {
+                        kind: NoticeKind::Info,
+                        text: "Back from the merge tool: review the result, then confirm.".into(),
+                        warning: None,
+                    });
+                }
+            }
+            Ok(Planned::AskTool {
+                path,
+                repo_path,
+                tool,
+            }) => {
+                let other = self
+                    .rows(Panel::Conflicts)
+                    .iter()
+                    .find(|row| row.file.repo_path == repo_path)
+                    .and_then(|row| row.file.changed_by.clone());
+                let banner = format!(
+                    "LOCAL = {machine} (this machine) · REMOTE = {} · BASE = the version both last agreed on",
+                    other.as_deref().unwrap_or("the data repo")
+                );
+                let plan =
+                    plans::ask_tool(&self.palette, &path, tool.as_deref(), repo_path, banner);
+                self.dialog = Some(Dialog::Plan(plan));
             }
             Err(err) => {
                 self.notice = Some(Notice {
@@ -467,15 +525,18 @@ impl App {
         }
         if let Some(dialog) = &mut self.dialog {
             let keys = matches!(dialog, Dialog::Keys { .. });
-            let confirm = matches!(dialog, Dialog::Plan(plan) if plan.confirm.is_some());
+            let confirm = match dialog {
+                Dialog::Plan(plan) => plan.confirm.as_ref().map(|c| c.request.clone()),
+                Dialog::Keys { .. } => None,
+            };
             let scroll = dialog.scroll_mut();
             match key.code {
                 KeyCode::Char('q') => self.quit = true,
                 KeyCode::Esc => self.dialog = None,
                 KeyCode::Char('?') if keys => self.dialog = None,
-                KeyCode::Enter if confirm => {
+                KeyCode::Enter if confirm.is_some() => {
                     self.dialog = None;
-                    self.requests.push(Request::Apply);
+                    self.requests.extend(confirm);
                 }
                 KeyCode::Char('d') if ctrl => *scroll += PAGE,
                 KeyCode::Char('u') if ctrl => *scroll = scroll.saturating_sub(PAGE),
@@ -518,6 +579,13 @@ impl App {
             KeyCode::Char('r') if !self.diff && self.focus == Panel::Restore => {
                 self.write(WriteKind::Restore)
             }
+            KeyCode::Char('c') if !self.diff && self.focus == Panel::Conflicts => {
+                self.write(WriteKind::KeepMine)
+            }
+            KeyCode::Char('r') if !self.diff && self.focus == Panel::Conflicts => {
+                self.write(WriteKind::Restore)
+            }
+            KeyCode::Char('m') if !self.diff && self.focus == Panel::Conflicts => self.merge(),
             // On a folder in Undecided, enter folds it; elsewhere it focuses the diff.
             KeyCode::Enter if !self.diff && !self.toggle_fold() => self.diff = true,
             _ => {}
@@ -579,11 +647,11 @@ impl App {
             .into_iter()
             .filter_map(|row| {
                 let action = match kind {
-                    WriteKind::Capture => row.capture,
-                    WriteKind::Restore => row.restore,
+                    WriteKind::Capture => row.capture.or_else(|| row.actions.first().copied()),
+                    // A conflict has no restore default: restoring it takes the other version.
+                    WriteKind::Restore => row.restore.or(Some(Action::TakeSnapshot)),
                     WriteKind::KeepMine => Some(Action::KeepLive),
-                };
-                let action = action.or_else(|| row.actions.first().copied())?;
+                }?;
                 row.actions.contains(&action).then(|| Pick {
                     repo_path: row.file.repo_path.clone(),
                     action,
@@ -592,6 +660,17 @@ impl App {
             .collect();
         if !picks.is_empty() {
             self.requests.push(Request::Plan(Write { kind, picks }));
+        }
+    }
+
+    /// Asks git to merge the selected conflict, when its two sides can be merged.
+    fn merge(&mut self) {
+        let row = self
+            .rows(Panel::Conflicts)
+            .get(self.selected[Panel::Conflicts.index()]);
+        if let Some(row) = row.filter(|row| row.actions.contains(&Action::Merge)) {
+            self.requests
+                .push(Request::Merge(row.file.repo_path.clone()));
         }
     }
 
@@ -854,6 +933,25 @@ impl App {
             .map(|(key, what)| (key, what.to_string()))
             .collect();
         let panel_keys = self.dialog.is_none() && self.tree.is_none() && !self.diff;
+        if panel_keys && self.focus == Panel::Conflicts {
+            let selected = self.selected[Panel::Conflicts.index()];
+            if let Some(row) = self.rows(Panel::Conflicts).get(selected) {
+                let machine = self.data.overview.header.machine.to_string();
+                let other = row
+                    .file
+                    .changed_by
+                    .as_deref()
+                    .map_or("the repo's".to_string(), |m| format!("{m}'s"));
+                let mut actions = vec![
+                    ("c", format!("capture {machine}'s")),
+                    ("r", format!("restore {other}")),
+                ];
+                if row.actions.contains(&Action::Merge) {
+                    actions.push(("m", "merge both".into()));
+                }
+                hints.splice(0..0, actions);
+            }
+        }
         if panel_keys && self.marks() && self.len(self.focus) > 0 {
             let machine = self.data.overview.header.machine.to_string();
             let mut actions = vec![("space", "choose".into()), ("a", "choose all".into())];

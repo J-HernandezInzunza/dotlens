@@ -1,7 +1,7 @@
 //! Key sequences against real data repos: what each write does to the files, the repo and the
 //! screen.
 
-use dotlens_core::Context;
+use dotlens_core::{Context, MergeTool};
 
 use crate::app::{App, NoticeKind, Panel};
 use crate::dialog::{self, Dialog};
@@ -305,4 +305,149 @@ fn r_in_capture_and_c_with_nothing_selected_do_nothing() {
     assert!(app.dialog.is_none());
     keys(&mut app, &mut engine, "3c");
     assert!(app.dialog.is_none(), "Conflicts is empty");
+}
+
+/// Both machines changed ~/.zshrc since they last agreed on "one\ntwo\nthree\n"; laptop pushed
+/// and mini pulled.
+fn conflict(mini_text: &str, laptop_text: &str) -> (World, Context, Context) {
+    let (world, mut mini, mut laptop) = World::new(&[(".zshrc", "one\ntwo\nthree\n")]);
+    set_live(&laptop, ".zshrc", laptop_text);
+    world::capture_all(&mut laptop);
+    world::push(&laptop);
+    world::pull(&mut mini);
+    set_live(&mini, ".zshrc", mini_text);
+    (world, mini, laptop)
+}
+
+const CLEAN_MINI: &str = "one-mini\ntwo\nthree\n";
+const CLEAN_LAPTOP: &str = "one\ntwo\nthree-laptop\n";
+
+#[test]
+fn conflict_hints_name_both_machines() {
+    let (_world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
+    let (app, _engine) = screen(&mut mini);
+    assert_eq!(app.focus, Panel::Conflicts);
+    assert_eq!(
+        crate::app::tests::hints(&app),
+        [
+            ("c", "capture mini's"),
+            ("r", "restore laptop's"),
+            ("m", "merge both"),
+            ("enter", "view diff")
+        ]
+    );
+}
+
+#[test]
+fn c_on_a_conflict_keeps_this_machines_version() {
+    let (_world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "c");
+    assert_eq!(plan(&app).title, "Keep mini's");
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(CLEAN_MINI));
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some(CLEAN_MINI));
+    assert!(paths(&app, Panel::Conflicts).is_empty());
+}
+
+#[test]
+fn r_on_a_conflict_takes_the_other_machines_version() {
+    let (_world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "r");
+    assert_eq!(plan(&app).title, "Restore");
+    assert_eq!(confirm(&app), Some(("restore 1 file", false)));
+    assert!(
+        plan_text(&app).contains("~/.zshrc  takes laptop's version"),
+        "{}",
+        plan_text(&app)
+    );
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some(CLEAN_LAPTOP));
+    assert!(paths(&app, Panel::Conflicts).is_empty());
+}
+
+#[test]
+fn m_on_a_merge_git_can_do_shows_the_merge_plan_straight_away() {
+    let (world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
+    let (mut app, mut engine) = screen(&mut mini);
+    engine.tool = MergeTool::Command("exit 1".into());
+    keys(&mut app, &mut engine, "m");
+    assert_eq!(plan(&app).title, "Merge ~/.zshrc");
+    assert_eq!(confirm(&app), Some(("write here and capture", false)));
+    insta::assert_snapshot!(plan_text(&app));
+
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    let merged = "one-mini\ntwo\nthree-laptop\n";
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some(merged));
+    assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(merged));
+    assert!(world.subjects(&mini)[0].starts_with("Merge 1 file on mini"));
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Merged ~/.zshrc and captured it, after a backup.".into()
+        )
+    );
+    assert!(paths(&app, Panel::Conflicts).is_empty());
+}
+
+#[test]
+fn m_asks_before_opening_the_merge_tool_then_shows_its_result() {
+    let (_world, mut mini, _laptop) = conflict("mine\n", "theirs\n");
+    let (mut app, mut engine) = screen(&mut mini);
+    engine.tool = MergeTool::Command(r#"printf 'resolved\n' > "$MERGED""#.into());
+    keys(&mut app, &mut engine, "m");
+    assert_eq!(plan(&app).title, "Merge ~/.zshrc");
+    assert_eq!(confirm(&app), Some(("open the merge tool", false)));
+    let ask = plan_text(&app);
+    assert!(
+        ask.contains("git couldn't merge ~/.zshrc on its own"),
+        "{ask}"
+    );
+    assert!(
+        ask.contains("Nothing is written until you confirm the result."),
+        "{ask}"
+    );
+
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(confirm(&app), Some(("write here and capture", false)));
+    assert!(plan_text(&app).contains("+resolved"), "{}", plan_text(&app));
+    assert_eq!(notice(&app).0, NoticeKind::Info);
+
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some("resolved\n"));
+}
+
+#[test]
+fn a_merge_tool_that_gives_up_writes_nothing() {
+    let (_world, mut mini, _laptop) = conflict("mine\n", "theirs\n");
+    let (mut app, mut engine) = screen(&mut mini);
+    engine.tool = MergeTool::Command("exit 1".into());
+    keys(&mut app, &mut engine, "m⏎");
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Info,
+            "The merge of ~/.zshrc wasn't finished; nothing written.".into()
+        )
+    );
+    drop(engine);
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some("mine\n"));
+}
+
+#[test]
+fn esc_on_the_ask_opens_no_tool() {
+    let (world, mut mini, _laptop) = conflict("mine\n", "theirs\n");
+    let trace = world.path("tool-ran");
+    let (mut app, mut engine) = screen(&mut mini);
+    engine.tool = MergeTool::Command(format!("touch {}", trace.display()));
+    keys(&mut app, &mut engine, "m⎋");
+    assert!(app.dialog.is_none());
+    assert!(!trace.exists());
 }

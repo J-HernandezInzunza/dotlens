@@ -1,8 +1,11 @@
 //! The screen's only caller of the engine: answers what `App` asks for, and holds a plan from
 //! the moment it's shown until it's confirmed, so what's applied is what was shown.
 
+use std::io;
+
 use dotlens_core::{
-    CapturePlan, CaptureView, Context, HomePath, LeftOutReason, RestorePlan, RestoreView,
+    CapturePlan, CaptureView, Context, HomePath, LeftOutReason, MergePlan, MergeTool, MergeView,
+    Merged, RestorePlan, RestoreView,
 };
 
 use crate::app::{App, Msg, Notice, NoticeKind, Planned, Request, Write, WriteKind};
@@ -13,6 +16,19 @@ pub(crate) struct Engine<'a> {
     ctx: &'a mut Context,
     /// The plan on screen, waiting for its confirm.
     pending: Option<Pending>,
+    /// The merge tool opened when git can't merge on its own: the user's own, or a script in
+    /// tests.
+    pub tool: MergeTool,
+}
+
+/// The merge tool needs the terminal: `run` gives it up before the tool and takes it back
+/// after.
+pub(crate) enum Handover<'b> {
+    /// Leave the screen; print the banner (which side is which) above the tool.
+    Suspend {
+        banner: &'b str,
+    },
+    Resume,
 }
 
 enum Pending {
@@ -25,22 +41,44 @@ enum Pending {
         left_out: Option<String>,
     },
     Restore(RestorePlan),
+    Merge {
+        plan: MergePlan,
+        paths: Vec<HomePath>,
+    },
 }
 
 impl<'a> Engine<'a> {
     pub(crate) fn new(ctx: &'a mut Context) -> Engine<'a> {
-        Engine { ctx, pending: None }
+        Engine {
+            ctx,
+            pending: None,
+            tool: MergeTool::Configured,
+        }
     }
 
-    /// Answers every request, and any the answers lead to.
-    pub(crate) fn answer_all(&mut self, app: &mut App) {
+    /// Answers every request, and any the answers lead to, handing the terminal over around
+    /// the merge tool.
+    pub(crate) fn answer_all(
+        &mut self,
+        app: &mut App,
+        mut handover: impl FnMut(Handover) -> io::Result<()>,
+    ) -> io::Result<()> {
         loop {
             let requests = app.take_requests();
             if requests.is_empty() {
-                return;
+                return Ok(());
             }
             for request in requests {
-                app.update(self.answer(request));
+                let msg = match &request {
+                    Request::MergeTool { banner, .. } => {
+                        handover(Handover::Suspend { banner })?;
+                        let msg = self.answer(request);
+                        handover(Handover::Resume)?;
+                        msg
+                    }
+                    _ => self.answer(request),
+                };
+                app.update(msg);
             }
         }
     }
@@ -55,8 +93,85 @@ impl<'a> Engine<'a> {
                 dir,
             },
             Request::Plan(write) => Msg::Planned(self.plan(write).map_err(|err| err.to_string())),
+            Request::Merge(repo_path) => {
+                self.pending = None;
+                let merged = self.ctx.merge(&repo_path, &MergeTool::GitOnly);
+                match merged {
+                    Ok(Some(merged)) => self.plan_merge(merged, false),
+                    Ok(None) => {
+                        Msg::Planned(self.ask_tool(repo_path).map_err(|err| err.to_string()))
+                    }
+                    Err(err) => Msg::Planned(Err(err.to_string())),
+                }
+            }
+            Request::MergeTool { repo_path, .. } => {
+                self.pending = None;
+                match self.ctx.merge(&repo_path, &self.tool) {
+                    Ok(Some(merged)) => self.plan_merge(merged, true),
+                    Ok(None) => Msg::Notice(Notice {
+                        kind: NoticeKind::Info,
+                        text: format!(
+                            "The merge of {} wasn't finished; nothing written.",
+                            self.home_path(&repo_path)
+                        ),
+                        warning: None,
+                    }),
+                    Err(err) => Msg::Planned(Err(err.to_string())),
+                }
+            }
             Request::Apply => self.apply(),
         }
+    }
+
+    /// The home path a repo path stands for, as status lists it.
+    fn home_path(&self, repo_path: &str) -> String {
+        self.ctx
+            .status()
+            .ok()
+            .and_then(|status| {
+                status
+                    .files
+                    .into_iter()
+                    .find(|file| file.repo_path == repo_path)
+                    .map(|file| file.path.to_string())
+            })
+            .unwrap_or_else(|| repo_path.to_string())
+    }
+
+    fn ask_tool(&self, repo_path: String) -> dotlens_core::Result<Planned> {
+        let status = self.ctx.status()?;
+        let path = status
+            .files
+            .into_iter()
+            .find(|file| file.repo_path == repo_path)
+            .map(|file| file.path)
+            .ok_or_else(|| dotlens_core::Error::NotInStatus(repo_path.clone()))?;
+        Ok(Planned::AskTool {
+            path,
+            repo_path,
+            tool: self.ctx.merge_tool()?,
+        })
+    }
+
+    fn plan_merge(&mut self, merged: Merged, from_tool: bool) -> Msg {
+        let planned = (|| {
+            let lost_base = self.ctx.lost_base(&merged.repo_path)?.is_some();
+            let status = self.ctx.status()?;
+            let plan = self.ctx.plan_merge(std::slice::from_ref(&merged))?;
+            let view = MergeView::new(self.ctx, &plan, &status)?;
+            let paths = view
+                .items
+                .iter()
+                .map(|item| item.file.path.clone())
+                .collect();
+            self.pending = Some(Pending::Merge { plan, paths });
+            Ok(Planned::Merge {
+                view,
+                lost_base,
+                from_tool,
+            })
+        })();
+        Msg::Planned(planned.map_err(|err: dotlens_core::Error| err.to_string()))
     }
 
     fn plan(&mut self, write: Write) -> dotlens_core::Result<Planned> {
@@ -122,6 +237,21 @@ impl<'a> Engine<'a> {
                     kind: NoticeKind::Done,
                     text,
                     warning: left_out,
+                }
+            }),
+            Pending::Merge { plan, paths } => self.ctx.apply_merge(plan).map(|outcome| {
+                let what = match paths.as_slice() {
+                    [one] => one.to_string(),
+                    all => count(all.len(), "file"),
+                };
+                let it = if paths.len() == 1 { "it" } else { "them" };
+                Notice {
+                    kind: NoticeKind::Done,
+                    text: match outcome.commit {
+                        Some(_) => format!("Merged {what} and captured {it}, after a backup."),
+                        None => format!("Merged {what}, after a backup."),
+                    },
+                    warning: None,
                 }
             }),
             Pending::Restore(plan) => self.ctx.apply_restore(plan).map(|outcome| {

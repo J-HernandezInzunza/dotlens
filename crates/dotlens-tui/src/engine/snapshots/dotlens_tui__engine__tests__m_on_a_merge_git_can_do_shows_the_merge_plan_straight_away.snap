@@ -1,0 +1,22 @@
+---
+source: crates/dotlens-tui/src/engine/tests.rs
+expression: plan_text(&app)
+---
+Write the merged file here, after a backup, and capture it in one commit:
+
+  ~/.zshrc
+    mini's file → merged: what lands here
+    @@ -1,3 +1,3 @@
+     one-mini
+     two
+    -three
+    +three-laptop
+
+    laptop's version → merged: what laptop gets
+    @@ -1,3 +1,3 @@
+    -one
+    +one-mini
+     two
+     three-laptop
+
+One commit: Merge 1 file on mini

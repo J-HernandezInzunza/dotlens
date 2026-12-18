@@ -2,11 +2,12 @@
 //! what's left out and how to let it in, the commit, and what `enter` does.
 
 use dotlens_core::{
-    Action, CaptureView, FileDiff, FileStatus, LeftOutEntry, LeftOutReason, RestoreView, State,
-    Warning,
+    Action, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry, LeftOutReason, MergeView,
+    RestoreView, State, Warning,
 };
 use ratatui::text::{Line, Span};
 
+use crate::app::Request;
 use crate::dialog::{Confirm, Plan};
 use crate::pane::{PaneLine, blank, cut, diff_lines, prose};
 use crate::theme::Palette;
@@ -25,6 +26,15 @@ fn on(file: &FileStatus) -> String {
     file.changed_by
         .as_deref()
         .map_or("in the data repo".into(), |machine| format!("on {machine}"))
+}
+
+/// "laptop's version", or "the data repo's version" when no other machine made it.
+fn version(file: &FileStatus) -> String {
+    file.changed_by
+        .as_deref()
+        .map_or("the data repo's version".into(), |machine| {
+            format!("{machine}'s version")
+        })
 }
 
 /// `n` and the noun, plural when it isn't one.
@@ -101,7 +111,7 @@ pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machin
         lines.extend(diff(p, manifest));
     }
     if !view.left_out.is_empty() {
-        lines.extend(left_out(p, &view.left_out));
+        lines.extend(left_out(p, "Left out:", &view.left_out));
     }
     if kind == CaptureKind::KeepMine && !view.items.is_empty() {
         lines.push(prose(Line::styled(
@@ -119,23 +129,22 @@ pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machin
     }
     let deletes = view.items.iter().filter(|entry| entry.deletes).count();
     let confirm = (n > 0).then(|| match kind {
-        CaptureKind::KeepMine if deletes > 0 => Confirm {
-            label: format!("keep {machine}'s · removes {deletes} from the data repo"),
-            danger: true,
-        },
-        CaptureKind::KeepMine => Confirm {
-            label: format!("keep {machine}'s for {}", count(n, "file")),
-            danger: false,
-        },
-        CaptureKind::Capture => Confirm {
-            label: labels(n, deletes, "capture", "from the data repo", || {
+        CaptureKind::KeepMine if deletes > 0 => Confirm::apply(
+            format!("keep {machine}'s · removes {deletes} from the data repo"),
+            true,
+        ),
+        CaptureKind::KeepMine => {
+            Confirm::apply(format!("keep {machine}'s for {}", count(n, "file")), false)
+        }
+        CaptureKind::Capture => Confirm::apply(
+            labels(n, deletes, "capture", "from the data repo", || {
                 view.items
                     .iter()
                     .find(|entry| entry.deletes)
                     .map(|entry| entry.file.path.to_string())
             }),
-            danger: deletes > 0,
-        },
+            deletes > 0,
+        ),
     });
     Plan {
         title: match kind {
@@ -217,9 +226,9 @@ fn commit(p: &Palette, message: &str) -> PaneLine {
     ]))
 }
 
-/// Files a capture leaves out, and how to let each in.
-fn left_out(p: &Palette, left_out: &[LeftOutEntry]) -> Vec<PaneLine> {
-    let mut lines = vec![prose(Line::styled("Left out:", bold().fg(p.gone)))];
+/// Files a capture leaves out, and how to let each in, under `title`.
+fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry]) -> Vec<PaneLine> {
+    let mut lines = vec![prose(Line::styled(title.to_string(), bold().fg(p.gone)))];
     for entry in left_out {
         let path = &entry.file.path;
         match &entry.reason {
@@ -282,6 +291,7 @@ pub(crate) fn restore(p: &Palette, view: &RestoreView) -> Plan {
         let file = &entry.file;
         let note = match (entry.action, &file.state) {
             (Action::DeleteHere, _) => format!("deleted {}; deletes it here", on(file)),
+            (Action::TakeSnapshot, _) => format!("takes {}", version(file)),
             (_, State::MissingHere) => format!("new {}; nothing here to back up", on(file)),
             (_, State::DeletedHere) => "deleted here; brings it back".into(),
             (_, State::ChangedThere { mode_only: true }) => format!("mode changed {}", on(file)),
@@ -298,14 +308,144 @@ pub(crate) fn restore(p: &Palette, view: &RestoreView) -> Plan {
     Plan {
         title: "Restore".into(),
         lines,
-        confirm: (n > 0).then(|| Confirm {
-            label: labels(n, deletes, "restore", "", || {
-                view.items
+        confirm: (n > 0).then(|| {
+            Confirm::apply(
+                labels(n, deletes, "restore", "", || {
+                    view.items
+                        .iter()
+                        .find(|entry| entry.deletes)
+                        .map(|entry| entry.file.path.to_string())
+                }),
+                deletes > 0,
+            )
+        }),
+        scroll: 0,
+    }
+}
+
+/// The merge plan: for each file what lands here and what the other machines get, the lines
+/// that don't survive, and the one commit.
+pub(crate) fn merge(p: &Palette, view: &MergeView, machine: &str, lost_base: bool) -> Plan {
+    let mut lines = Vec::new();
+    if lost_base {
+        lines.extend([
+            prose(Line::styled(
+                "The version both machines last agreed on is gone from the data repo (its history was rewritten), so git compared only the two versions. Check the result.",
+                fg(p.muted),
+            )),
+            blank(),
+        ]);
+    }
+    let heading = if view.message.is_some() {
+        "Write the merged file here, after a backup, and capture it in one commit:"
+    } else {
+        "Write the merged file here, after a backup:"
+    };
+    lines.extend([prose(Line::styled(heading, bold().fg(p.conflict))), blank()]);
+    for entry in &view.items {
+        let file = &entry.file;
+        let other = file.changed_by.as_deref().unwrap_or("the data repo");
+        lines.push(cut(Line::styled(format!("  {}", file.path), bold())));
+        lines.push(cut(Line::styled(
+            format!("    {machine}'s file → merged: what lands here"),
+            fg(p.capture),
+        )));
+        lines.extend(diff(p, &entry.here));
+        lines.push(cut(Line::styled(
+            format!("    {other}'s version → merged: what {other} gets"),
+            fg(p.restore),
+        )));
+        lines.extend(diff(p, &entry.there));
+        for (who, dropped) in [
+            (machine, &entry.dropped_here),
+            (other, &entry.dropped_there),
+        ] {
+            if dropped.is_empty() {
+                continue;
+            }
+            lines.push(prose(Line::styled(
+                format!("    Lines {who} added that the result doesn't keep:"),
+                bold().fg(p.gone),
+            )));
+            lines.extend(
+                dropped
                     .iter()
-                    .find(|entry| entry.deletes)
-                    .map(|entry| entry.file.path.to_string())
-            }),
-            danger: deletes > 0,
+                    .map(|line| cut(Line::styled(format!("      {line}"), fg(p.gone)))),
+            );
+            lines.push(blank());
+        }
+    }
+    if let Some(manifest) = &view.manifest {
+        lines.push(prose(Line::styled(
+            "In the data repo's dotlens.toml:",
+            bold().fg(p.capture),
+        )));
+        lines.extend(diff(p, manifest));
+    }
+    if !view.left_out.is_empty() {
+        lines.extend(left_out(
+            p,
+            "Written here but not captured; it waits in Capture:",
+            &view.left_out,
+        ));
+    }
+    if let Some(message) = &view.message {
+        lines.push(commit(p, message));
+    }
+    while lines.last() == Some(&blank()) {
+        lines.pop();
+    }
+    let title = match view.items.as_slice() {
+        [one] => format!("Merge {}", one.file.path),
+        all => format!("Merge {}", count(all.len(), "file")),
+    };
+    let label = if view.message.is_some() {
+        "write here and capture"
+    } else {
+        "write here"
+    };
+    Plan {
+        title,
+        lines,
+        confirm: (!view.items.is_empty()).then(|| Confirm::apply(label.into(), false)),
+        scroll: 0,
+    }
+}
+
+/// Git couldn't merge on its own: the question before the merge tool takes the terminal.
+pub(crate) fn ask_tool(
+    p: &Palette,
+    path: &HomePath,
+    tool: Option<&str>,
+    repo_path: String,
+    banner: String,
+) -> Plan {
+    let open = match tool {
+        Some(tool) => format!("Open your merge tool ({tool})?"),
+        None => "Open a merge tool? None is set, so git picks one from its own list (opendiff on macOS); to choose one: git config --global merge.tool <tool>.".into(),
+    };
+    Plan {
+        title: format!("Merge {path}"),
+        lines: vec![
+            prose(Line::styled(
+                format!(
+                    "git couldn't merge {path} on its own: both machines changed the same lines."
+                ),
+                bold().fg(p.conflict),
+            )),
+            blank(),
+            prose(open),
+            prose(Line::styled(
+                "Nothing is written until you confirm the result.",
+                fg(p.muted),
+            )),
+            blank(),
+            prose(Line::styled(banner.clone(), fg(p.muted))),
+        ],
+        confirm: Some(Confirm {
+            label: "open the merge tool".into(),
+            danger: false,
+            request: Request::MergeTool { repo_path, banner },
         }),
         scroll: 0,
     }
