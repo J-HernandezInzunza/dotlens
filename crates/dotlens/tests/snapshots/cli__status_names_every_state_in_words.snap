@@ -9,7 +9,7 @@ To capture, with `dotlens capture`:
   ~/.config/app/gone-here.toml  deleted here
   ~/.config/app/new.toml        new here, not captured yet
 
-To restore, with `dotlens restore`:
+To apply, with `dotlens apply`:
   ~/.config/app/gone-there.toml  deleted on laptop
   ~/.config/app/only-there.toml  not on this machine yet
   ~/.config/app/theirs.toml      changed on laptop
@@ -18,7 +18,7 @@ To restore, with `dotlens restore`:
 Changed on both sides; choose for each:
   ~/.config/app/both.toml  changed here and on laptop
   Keep this machine's:  dotlens capture --keep-live <path>
-  Take the data repo's: dotlens restore --take-snapshot <path>
-  Merge the two:        dotlens restore --merge <path>
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>
 
 2 files in sync.

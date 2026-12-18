@@ -1,0 +1,20 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Put back what apply 20251206T054640Z replaced:
+
+  ~/.config/app/gone-there.toml  the version from before the apply
+    @@ -0,0 +1 @@
+    +d = 1
+
+  ~/.config/app/only-there.toml  didn't exist before the apply; removes it
+    @@ -1 +0,0 @@
+    -o = 1
+
+  ~/.config/app/theirs.toml  the version from before the apply
+    @@ -1 +1 @@
+    -b = 2
+    +b = 1
+
+Put back 3 files.

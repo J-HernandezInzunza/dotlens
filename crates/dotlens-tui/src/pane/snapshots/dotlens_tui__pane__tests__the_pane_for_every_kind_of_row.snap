@@ -1,6 +1,5 @@
 ---
 source: crates/dotlens-tui/src/pane/tests.rs
-assertion_line: 38
 expression: "panes.join(\"\\n\\n\")"
 ---
 [ ~/.config/gh/config.yml · changed here ]
@@ -37,8 +36,7 @@ Ways forward:
 
 [ ~/.config/herdr/config.toml · not here yet ]
 New on laptop.
-Restore writes it here; there's nothing here to back
-up.
+Apply writes it here; there's nothing here to back up.
 
 @@ -0,0 +1,3 @@
 +[ui]
@@ -47,7 +45,7 @@ up.
 
 [ ~/.npmrc · deleted on laptop ]
 Deleted on laptop.
-Restore deletes it here, after a backup.
+Apply deletes it here, after a backup.
 
 @@ -1,2 +0,0 @@
 -registry=https://registry.npmjs.org/

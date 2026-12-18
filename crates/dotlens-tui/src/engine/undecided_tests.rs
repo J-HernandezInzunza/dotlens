@@ -83,13 +83,13 @@ fn a_folder_row_chooses_every_file_in_it() {
 }
 
 #[test]
-fn a_chooses_every_new_file_and_again_clears() {
+fn shift_a_chooses_every_new_file_and_again_clears() {
     let (_world, mut mini) = undecided();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "a");
+    keys(&mut app, &mut engine, "A");
     assert_eq!(chosen(&app).len(), 3, "new files, not suggested ones");
     assert!(chosen(&app).iter().all(|(_, c)| *c == Choice::Track));
-    keys(&mut app, &mut engine, "a");
+    keys(&mut app, &mut engine, "A");
     assert!(chosen(&app).is_empty());
 }
 

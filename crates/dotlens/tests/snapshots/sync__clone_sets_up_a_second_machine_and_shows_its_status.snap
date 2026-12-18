@@ -6,6 +6,6 @@ Cloned [tmp]/hub.git into ~/dotfiles for machine laptop.
 
 Data repo ~/dotfiles · machine laptop · profiles base
 
-To restore, with `dotlens restore`:
+To apply, with `dotlens apply`:
   ~/.zshrc  not on this machine yet
   Or keep this machine's: dotlens capture --keep-live <path>

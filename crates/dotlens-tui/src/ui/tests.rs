@@ -261,8 +261,7 @@ fn marked_rows_and_their_count_show() {
     let terminal = screen(&app, 100, 30);
     let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
     assert!(
-        rows.iter()
-            .any(|r| r.contains("╭ 2 Restore (3) · 2 marked ")),
+        rows.iter().any(|r| r.contains("╭ 2 Apply (3) · 2 marked ")),
         "{rows:#?}"
     );
     // The mark has its own column, beside the selection's `›`.

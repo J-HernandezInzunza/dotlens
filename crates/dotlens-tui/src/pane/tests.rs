@@ -23,7 +23,7 @@ fn the_pane_for_every_kind_of_row() {
     let mut panes = Vec::new();
     for (panel, rows) in [
         (Panel::Capture, 2),
-        (Panel::Restore, 3),
+        (Panel::Apply, 3),
         (Panel::Conflicts, 1),
         (Panel::Undecided, 5),
     ] {
@@ -81,7 +81,7 @@ fn prose_wraps_at_spaces_and_keeps_its_indent() {
 
 #[test]
 fn diff_lines_never_wrap() {
-    let app = at(fixture::scenario(), Panel::Restore, 0);
+    let app = at(fixture::scenario(), Panel::Apply, 0);
     let (_, narrow) = super::lines(&app, 12);
     let (_, wide) = super::lines(&app, 80);
     assert_eq!(narrow.len(), wide.len());
@@ -109,7 +109,7 @@ fn a_word_longer_than_the_line_breaks_instead_of_being_cut() {
 #[test]
 fn a_note_states_the_fact_in_bold_then_what_happens_muted() {
     use ratatui::style::Modifier;
-    let app = at(fixture::scenario(), Panel::Restore, 2);
+    let app = at(fixture::scenario(), Panel::Apply, 2);
     let (_, lines) = super::lines(&app, 54);
     let style = |line: &Line| line.spans[0].style.patch(line.style);
     assert_eq!(lines[0].to_string(), "Deleted on laptop.");
@@ -117,7 +117,7 @@ fn a_note_states_the_fact_in_bold_then_what_happens_muted() {
     assert_eq!(style(&lines[0]).fg, Some(app.palette.gone));
     assert_eq!(
         lines[1].to_string(),
-        "Restore deletes it here, after a backup."
+        "Apply deletes it here, after a backup."
     );
     assert_eq!(style(&lines[1]).fg, Some(app.palette.muted));
     assert!(!style(&lines[1]).add_modifier.contains(Modifier::BOLD));

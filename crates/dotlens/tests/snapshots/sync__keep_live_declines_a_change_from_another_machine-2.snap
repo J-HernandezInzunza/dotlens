@@ -4,6 +4,6 @@ expression: status
 ---
 Data repo ~/dotfiles · machine laptop · profiles base
 
-To restore, with `dotlens restore`:
+To apply, with `dotlens apply`:
   ~/.zshrc  changed on mini
   Or keep this machine's: dotlens capture --keep-live <path>

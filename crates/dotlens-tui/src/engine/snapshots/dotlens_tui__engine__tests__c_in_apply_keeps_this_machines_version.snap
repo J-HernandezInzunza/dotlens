@@ -9,6 +9,6 @@ Copy this machine's version into the data repo, over the other machine's change:
     -export EDITOR=nvim
     +export EDITOR=vim
 
-Nothing here changes. laptop gets mini's version on its next restore.
+Nothing here changes. laptop gets mini's version on its next apply.
 
 One commit: Keep mini's version of ~/.zshrc

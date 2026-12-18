@@ -117,7 +117,7 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
     let nothing = || {
         let empty = match app.focus {
             Panel::Capture => "Nothing to capture.",
-            Panel::Restore => "Nothing to restore.",
+            Panel::Apply => "Nothing to apply.",
             Panel::Conflicts => "No conflicts.",
             Panel::Undecided => "Nothing new to track.",
         };
@@ -294,22 +294,23 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
             p,
             "Deleted here.".into(),
             p.gone,
-            "Capture removes it from the data repo; other machines delete it on their next restore.",
+            "Capture removes it from the data repo; other machines delete it on their next apply.",
         )),
         State::DeletedThere => lines.extend(note(
             p,
             format!("Deleted {}.", on(&there)),
             p.gone,
-            "Restore deletes it here, after a backup.",
+            "Apply deletes it here, after a backup.",
         )),
         State::MissingHere => lines.extend(note(
             p,
-            there.as_deref().map_or(
-                "In the data repo, not on this machine yet.".into(),
-                |m| format!("New on {m}."),
-            ),
+            there
+                .as_deref()
+                .map_or("In the data repo, not on this machine yet.".into(), |m| {
+                    format!("New on {m}.")
+                }),
             p.restore,
-            "Restore writes it here; there's nothing here to back up.",
+            "Apply writes it here; there's nothing here to back up.",
         )),
         _ => {}
     }

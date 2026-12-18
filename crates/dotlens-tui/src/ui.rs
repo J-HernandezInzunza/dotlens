@@ -221,7 +221,7 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
         if len == 0 {
             let empty = match panel {
                 Panel::Capture => "Nothing to capture.",
-                Panel::Restore => "Nothing to restore.",
+                Panel::Apply => "Nothing to apply.",
                 Panel::Conflicts => "No conflicts.",
                 Panel::Undecided => "Nothing new to track.",
             };
@@ -611,7 +611,7 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let p = &app.palette;
     let names = [
         "Capture",
-        "Restore",
+        "Apply",
         "Conflicts",
         "Undecided",
         "Diff",

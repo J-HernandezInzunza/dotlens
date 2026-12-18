@@ -16,7 +16,7 @@ fn starts_on_the_first_panel_with_rows() {
     let mut data = fixture::scenario();
     data.overview.capture.clear();
     let app = App::new(data, Theme::Dark);
-    assert_eq!(app.focus, Panel::Restore);
+    assert_eq!(app.focus, Panel::Apply);
 
     let app = App::new(fixture::quiet(), Theme::Dark);
     assert_eq!(app.focus, Panel::Capture);
@@ -148,7 +148,7 @@ fn app() -> App {
 fn number_keys_focus_panels() {
     let mut app = app();
     for (k, panel) in ['2', '3', '4', '1'].into_iter().zip([
-        Panel::Restore,
+        Panel::Apply,
         Panel::Conflicts,
         Panel::Undecided,
         Panel::Capture,
@@ -169,7 +169,7 @@ fn tab_cycles_through_the_panels_and_the_diff() {
     assert_eq!(
         seen,
         [
-            (Panel::Restore, false),
+            (Panel::Apply, false),
             (Panel::Conflicts, false),
             (Panel::Undecided, false),
             (Panel::Undecided, true),
@@ -301,7 +301,7 @@ fn a_click_on_a_row_focuses_its_panel_and_selects_it() {
     let mut app = app();
     // At 100x30 with Capture focused, Restore's rows are lines 13 to 15.
     app.update(click(5, 14));
-    assert_eq!((app.focus, app.diff), (Panel::Restore, false));
+    assert_eq!((app.focus, app.diff), (Panel::Apply, false));
     assert_eq!(app.selected[1], 1);
     // A click on a panel's border focuses it without moving its selection.
     app.update(click(5, 1));
@@ -358,7 +358,7 @@ fn hints_name_only_keys_that_work_here() {
         hints(&app),
         [
             ("space", "choose"),
-            ("a", "choose all"),
+            ("A", "choose all"),
             ("c", "capture"),
             ("enter", "view diff")
         ]
@@ -370,8 +370,8 @@ fn hints_name_only_keys_that_work_here() {
         hints(&app),
         [
             ("space", "choose"),
-            ("a", "choose all"),
-            ("r", "restore"),
+            ("A", "choose all"),
+            ("a", "apply"),
             ("c", "keep mini's"),
             ("enter", "view diff")
         ]
@@ -382,7 +382,7 @@ fn hints_name_only_keys_that_work_here() {
         [
             ("space", "choose"),
             ("s", "review and save"),
-            ("a", "choose all"),
+            ("A", "choose all"),
             ("t", "track"),
             ("i", "ignore"),
             ("enter", "hide files")

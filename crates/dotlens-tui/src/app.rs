@@ -58,7 +58,7 @@ pub(crate) struct Settings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Panel {
     Capture,
-    Restore,
+    Apply,
     Conflicts,
     Undecided,
 }
@@ -66,7 +66,7 @@ pub(crate) enum Panel {
 impl Panel {
     pub(crate) const ALL: [Panel; 4] = [
         Panel::Capture,
-        Panel::Restore,
+        Panel::Apply,
         Panel::Conflicts,
         Panel::Undecided,
     ];
@@ -74,7 +74,7 @@ impl Panel {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Panel::Capture => "Capture",
-            Panel::Restore => "Restore",
+            Panel::Apply => "Apply",
             Panel::Conflicts => "Conflicts",
             Panel::Undecided => "Undecided",
         }
@@ -173,7 +173,7 @@ impl Msg {
 #[derive(Debug)]
 pub(crate) enum Planned {
     Capture(CaptureView, CaptureKind),
-    Restore(RestoreView),
+    Apply(RestoreView),
     Merge {
         view: MergeView,
         /// The version both machines last agreed on is gone, so git compared only the two.
@@ -227,7 +227,8 @@ pub(crate) struct Write {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteKind {
     Capture,
-    Restore,
+    /// Write the data repo's version here, after a backup.
+    Apply,
     /// This machine's version over an incoming change: a capture.
     KeepMine,
     /// Undecided's choices: tracks, captures and ignores in one commit.
@@ -328,7 +329,7 @@ impl App {
         app.notice = busy.map(|busy| Notice {
             kind: NoticeKind::Info,
             text: format!(
-                "The data repo is {busy}; finish or abort that with git before capturing or restoring."
+                "The data repo is {busy}; finish or abort that with git before capturing or applying."
             ),
             warning: None,
         });
@@ -365,8 +366,8 @@ impl App {
                 let plan = plans::capture(&self.palette, &view, kind, &machine);
                 self.dialog = Some(Dialog::Plan(plan));
             }
-            Ok(Planned::Restore(view)) => {
-                self.dialog = Some(Dialog::Plan(plans::restore(&self.palette, &view)));
+            Ok(Planned::Apply(view)) => {
+                self.dialog = Some(Dialog::Plan(plans::apply(&self.palette, &view)));
             }
             Ok(Planned::Merge {
                 view,
@@ -442,7 +443,7 @@ impl App {
             Ok(backups) if backups.is_empty() => {
                 self.notice = Some(Notice {
                     kind: NoticeKind::Info,
-                    text: "No backups yet: a restore or a merge makes one.".into(),
+                    text: "No backups yet: an apply or a merge makes one.".into(),
                     warning: None,
                 });
             }
@@ -770,7 +771,7 @@ impl App {
             KeyCode::Char('i') if !self.diff && self.focus == Panel::Undecided => {
                 self.choose(Some(Choice::Ignore))
             }
-            KeyCode::Char('a') if !self.diff && self.focus == Panel::Undecided => self.choose_all(),
+            KeyCode::Char('A') if !self.diff && self.focus == Panel::Undecided => self.choose_all(),
             KeyCode::Char('s') if !self.diff && self.focus == Panel::Undecided => self.save(),
             KeyCode::Char('d') if !ctrl && !self.diff && self.focus == Panel::Undecided => {
                 self.ask_discard()
@@ -779,21 +780,21 @@ impl App {
                 self.info("Choices here are saved with s.")
             }
             KeyCode::Char(' ') if !self.diff => self.toggle_mark(),
-            KeyCode::Char('a') if !self.diff => self.mark_all(),
+            KeyCode::Char('A') if !self.diff => self.mark_all(),
             KeyCode::Char('c') if !self.diff && self.focus == Panel::Capture => {
                 self.write(WriteKind::Capture)
             }
-            KeyCode::Char('c') if !self.diff && self.focus == Panel::Restore => {
+            KeyCode::Char('c') if !self.diff && self.focus == Panel::Apply => {
                 self.write(WriteKind::KeepMine)
             }
-            KeyCode::Char('r') if !self.diff && self.focus == Panel::Restore => {
-                self.write(WriteKind::Restore)
+            KeyCode::Char('a') if !self.diff && self.focus == Panel::Apply => {
+                self.write(WriteKind::Apply)
             }
             KeyCode::Char('c') if !self.diff && self.focus == Panel::Conflicts => {
                 self.write(WriteKind::KeepMine)
             }
-            KeyCode::Char('r') if !self.diff && self.focus == Panel::Conflicts => {
-                self.write(WriteKind::Restore)
+            KeyCode::Char('a') if !self.diff && self.focus == Panel::Conflicts => {
+                self.write(WriteKind::Apply)
             }
             KeyCode::Char('m') if !self.diff && self.focus == Panel::Conflicts => self.merge(),
             // On a folder in Undecided, enter folds it; elsewhere it focuses the diff.
@@ -804,7 +805,7 @@ impl App {
 
     /// Panels whose rows can be marked for their action.
     fn marks(&self) -> bool {
-        matches!(self.focus, Panel::Capture | Panel::Restore)
+        matches!(self.focus, Panel::Capture | Panel::Apply)
     }
 
     fn toggle_mark(&mut self) {
@@ -859,7 +860,7 @@ impl App {
                 let action = match kind {
                     WriteKind::Capture => row.capture.or_else(|| row.actions.first().copied()),
                     // A conflict has no restore default: restoring it takes the other version.
-                    WriteKind::Restore => row.restore.or(Some(Action::TakeSnapshot)),
+                    WriteKind::Apply => row.restore.or(Some(Action::TakeSnapshot)),
                     WriteKind::KeepMine => Some(Action::KeepLive),
                     // Choices are saved with s, not picked from rows.
                     WriteKind::Choices => None,
@@ -1385,7 +1386,7 @@ impl App {
         let overview = &self.data.overview;
         match panel {
             Panel::Capture => overview.capture.len(),
-            Panel::Restore => overview.restore.len(),
+            Panel::Apply => overview.restore.len(),
             Panel::Conflicts => overview.conflicts.len(),
             Panel::Undecided => self.undecided_rows().len(),
         }
@@ -1395,7 +1396,7 @@ impl App {
         let overview = &self.data.overview;
         match panel {
             Panel::Capture => &overview.capture,
-            Panel::Restore => &overview.restore,
+            Panel::Apply => &overview.restore,
             Panel::Conflicts => &overview.conflicts,
             Panel::Undecided => &[],
         }
@@ -1441,7 +1442,7 @@ impl App {
 
     /// The focused panel's keys, in priority order: only keys that do something.
     pub(crate) fn hints(&self) -> Vec<(&'static str, String)> {
-        // A plan's enter names what it does ("restore 2 files"); every other hint is fixed.
+        // A plan's enter names what it does ("apply 2 files"); every other hint is fixed.
         if let Some(Dialog::Plan(plan)) = &self.dialog
             && let Some(confirm) = &plan.confirm
         {
@@ -1461,7 +1462,7 @@ impl App {
             let choose = [
                 ("space", "choose"),
                 ("s", "review and save"),
-                ("a", "choose all"),
+                ("A", "choose all"),
                 ("t", "track"),
                 ("i", "ignore"),
             ];
@@ -1481,7 +1482,7 @@ impl App {
                     .map_or("the repo's".to_string(), |m| format!("{m}'s"));
                 let mut actions = vec![
                     ("c", format!("capture {machine}'s")),
-                    ("r", format!("restore {other}")),
+                    ("a", format!("apply {other}")),
                 ];
                 if row.actions.contains(&Action::Merge) {
                     actions.push(("m", "merge both".into()));
@@ -1491,11 +1492,11 @@ impl App {
         }
         if panel_keys && self.marks() && self.len(self.focus) > 0 {
             let machine = self.data.overview.header.machine.to_string();
-            let mut actions = vec![("space", "choose".into()), ("a", "choose all".into())];
+            let mut actions = vec![("space", "choose".into()), ("A", "choose all".into())];
             if self.focus == Panel::Capture {
                 actions.push(("c", "capture".into()));
             } else {
-                actions.push(("r", "restore".into()));
+                actions.push(("a", "apply".into()));
                 actions.push(("c", format!("keep {machine}'s")));
             }
             hints.splice(0..0, actions);
@@ -1654,7 +1655,7 @@ pub(crate) fn choice_word(choice: TreeChoice, node: &dotlens_core::Node) -> &'st
 fn deletes(panel: Panel, row: &Row) -> bool {
     matches!(
         (panel, &row.file.state),
-        (Panel::Capture, State::DeletedHere) | (Panel::Restore, State::DeletedThere)
+        (Panel::Capture, State::DeletedHere) | (Panel::Apply, State::DeletedThere)
     )
 }
 

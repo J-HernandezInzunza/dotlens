@@ -339,14 +339,14 @@ fn two_machines_round_trip_through_the_cli() {
     mini.publish();
     let laptop = world.machine("laptop");
     laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
     assert_eq!(laptop.read_live(".zshrc").unwrap(), "export A=1\n");
 
     laptop.live(".zshrc", "export A=from-laptop\n");
     laptop.ok(&["capture", "--yes"]);
     laptop.ok(&["push"]);
     let pulled = mini.ok(&["pull"]);
-    mini.ok(&["restore", "--yes"]);
+    mini.ok(&["apply", "--yes"]);
 
     insta::assert_snapshot!(pulled);
     assert_eq!(mini.read_live(".zshrc").unwrap(), "export A=from-laptop\n");
@@ -361,7 +361,7 @@ fn keep_live_declines_a_change_from_another_machine() {
     mini.publish();
     let laptop = world.machine("laptop");
     laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
     laptop.live(".zshrc", "export A=from-laptop\n");
     laptop.ok(&["capture", "--yes"]);
     laptop.ok(&["push"]);
@@ -371,7 +371,7 @@ fn keep_live_declines_a_change_from_another_machine() {
     mini.ok(&["push"]);
     laptop.ok(&["pull"]);
     let status = laptop.ok(&["status"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
 
     insta::assert_snapshot!(kept);
     insta::assert_snapshot!(status);
@@ -390,7 +390,7 @@ fn keep_live_declines_a_file_new_on_another_machine() {
     mini.ok(&["push"]);
     let laptop = world.machine("laptop");
     laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
     laptop.live(".config/app/b.toml", "b = 1\n");
     laptop.ok(&["capture", "--yes", "~/.config/app/b.toml"]);
     laptop.ok(&["push"]);
@@ -416,7 +416,7 @@ fn untracking_on_one_machine_stops_syncing_on_the_other_without_deleting() {
     mini.publish();
     let laptop = world.machine("laptop");
     laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
 
     mini.ok(&["untrack", "~/.zshrc", "--yes"]);
     mini.ok(&["push"]);
@@ -427,7 +427,7 @@ fn untracking_on_one_machine_stops_syncing_on_the_other_without_deleting() {
     assert!(status.contains(".gitconfig"), "{status}");
     assert_eq!(laptop.read_live(".zshrc").as_deref(), Some("export A=1\n"));
     assert_eq!(mini.read_live(".zshrc").as_deref(), Some("export A=1\n"));
-    assert!(!laptop.ok(&["restore", "--yes"]).contains(".zshrc"));
+    assert!(!laptop.ok(&["apply", "--yes"]).contains(".zshrc"));
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn push_when_the_remote_moved_on_says_to_pull_first() {
     mini.publish();
     let laptop = world.machine("laptop");
     laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
     laptop.live(".zshrc", "laptop\n");
     laptop.ok(&["capture", "--yes"]);
     laptop.ok(&["push"]);
@@ -459,7 +459,7 @@ fn pull_refuses_a_diverged_history() {
     mini.publish();
     let laptop = world.machine("laptop");
     laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
-    laptop.ok(&["restore", "--yes"]);
+    laptop.ok(&["apply", "--yes"]);
     laptop.live(".zshrc", "laptop\n");
     laptop.ok(&["capture", "--yes"]);
     laptop.ok(&["push"]);

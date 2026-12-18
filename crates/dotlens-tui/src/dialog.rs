@@ -21,7 +21,7 @@ pub(crate) enum Dialog {
     Plan(Plan),
     /// "Quit": what isn't saved or pushed; `esc` or `q` again quits, `enter` goes back.
     Quit(Plan),
-    /// "Undo a restore or merge": the backups, newest first, one selected.
+    /// "Undo an apply or merge": the backups, newest first, one selected.
     Undo {
         backups: Vec<Backup>,
         selected: usize,
@@ -59,7 +59,7 @@ pub(crate) struct Plan {
 /// What `enter` does, named on the box and in the hints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Confirm {
-    /// "restore 2 files", "delete ~/.npmrc".
+    /// "apply 2 files", "delete ~/.npmrc".
     pub label: String,
     /// It deletes something: the label is red.
     pub danger: bool,
@@ -148,7 +148,7 @@ fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Lin
     let p = &app.palette;
     let mut lines = vec![
         Line::styled(
-            "Put back what a restore or merge replaced here:",
+            "Put back what an apply or merge replaced here:",
             bold().fg(p.restore),
         ),
         Line::raw(""),
@@ -268,14 +268,14 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
-            "Capture and restore",
+            "Capture and apply",
             vec![
                 ("space", "mark or unmark the file"),
-                ("a", "mark every file in the panel; again to clear"),
+                ("A", "mark every file in the panel; again to clear"),
                 ("c", "capture the marked files, or the selected one"),
-                ("r", "restore the marked files, or the selected one"),
+                ("a", "apply the marked files, or the selected one"),
                 (
-                    "c in Restore",
+                    "c in Apply",
                     "keep this machine's version: capture it over the incoming change",
                 ),
                 ("esc", "clear the marks"),
@@ -285,7 +285,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             "Conflicts",
             vec![
                 ("c", "capture this machine's version"),
-                ("r", "restore the other machine's version"),
+                ("a", "apply the other machine's version"),
                 (
                     "m",
                     "merge both: git first; if it can't, your merge tool, after asking",
@@ -300,7 +300,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "choose: track, then ignore, then nothing; on a folder, every file in it",
                 ),
                 ("t / i", "choose track / ignore"),
-                ("a", "choose track for every new file; again to clear"),
+                ("A", "choose track for every new file; again to clear"),
                 ("d", "discard every unsaved choice (asks first)"),
                 (
                     "s",
@@ -344,7 +344,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             "Undo (u)",
             vec![(
                 "u",
-                "undo a restore or merge: choose one, see what goes back, confirm",
+                "undo an apply or merge: choose one, see what goes back, confirm",
             )],
         ),
         (
@@ -411,7 +411,7 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
     let (title, footer, scroll) = match dialog {
         Dialog::Keys { scroll } => (" Keys and setup ".to_string(), close(), *scroll),
         Dialog::Undo { scroll, .. } => (
-            " Undo a restore or merge ".to_string(),
+            " Undo an apply or merge ".to_string(),
             footer(vec![
                 ("enter", "see what goes back".into(), false),
                 ("esc", "close".into(), false),

@@ -769,10 +769,10 @@ fn capture_of_an_untracked_path_is_an_error() {
 // Restore and undo
 
 #[test]
-fn restore_writes_changes_from_other_machines_with_a_backup() {
+fn apply_writes_changes_from_other_machines_with_a_backup() {
     let fx = every_state();
 
-    let out = fx.ok(&["restore", "--yes"]);
+    let out = fx.ok(&["apply", "--yes"]);
 
     insta::assert_snapshot!(out);
     assert_eq!(fx.read_live(".config/app/theirs.toml").unwrap(), "b = 2\n");
@@ -787,22 +787,22 @@ fn restore_writes_changes_from_other_machines_with_a_backup() {
 }
 
 #[test]
-fn restore_without_a_terminal_or_yes_refuses() {
+fn apply_without_a_terminal_or_yes_refuses() {
     let fx = every_state();
 
-    let run = fx.run(&["restore"]);
+    let run = fx.run(&["apply"]);
 
     assert!(run.err.unwrap().contains("--yes"));
     assert_eq!(fx.read_live(".config/app/theirs.toml").unwrap(), "b = 1\n");
 }
 
 #[test]
-fn restore_take_snapshot_resolves_a_conflict() {
+fn apply_take_snapshot_resolves_a_conflict() {
     let fx = every_state();
 
-    let named = fx.run(&["restore", "--yes", "~/.config/app/both.toml"]);
+    let named = fx.run(&["apply", "--yes", "~/.config/app/both.toml"]);
     fx.ok(&[
-        "restore",
+        "apply",
         "--yes",
         "--take-snapshot",
         "~/.config/app/both.toml",
@@ -816,7 +816,7 @@ fn restore_take_snapshot_resolves_a_conflict() {
 }
 
 #[test]
-fn restore_merge_writes_a_clean_merge() {
+fn apply_merge_writes_a_clean_merge() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
     fx.ok(&["capture", "--yes"]);
@@ -825,7 +825,7 @@ fn restore_merge_writes_a_clean_merge() {
 
     let commits = fx.commits();
 
-    let out = fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+    let out = fx.ok(&["apply", "--yes", "--merge", "~/.zshrc"]);
 
     insta::assert_snapshot!(out);
     let both = "ONE\ntwo\nthree\nfour\nFIVE\n";
@@ -843,7 +843,7 @@ fn restore_merge_writes_a_clean_merge() {
 }
 
 #[test]
-fn restore_merge_names_the_lines_the_merge_drops() {
+fn apply_merge_names_the_lines_the_merge_drops() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".zshrc", "one\n");
     fx.ok(&["capture", "--yes"]);
@@ -854,7 +854,7 @@ fn restore_merge_names_the_lines_the_merge_drops() {
     let run = run_cli(
         &env,
         &env.home,
-        &["restore", "--yes", "--merge", "~/.zshrc"],
+        &["apply", "--yes", "--merge", "~/.zshrc"],
         None,
         fx.dir.path(),
     );
@@ -880,7 +880,7 @@ exec git "$@"
 }
 
 #[test]
-fn restore_merge_says_when_the_base_is_gone() {
+fn apply_merge_says_when_the_base_is_gone() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
     fx.ok(&["capture", "--yes"]);
@@ -897,7 +897,7 @@ fn restore_merge_says_when_the_base_is_gone() {
     let run = run_cli(
         &env,
         &env.home,
-        &["restore", "--yes", "--merge", "~/.zshrc"],
+        &["apply", "--yes", "--merge", "~/.zshrc"],
         None,
         fx.dir.path(),
     );
@@ -911,7 +911,7 @@ fn restore_merge_says_when_the_base_is_gone() {
 }
 
 #[test]
-fn restore_merge_says_nothing_about_merge_tool_once_one_is_set() {
+fn apply_merge_says_nothing_about_merge_tool_once_one_is_set() {
     let fx = Fixture::new(MANIFEST, &["base"]);
     fx.live(".zshrc", "one\ntwo\nthree\nfour\nfive\n");
     fx.ok(&["capture", "--yes"]);
@@ -919,15 +919,15 @@ fn restore_merge_says_nothing_about_merge_tool_once_one_is_set() {
     fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
     git(&fx.repo, &["config", "merge.tool", "vimdiff"]);
 
-    let out = fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+    let out = fx.ok(&["apply", "--yes", "--merge", "~/.zshrc"]);
 
     assert!(!out.contains("merge.tool"), "{out}");
 }
 
 #[test]
-fn undo_puts_back_what_the_last_restore_replaced() {
+fn undo_puts_back_what_the_last_apply_replaced() {
     let fx = every_state();
-    fx.ok(&["restore", "--yes"]);
+    fx.ok(&["apply", "--yes"]);
 
     let list = fx.ok(&["undo", "--list"]);
     let refused = fx.run(&["undo"]);
@@ -951,7 +951,7 @@ fn undo_of_a_merge_says_the_data_repo_keeps_the_merge() {
     fx.ok(&["capture", "--yes"]);
     fx.live(".zshrc", "ONE\ntwo\nthree\nfour\nfive\n");
     fx.snapshot_from("laptop", "base/.zshrc", "one\ntwo\nthree\nfour\nFIVE\n");
-    fx.ok(&["restore", "--yes", "--merge", "~/.zshrc"]);
+    fx.ok(&["apply", "--yes", "--merge", "~/.zshrc"]);
 
     let list = fx.ok(&["undo", "--list"]);
     let out = fx.ok(&["undo", "--yes"]);

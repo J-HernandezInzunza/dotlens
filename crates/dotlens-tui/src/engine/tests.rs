@@ -88,7 +88,7 @@ fn c_captures_the_selected_file_after_showing_the_plan() {
     assert!(paths(&app, Panel::Capture).is_empty());
     assert_eq!(
         app.focus,
-        Panel::Restore,
+        Panel::Apply,
         "focus moves on from an empty panel"
     );
 }
@@ -106,11 +106,11 @@ fn esc_on_a_plan_writes_nothing() {
 }
 
 #[test]
-fn space_marks_a_row_and_a_marks_all_or_none() {
+fn space_marks_a_row_and_shift_a_marks_all_or_none() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
     let marked = |app: &App| -> Vec<String> {
-        app.marked[Panel::Restore.index()]
+        app.marked[Panel::Apply.index()]
             .iter()
             .map(|path| path.to_string())
             .collect()
@@ -120,10 +120,10 @@ fn space_marks_a_row_and_a_marks_all_or_none() {
     assert_eq!(app.selected[1], 0, "space doesn't move the cursor");
     keys(&mut app, &mut engine, "␣");
     assert!(marked(&app).is_empty(), "again unmarks");
-    keys(&mut app, &mut engine, "a");
+    keys(&mut app, &mut engine, "A");
     assert_eq!(marked(&app), ["~/.aliases", "~/.npmrc", "~/.zshrc"]);
-    keys(&mut app, &mut engine, "a");
-    assert!(marked(&app).is_empty(), "a with everything marked clears");
+    keys(&mut app, &mut engine, "A");
+    assert!(marked(&app).is_empty(), "A with everything marked clears");
     keys(&mut app, &mut engine, "␣j␣");
     assert_eq!(marked(&app), ["~/.aliases", "~/.npmrc"]);
     keys(&mut app, &mut engine, "⎋");
@@ -131,12 +131,12 @@ fn space_marks_a_row_and_a_marks_all_or_none() {
 }
 
 #[test]
-fn r_restores_the_marked_files_and_a_deletion_says_so_in_red() {
+fn a_applies_the_marked_files_and_a_deletion_says_so_in_red() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "2ar");
-    assert_eq!(plan(&app).title, "Restore");
-    assert_eq!(confirm(&app), Some(("restore 2 · delete 1", true)));
+    keys(&mut app, &mut engine, "2Aa");
+    assert_eq!(plan(&app).title, "Apply");
+    assert_eq!(confirm(&app), Some(("apply 2 · delete 1", true)));
     insta::assert_snapshot!(plan_text(&app));
 
     keys(&mut app, &mut engine, "⏎");
@@ -151,11 +151,11 @@ fn r_restores_the_marked_files_and_a_deletion_says_so_in_red() {
         notice(&app),
         (
             NoticeKind::Done,
-            "Restored 2 files and deleted 1. Backup from today 05:46; u to undo.".into()
+            "Applied 2 files and deleted 1. Backup from today 05:46; u to undo.".into()
         )
     );
-    assert!(paths(&app, Panel::Restore).is_empty());
-    assert!(app.marked[Panel::Restore.index()].is_empty());
+    assert!(paths(&app, Panel::Apply).is_empty());
+    assert!(app.marked[Panel::Apply.index()].is_empty());
     assert_eq!(
         app.focus,
         Panel::Capture,
@@ -167,7 +167,7 @@ fn r_restores_the_marked_files_and_a_deletion_says_so_in_red() {
 fn deleting_one_file_names_it_on_the_confirm_key() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "2jr");
+    keys(&mut app, &mut engine, "2ja");
     assert_eq!(confirm(&app), Some(("delete ~/.npmrc", true)));
     keys(&mut app, &mut engine, "⏎");
     assert_eq!(
@@ -180,14 +180,14 @@ fn deleting_one_file_names_it_on_the_confirm_key() {
 }
 
 #[test]
-fn after_a_restore_the_cursor_never_lands_on_a_deletion() {
+fn after_an_apply_the_cursor_never_lands_on_a_deletion() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "2r");
-    assert_eq!(confirm(&app), Some(("restore 1 file", false)));
+    keys(&mut app, &mut engine, "2a");
+    assert_eq!(confirm(&app), Some(("apply 1 file", false)));
     keys(&mut app, &mut engine, "⏎");
-    assert_eq!(paths(&app, Panel::Restore), ["~/.npmrc", "~/.zshrc"]);
-    assert_eq!(app.focus, Panel::Restore);
+    assert_eq!(paths(&app, Panel::Apply), ["~/.npmrc", "~/.zshrc"]);
+    assert_eq!(app.focus, Panel::Apply);
     assert_eq!(
         app.selected[1], 1,
         "the row after the restored one is a deletion: the cursor goes to ~/.zshrc"
@@ -195,7 +195,7 @@ fn after_a_restore_the_cursor_never_lands_on_a_deletion() {
 }
 
 #[test]
-fn c_in_restore_keeps_this_machines_version() {
+fn c_in_apply_keeps_this_machines_version() {
     let (world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
     keys(&mut app, &mut engine, "2jjc");
@@ -212,7 +212,7 @@ fn c_in_restore_keeps_this_machines_version() {
         notice(&app),
         (NoticeKind::Done, "Kept mini's version of ~/.zshrc.".into())
     );
-    assert_eq!(paths(&app, Panel::Restore), ["~/.aliases", "~/.npmrc"]);
+    assert_eq!(paths(&app, Panel::Apply), ["~/.aliases", "~/.npmrc"]);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn keeping_mine_over_a_file_new_elsewhere_removes_it_from_the_repo_in_red() {
     let (mut app, mut engine) = screen(&mut mini);
     keys(&mut app, &mut engine, "2");
     assert_eq!(
-        paths(&app, Panel::Restore),
+        paths(&app, Panel::Apply),
         ["~/.aliases", "~/.npmrc", "~/.vimrc", "~/.zshrc"]
     );
     keys(&mut app, &mut engine, "jjc");
@@ -246,7 +246,7 @@ fn keeping_mine_over_a_file_new_elsewhere_removes_it_from_the_repo_in_red() {
     );
     assert!(
         text.contains(
-            "Nothing here changes. laptop deletes it on its next restore, as deleted on mini."
+            "Nothing here changes. laptop deletes it on its next apply, as deleted on mini."
         ),
         "{text}"
     );
@@ -309,10 +309,10 @@ fn a_failed_apply_says_why_and_shows_the_repo_as_it_is() {
 }
 
 #[test]
-fn r_in_capture_and_c_with_nothing_selected_do_nothing() {
+fn a_in_capture_and_c_with_nothing_selected_do_nothing() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "r");
+    keys(&mut app, &mut engine, "a");
     assert!(app.dialog.is_none());
     keys(&mut app, &mut engine, "3c");
     assert!(app.dialog.is_none(), "Conflicts is empty");
@@ -342,7 +342,7 @@ fn conflict_hints_name_both_machines() {
         crate::app::tests::hints(&app),
         [
             ("c", "capture mini's"),
-            ("r", "restore laptop's"),
+            ("a", "apply laptop's"),
             ("m", "merge both"),
             ("enter", "view diff")
         ]
@@ -363,12 +363,12 @@ fn c_on_a_conflict_keeps_this_machines_version() {
 }
 
 #[test]
-fn r_on_a_conflict_takes_the_other_machines_version() {
+fn a_on_a_conflict_takes_the_other_machines_version() {
     let (_world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "r");
-    assert_eq!(plan(&app).title, "Restore");
-    assert_eq!(confirm(&app), Some(("restore 1 file", false)));
+    keys(&mut app, &mut engine, "a");
+    assert_eq!(plan(&app).title, "Apply");
+    assert_eq!(confirm(&app), Some(("apply 1 file", false)));
     assert!(
         plan_text(&app).contains("~/.zshrc  takes laptop's version"),
         "{}",
@@ -483,7 +483,7 @@ fn u_with_no_backups_says_so() {
         notice(&app),
         (
             NoticeKind::Info,
-            "No backups yet: a restore or a merge makes one.".into()
+            "No backups yet: an apply or a merge makes one.".into()
         )
     );
 }
@@ -493,14 +493,14 @@ fn u_lists_backups_newest_first_then_puts_one_back() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
     // Restore ~/.aliases, then ~/.zshrc (the cursor skips the deletion between them).
-    keys(&mut app, &mut engine, "2r⏎r⏎");
-    assert_eq!(paths(&app, Panel::Restore), ["~/.npmrc"]);
+    keys(&mut app, &mut engine, "2a⏎a⏎");
+    assert_eq!(paths(&app, Panel::Apply), ["~/.npmrc"]);
 
     keys(&mut app, &mut engine, "u");
     insta::assert_snapshot!(undo_list(&app));
 
     keys(&mut app, &mut engine, "j⏎");
-    assert_eq!(plan(&app).title, "Undo a restore");
+    assert_eq!(plan(&app).title, "Undo an apply");
     assert_eq!(confirm(&app), Some(("put back 1 file", false)));
     insta::assert_snapshot!(plan_text(&app));
 
@@ -511,11 +511,11 @@ fn u_lists_backups_newest_first_then_puts_one_back() {
         notice(&app),
         (
             NoticeKind::Done,
-            "Put back 1 file from the restore at today 05:46.".into()
+            "Put back 1 file from the apply at today 05:46.".into()
         )
     );
     assert_eq!(
-        paths(&app, Panel::Restore),
+        paths(&app, Panel::Apply),
         ["~/.aliases", "~/.npmrc"],
         "the row returns to its place"
     );
@@ -525,7 +525,7 @@ fn u_lists_backups_newest_first_then_puts_one_back() {
 fn esc_closes_the_undo_list_and_writes_nothing() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "2r⏎u⎋");
+    keys(&mut app, &mut engine, "2a⏎u⎋");
     assert!(app.dialog.is_none());
     drop(engine);
     assert_eq!(
@@ -579,8 +579,8 @@ fn the_save_notice_counts_files_captured_not_choices() {
 fn esc_on_an_undo_preview_goes_back_to_the_list() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    keys(&mut app, &mut engine, "2r⏎r⏎uj⏎");
-    assert_eq!(plan(&app).title, "Undo a restore");
+    keys(&mut app, &mut engine, "2a⏎a⏎uj⏎");
+    assert_eq!(plan(&app).title, "Undo an apply");
     keys(&mut app, &mut engine, "⎋");
     match &app.dialog {
         Some(Dialog::Undo { selected, .. }) => assert_eq!(*selected, 1, "where it was"),
@@ -589,7 +589,7 @@ fn esc_on_an_undo_preview_goes_back_to_the_list() {
     keys(&mut app, &mut engine, "⏎");
     assert_eq!(
         plan(&app).title,
-        "Undo a restore",
+        "Undo an apply",
         "and on into the preview again"
     );
     keys(&mut app, &mut engine, "⎋⎋");

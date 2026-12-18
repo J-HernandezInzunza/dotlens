@@ -170,7 +170,7 @@ pub(crate) fn capture(
     }
     if to_restore > 0 {
         not_now.push(format!(
-            "{} to restore (`dotlens restore`)",
+            "{} to apply (`dotlens apply`)",
             count(to_restore, "file")
         ));
     }
@@ -268,18 +268,18 @@ pub(crate) fn needs_a_choice(file: &FileStatus) -> CliError {
     let path = &file.path;
     let choices = match file.state {
         State::DeletedThere => format!(
-            "delete it here with `dotlens restore {path}`, or keep it with `dotlens capture --keep-live {path}`"
+            "delete it here with `dotlens apply {path}`, or keep it with `dotlens capture --keep-live {path}`"
         ),
         State::DeletedHere => format!(
-            "remove it from the data repo with `dotlens capture {path}`, or bring it back with `dotlens restore --take-snapshot {path}`"
+            "remove it from the data repo with `dotlens capture {path}`, or bring it back with `dotlens apply --take-snapshot {path}`"
         ),
         State::Conflict {
             mergeable: true, ..
         } => format!(
-            "choose with `dotlens capture --keep-live {path}`, `dotlens restore --take-snapshot {path}` or `dotlens restore --merge {path}`"
+            "choose with `dotlens capture --keep-live {path}`, `dotlens apply --take-snapshot {path}` or `dotlens apply --merge {path}`"
         ),
         _ => format!(
-            "choose with `dotlens capture --keep-live {path}` or `dotlens restore --take-snapshot {path}`"
+            "choose with `dotlens capture --keep-live {path}` or `dotlens apply --take-snapshot {path}`"
         ),
     };
     CliError::Message(format!("{path}: {}; {choices}", render::state(file)))

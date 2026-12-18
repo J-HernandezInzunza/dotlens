@@ -45,7 +45,7 @@ enum Pending {
         /// What the notice says it left out.
         left_out: Option<String>,
     },
-    Restore {
+    Apply {
         plan: RestorePlan,
         /// Files it deletes here, for the notice.
         deletes: usize,
@@ -311,12 +311,12 @@ impl<'a> Engine<'a> {
                     capture_on_track: self.ctx.config().capture_on_track,
                 })
             }
-            WriteKind::Restore => {
+            WriteKind::Apply => {
                 let plan = self.ctx.plan_restore(&write.picks)?;
                 let view = RestoreView::new(self.ctx, &plan, &status)?;
                 let deletes = view.items.iter().filter(|item| item.deletes).count();
-                self.pending = Some(Pending::Restore { plan, deletes });
-                Ok(Planned::Restore(view))
+                self.pending = Some(Pending::Apply { plan, deletes });
+                Ok(Planned::Apply(view))
             }
         }
     }
@@ -369,12 +369,12 @@ impl<'a> Engine<'a> {
                     warning: None,
                 }
             }),
-            Pending::Restore { plan, deletes } => self.ctx.apply_restore(plan).map(|outcome| {
+            Pending::Apply { plan, deletes } => self.ctx.apply_restore(plan).map(|outcome| {
                 let written = outcome.restored.len().saturating_sub(deletes);
                 let done = match (written, deletes) {
-                    (n, 0) => format!("Restored {}", count(n, "file")),
+                    (n, 0) => format!("Applied {}", count(n, "file")),
                     (0, d) => format!("Deleted {}", count(d, "file")),
-                    (n, d) => format!("Restored {} and deleted {d}", count(n, "file")),
+                    (n, d) => format!("Applied {} and deleted {d}", count(n, "file")),
                 };
                 Notice {
                     kind: NoticeKind::Done,

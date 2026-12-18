@@ -147,7 +147,7 @@ fn keep_mine_effect(view: &CaptureView, machine: &str) -> String {
     if !kept.is_empty() {
         let gets = if others.is_some() { "gets" } else { "get" };
         text.push_str(&format!(
-            " {who} {gets} {machine}'s version on {their} next restore."
+            " {who} {gets} {machine}'s version on {their} next apply."
         ));
     }
     if !removed.is_empty() {
@@ -164,7 +164,7 @@ fn keep_mine_effect(view: &CaptureView, machine: &str) -> String {
         };
         let lead = if kept.is_empty() { " " } else { " And " };
         text.push_str(&format!(
-            "{lead}{who} {deletes} {it} on {their} next restore, as deleted on {machine}."
+            "{lead}{who} {deletes} {it} on {their} next apply, as deleted on {machine}."
         ));
     }
     text
@@ -339,7 +339,7 @@ fn track_warning(warning: &TrackWarning) -> String {
     }
 }
 
-/// The confirm label for `n` files of which `deletes` delete: "restore 2 files", "restore 2 ·
+/// The confirm label for `n` files of which `deletes` delete: "apply 2 files", "apply 2 ·
 /// delete 1", "delete ~/.npmrc", "delete 2 files". `where_` follows a deletion-only label.
 fn labels(
     n: usize,
@@ -422,7 +422,7 @@ fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry]) -> Vec<PaneLine
     lines
 }
 
-pub(crate) fn restore(p: &Palette, view: &RestoreView) -> Plan {
+pub(crate) fn apply(p: &Palette, view: &RestoreView) -> Plan {
     // A file new here has nothing to back up.
     let heading = if view.items.iter().all(|entry| entry.file.live.is_none()) {
         "Write onto this machine:"
@@ -449,11 +449,11 @@ pub(crate) fn restore(p: &Palette, view: &RestoreView) -> Plan {
     let n = view.items.len();
     let deletes = view.items.iter().filter(|entry| entry.deletes).count();
     Plan {
-        title: "Restore".into(),
+        title: "Apply".into(),
         lines,
         confirm: (n > 0).then(|| {
             Confirm::apply(
-                labels(n, deletes, "restore", "", || {
+                labels(n, deletes, "apply", "", || {
                     view.items
                         .iter()
                         .find(|entry| entry.deletes)
@@ -594,10 +594,10 @@ pub(crate) fn ask_tool(
     }
 }
 
-/// "restore" or "merge".
+/// "apply" or "merge".
 pub(crate) fn kind_word(kind: BackupKind) -> &'static str {
     match kind {
-        BackupKind::Restore => "restore",
+        BackupKind::Restore => "apply",
         BackupKind::Merge => "merge",
     }
 }
@@ -657,7 +657,10 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
     let n = view.items.len();
     let deletes = view.items.iter().filter(|entry| entry.deletes).count();
     Plan {
-        title: format!("Undo a {what}"),
+        title: match view.kind {
+            BackupKind::Restore => "Undo an apply".into(),
+            BackupKind::Merge => "Undo a merge".into(),
+        },
         lines,
         confirm: (n > 0).then(|| {
             Confirm::apply(
