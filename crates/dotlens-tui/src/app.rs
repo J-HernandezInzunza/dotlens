@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
     Action, BackupKind, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing,
-    MergeView, Overview, Pick, ProfileName, RepoState, RestoreView, Row, State, Theme,
+    MergeView, Overview, Pick, ProfileName, PushView, RepoState, RestoreView, Row, State, Theme,
     TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -146,6 +146,8 @@ pub(crate) enum Msg {
         data: Option<Box<Data>>,
         notice: Notice,
     },
+    /// Everything read again, with nothing to say: after a fetch, the header's counts.
+    Reloaded(Box<Data>),
     /// Something to say that changed nothing.
     Notice(Notice),
     /// The backups an undo can put back, newest first.
@@ -195,6 +197,18 @@ pub(crate) enum Planned {
     Undo {
         view: UndoView,
         at: String,
+    },
+    /// What a push sends; `times` are its commits' times as people read them, `shown` names
+    /// repo paths as this machine's files.
+    Push {
+        view: PushView,
+        times: Vec<String>,
+        shown: BTreeMap<String, String>,
+    },
+    /// A pull stopped: this machine and the remote both have commits the other doesn't.
+    Diverged {
+        ahead: usize,
+        behind: usize,
     },
     /// Git couldn't merge the file on its own: ask before opening the merge tool.
     AskTool {
@@ -252,6 +266,10 @@ pub(crate) enum Request {
     Backups,
     /// What undoing this backup puts back.
     PlanUndo(String),
+    /// What a push sends, after a fetch and a secret scan.
+    PlanPush,
+    /// Fetch and fast-forward; nothing to confirm, since it writes only the data repo.
+    Pull,
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -344,7 +362,19 @@ impl App {
             Msg::Wheel { column, row, down } => self.wheel(column, row, down),
             Msg::Listed { dir, listing } => self.listed(dir, listing),
             Msg::Planned(planned) => self.planned(planned),
-            Msg::Applied { data, notice } => self.applied(data, notice),
+            Msg::Applied { data, notice } => {
+                // A save took the tree's choices with it.
+                if notice.kind == NoticeKind::Done
+                    && let Some(tree) = &mut self.tree
+                {
+                    tree.marks.clear();
+                }
+                self.notice = Some(notice);
+                if let Some(data) = data {
+                    self.reload(*data);
+                }
+            }
+            Msg::Reloaded(data) => self.reload(*data),
             Msg::Notice(notice) => self.notice = Some(notice),
             Msg::Backups(backups) => self.backups(backups),
         }
@@ -410,6 +440,16 @@ impl App {
                     &machine,
                 )));
             }
+            Ok(Planned::Push { view, times, shown }) => {
+                let repo = &self.data.settings.repo;
+                let plan = plans::push(&self.palette, &view, &times, &shown, repo);
+                self.dialog = Some(Dialog::Plan(plan));
+            }
+            Ok(Planned::Diverged { ahead, behind }) => {
+                let repo = &self.data.settings.repo;
+                let plan = plans::diverged(&self.palette, ahead, behind, &machine, repo);
+                self.dialog = Some(Dialog::Plan(plan));
+            }
             Ok(Planned::AskTool {
                 path,
                 repo_path,
@@ -464,14 +504,10 @@ impl App {
         }
     }
 
-    /// After a write: the panels as they are now, marks kept on rows still there, the cursor off
-    /// any deletion, and focus moved on from a panel that emptied.
-    fn applied(&mut self, data: Option<Box<Data>>, notice: Notice) {
-        self.notice = Some(notice);
-        let Some(data) = data else {
-            return;
-        };
-        self.data = *data;
+    /// After a write or a fetch: the panels as they are now, marks kept on rows still there, the
+    /// cursor off any deletion, and focus moved on from a panel that emptied.
+    fn reload(&mut self, data: Data) {
+        self.data = data;
         for panel in Panel::ALL {
             let paths: BTreeSet<HomePath> = self
                 .rows(panel)
@@ -483,15 +519,8 @@ impl App {
         // Choices stay on files still waiting for one.
         let waiting: BTreeSet<HomePath> = self.undecided_files().into_iter().collect();
         self.choices.retain(|path, _| waiting.contains(path));
-        // The tree reads its folders again: their statuses changed. A save took its choices.
-        let saved = self
-            .notice
-            .as_ref()
-            .is_some_and(|n| n.kind == NoticeKind::Done);
+        // The tree reads its folders again: their statuses may have changed.
         if let Some(tree) = &mut self.tree {
-            if saved {
-                tree.marks.clear();
-            }
             tree.reselect = tree.selected_row().map(|row| row.node.path.clone());
             let dirs: Vec<Option<HomePath>> = tree.listings.keys().cloned().collect();
             tree.listings.clear();
@@ -575,6 +604,8 @@ impl App {
             KeyCode::Char('q') => self.ask_quit(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('u') => self.requests.push(Request::Backups),
+            KeyCode::Char('P') => self.requests.push(Request::PlanPush),
+            KeyCode::Char('p') => self.requests.push(Request::Pull),
             KeyCode::Char(' ') => self.tree_choose(None),
             KeyCode::Char('t') => self.tree_choose(Some(TreeChoice::Track)),
             KeyCode::Char('i') => self.tree_choose(Some(TreeChoice::Ignore)),
@@ -742,6 +773,8 @@ impl App {
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('+') => self.open_tree(),
             KeyCode::Char('u') if !ctrl => self.requests.push(Request::Backups),
+            KeyCode::Char('P') => self.requests.push(Request::PlanPush),
+            KeyCode::Char('p') => self.requests.push(Request::Pull),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
             KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
@@ -1577,17 +1610,27 @@ impl App {
             return Vec::new();
         }
         if self.tree.is_some() {
-            return vec![("?", "keys, setup"), ("q", "quit")];
+            return vec![
+                ("?", "keys, setup"),
+                ("q", "quit"),
+                ("P", "push"),
+                ("p", "pull"),
+            ];
         }
-        vec![
+        let mut hints = vec![
             ("1-4", "panels"),
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
-            // Last, so a narrow row drops them before help and quit; ? lists them.
-            ("u", "undo"),
-            ("+", "track more"),
-        ]
+        ];
+        // Push is named when there's something to push (or nothing was ever pushed), so the
+        // row keeps room for the rest.
+        if self.data.upstream.is_none_or(|up| up.ahead > 0) {
+            hints.push(("P", "push"));
+        }
+        // Last, so a narrow row drops them before help and quit; ? lists them all.
+        hints.extend([("u", "undo"), ("+", "track more"), ("p", "pull")]);
+        hints
     }
 
     /// A file new in a tracked folder, not captured yet.

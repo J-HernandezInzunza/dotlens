@@ -1,0 +1,10 @@
+---
+source: crates/dotlens-tui/src/engine/sync_tests.rs
+expression: plan_text(&app)
+---
+mini and the remote have both moved on: 1 new commit here, 1 there.
+dotlens only pulls what it can fast-forward, so it never makes a merge inside your config.
+
+To bring the two together, in a terminal:
+    git -C ~/dotfiles pull --rebase
+Resolve any conflicts git stops on, then come back: the panels show the result.

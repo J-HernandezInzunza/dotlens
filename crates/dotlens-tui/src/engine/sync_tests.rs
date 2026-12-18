@@ -1,0 +1,254 @@
+//! Push and pull from the screen, against a bare repo standing in for the remote.
+
+use dotlens_core::Context;
+
+use super::tests::{confirm, notice, plan, plan_text};
+use crate::app::{NoticeKind, Panel};
+use crate::dialog::Dialog;
+use crate::world::{self, World, keys, screen, set_live};
+
+/// mini and laptop in sync on ~/.zshrc and ~/.gitconfig.
+fn synced() -> (World, Context, Context) {
+    World::new(&[
+        (".gitconfig", "[user]\n\tname = Mini\n"),
+        (".zshrc", "export EDITOR=vim\n"),
+    ])
+}
+
+/// mini captured a change to ~/.zshrc and hasn't pushed it.
+fn one_to_push() -> (World, Context, Context) {
+    let (world, mut mini, laptop) = synced();
+    set_live(&mini, ".zshrc", "export EDITOR=hx\n");
+    world::capture_all(&mut mini);
+    (world, mini, laptop)
+}
+
+/// laptop changed ~/.zshrc and pushed it.
+fn one_to_pull() -> (World, Context, Context) {
+    let (world, mini, mut laptop) = synced();
+    set_live(&laptop, ".zshrc", "export EDITOR=nvim\n");
+    world::capture_all(&mut laptop);
+    world::push(&laptop);
+    (world, mini, laptop)
+}
+
+fn hub_subjects(world: &World) -> Vec<String> {
+    world
+        .git_at(&world.path("hub.git"), &["log", "--format=%s", "main"])
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn shift_p_shows_what_a_push_sends_then_pushes_it() {
+    let (world, mut mini, _laptop) = one_to_push();
+    let mini_repo = &mini.repo().to_path_buf();
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "P");
+
+    assert_eq!(plan(&app).title, "Push");
+    assert_eq!(confirm(&app), Some(("push 1 commit", false)));
+    // Commit ids differ run to run (the committer date is the wall clock's).
+    let head = world.git_at(mini_repo, &["rev-parse", "--short=7", "HEAD"]);
+    insta::assert_snapshot!(plan_text(&app).replace(head.trim(), "<commit>"));
+
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(
+        notice(&app),
+        (NoticeKind::Done, "Pushed 1 commit to origin/main.".into())
+    );
+    assert_eq!(app.dialog, None);
+    assert_eq!(app.data.upstream.map(|up| up.ahead), Some(0));
+    assert_eq!(hub_subjects(&world)[0], "Capture 1 file from mini");
+}
+
+#[test]
+fn nothing_to_push_says_so_without_a_dialog() {
+    let (_world, mut mini, _laptop) = synced();
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "P");
+
+    assert_eq!(app.dialog, None);
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Info,
+            "Nothing to push: origin/main has every commit.".into()
+        )
+    );
+}
+
+#[test]
+fn a_first_push_says_the_remote_should_be_private() {
+    let (world, mut mini, _laptop) = one_to_push();
+    world.git_at(mini.repo(), &["branch", "-q", "--unset-upstream"]);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "P");
+
+    let text = plan_text(&app);
+    assert!(
+        text.contains("This is the first push to origin. Your config will be stored there:"),
+        "{text}"
+    );
+    assert_eq!(confirm(&app), Some(("push 1 commit", false)));
+}
+
+#[test]
+fn a_secret_in_an_outgoing_commit_blocks_the_push_and_says_how_to_allow_it() {
+    let (world, mut mini, _laptop) = synced();
+    // Committed by hand, past capture's own scan.
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    world::write(
+        &mini.repo().join("base/.zshrc"),
+        &format!("export GH_TOKEN={token}\n"),
+    );
+    world.git_at(mini.repo(), &["commit", "-qam", "Add a token"]);
+    let before = hub_subjects(&world);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "P");
+
+    assert_eq!(plan(&app).title, "Push");
+    assert_eq!(confirm(&app), None);
+    let text = plan_text(&app);
+    assert!(
+        text.contains("Secrets in lines these commits add:"),
+        "{text}"
+    );
+    assert!(text.contains("~/.zshrc, line 1 (github-token):"), "{text}");
+    assert!(text.contains("[[secrets.allow]]"), "{text}");
+    assert!(!text.contains(&token), "the secret is masked: {text}");
+
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(hub_subjects(&world), before, "nothing pushed");
+}
+
+#[test]
+fn a_push_behind_the_remote_says_to_pull_first() {
+    let (_world, mut mini, mut laptop) = one_to_push();
+    set_live(&laptop, ".gitconfig", "[user]\n\tname = Laptop\n");
+    world::capture_all(&mut laptop);
+    world::push(&laptop);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "P");
+
+    assert_eq!(confirm(&app), None);
+    assert_eq!(app.data.upstream.map(|up| up.behind), Some(1), "fetched");
+    let text = plan_text(&app);
+    assert!(
+        text.contains(
+            "origin/main has 1 commit this machine doesn't. Pull it first with p, then push."
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn p_pulls_and_says_what_now_waits() {
+    let (_world, mut mini, _laptop) = one_to_pull();
+    let (mut app, mut engine) = screen(&mut mini);
+    assert_eq!(app.len(Panel::Apply), 0);
+
+    keys(&mut app, &mut engine, "p");
+
+    assert_eq!(app.dialog, None);
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Pulled 1 commit from laptop. 1 file to apply.".into()
+        )
+    );
+    assert_eq!(app.len(Panel::Apply), 1);
+    assert_eq!(app.focus, Panel::Apply);
+}
+
+#[test]
+fn p_when_up_to_date_says_so() {
+    let (_world, mut mini, _laptop) = synced();
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "p");
+
+    assert_eq!(
+        notice(&app),
+        (NoticeKind::Info, "Already up to date.".into())
+    );
+}
+
+#[test]
+fn p_on_a_branch_never_pushed_says_to_push_first() {
+    let (world, mut mini, _laptop) = synced();
+    world.git_at(mini.repo(), &["branch", "-q", "--unset-upstream"]);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "p");
+
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Info,
+            "Nothing to pull yet: this data repo hasn't been pushed. P pushes it.".into()
+        )
+    );
+}
+
+#[test]
+fn a_diverged_pull_explains_how_to_bring_both_together() {
+    let (_world, mut mini, _laptop) = one_to_pull();
+    set_live(&mini, ".gitconfig", "[user]\n\tname = Mini Me\n");
+    world::capture_all(&mut mini);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "p");
+
+    assert_eq!(plan(&app).title, "Pull");
+    assert_eq!(confirm(&app), None);
+    insta::assert_snapshot!(plan_text(&app));
+    // The pull fetched: the header counts what's on the remote now.
+    let upstream = app.data.upstream.map(|up| (up.ahead, up.behind));
+    assert_eq!(upstream, Some((1, 1)));
+    keys(&mut app, &mut engine, "⎋");
+    assert_eq!(app.dialog, None);
+}
+
+#[test]
+fn push_and_pull_work_from_the_tree_and_return_to_it() {
+    let (_world, mut mini, _laptop) = one_to_push();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "+");
+
+    keys(&mut app, &mut engine, "P");
+    assert!(matches!(app.dialog, Some(Dialog::Plan(_))));
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(notice(&app).0, NoticeKind::Done);
+    assert!(app.tree.is_some(), "back in the tree");
+    assert_eq!(app.dialog, None);
+
+    keys(&mut app, &mut engine, "p");
+    assert_eq!(
+        notice(&app),
+        (NoticeKind::Info, "Already up to date.".into())
+    );
+    assert!(app.tree.is_some());
+}
+
+#[test]
+fn a_fetch_keeps_unsaved_choices_in_the_tree() {
+    let (_world, mut mini, _laptop) = one_to_push();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "+P⏎");
+    assert_eq!(notice(&app).0, NoticeKind::Done, "pushed");
+
+    // The first row (a tracked file) chosen to stop tracking, then a pull that reads again.
+    keys(&mut app, &mut engine, "␣");
+    assert_eq!(app.tree.as_ref().unwrap().marks.len(), 1);
+    keys(&mut app, &mut engine, "p");
+
+    assert_eq!(app.tree.as_ref().unwrap().marks.len(), 1);
+}

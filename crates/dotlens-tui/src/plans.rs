@@ -1,9 +1,12 @@
 //! The engine's plan views as dialog lines: each file with what happens to it and its diff,
 //! what's left out and how to let it in, the commit, and what `enter` does.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use dotlens_core::{
     Action, BackupKind, CaptureEntry, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry,
-    LeftOutReason, LineKind, MergeView, RestoreView, State, TrackWarning, UndoView, Warning,
+    LeftOutReason, LineKind, MergeView, PushView, RestoreView, State, TrackWarning, UndoView,
+    Warning,
 };
 use ratatui::text::{Line, Span};
 
@@ -747,4 +750,160 @@ fn unsaved_choices(n: usize) -> String {
     } else {
         format!("{n} unsaved choices")
     }
+}
+
+/// What a push sends: each commit with its time and files, the secret scan, and why it can't
+/// go yet (secrets, or commits on the remote to pull first). `times` are the commits' times as
+/// people read them; `shown` names repo paths as this machine's files (`~/.zshrc`).
+pub(crate) fn push(
+    p: &Palette,
+    view: &PushView,
+    times: &[String],
+    shown: &BTreeMap<String, String>,
+    repo: &str,
+) -> Plan {
+    let target = format!("{}/{}", view.remote, view.branch);
+    let show = |path: &str| shown.get(path).cloned().unwrap_or_else(|| path.to_string());
+    let mut lines = vec![
+        prose(Line::styled(
+            format!("Send {repo} to {target}:"),
+            bold().fg(p.focus),
+        )),
+        blank(),
+    ];
+    for (commit, time) in view.commits.iter().zip(times) {
+        lines.push(cut(Line::from(vec![
+            Span::styled(format!("  {}  ", short(&commit.id)), fg(p.hunk)),
+            Span::raw(commit.subject.clone()),
+            Span::styled(format!("  {time}"), fg(p.muted)),
+        ])));
+        for file in &commit.files {
+            lines.push(cut(Line::styled(
+                format!("           {}", show(file)),
+                fg(p.muted),
+            )));
+        }
+    }
+    lines.push(blank());
+    if view.first {
+        lines.push(prose(Line::styled(
+            format!(
+                "This is the first push to {}. Your config will be stored there: make sure that repository is private.",
+                view.remote
+            ),
+            bold().fg(p.capture),
+        )));
+        lines.push(blank());
+    }
+    if view.behind > 0 {
+        let (commits, it) = if view.behind == 1 {
+            ("1 commit".to_string(), "it")
+        } else {
+            (format!("{} commits", view.behind), "them")
+        };
+        lines.push(prose(Line::styled(
+            format!(
+                "{target} has {commits} this machine doesn't. Pull {it} first with p, then push."
+            ),
+            bold().fg(p.capture),
+        )));
+        lines.push(blank());
+    }
+    if view.findings.is_empty() {
+        lines.push(prose(Line::from(vec![
+            Span::styled("Secret scan of everything outgoing: ", fg(p.muted)),
+            Span::styled("no findings", fg(p.ok)),
+        ])));
+    } else {
+        lines.push(prose(Line::styled(
+            "Secrets in lines these commits add:",
+            bold().fg(p.gone),
+        )));
+        let mut allow = BTreeSet::new();
+        for found in &view.findings {
+            lines.push(prose(Line::from(vec![
+                Span::styled(format!("  {}  ", short(&found.commit)), fg(p.hunk)),
+                Span::styled(show(&found.path), bold()),
+                Span::styled(
+                    format!(", line {} ({}):", found.finding.line, found.finding.rule),
+                    fg(p.gone),
+                ),
+            ])));
+            lines.push(cut(Line::styled(
+                format!("    {}", found.finding.masked.trim()),
+                fg(p.muted),
+            )));
+            allow.insert((&found.path, found.finding.rule, &found.finding.fingerprint));
+        }
+        lines.push(blank());
+        lines.push(prose(Line::styled(
+            "If it is a secret, take it out of those commits with git before pushing. If it isn't, allow it in dotlens.toml:",
+            fg(p.muted),
+        )));
+        for (path, rule, fingerprint) in allow {
+            for snippet in [
+                "[[secrets.allow]]".to_string(),
+                format!("file = \"{path}\""),
+                format!("rule = \"{rule}\""),
+                format!("fingerprint = \"{fingerprint}\""),
+            ] {
+                lines.push(cut(Line::styled(format!("    {snippet}"), fg(p.hunk))));
+            }
+        }
+    }
+    let ready = view.findings.is_empty() && view.behind == 0;
+    Plan {
+        title: "Push".into(),
+        lines,
+        confirm: ready.then(|| {
+            Confirm::apply(
+                format!("push {}", count(view.commits.len(), "commit")),
+                false,
+            )
+        }),
+        scroll: 0,
+    }
+}
+
+/// Why a pull stopped: both sides have commits the other doesn't, and only a fast-forward is
+/// pulled.
+pub(crate) fn diverged(
+    p: &Palette,
+    ahead: usize,
+    behind: usize,
+    machine: &str,
+    repo: &str,
+) -> Plan {
+    Plan {
+        title: "Pull".into(),
+        lines: vec![
+            prose(Line::styled(
+                format!(
+                    "{machine} and the remote have both moved on: {} here, {behind} there.",
+                    count(ahead, "new commit"),
+                ),
+                bold().fg(p.capture),
+            )),
+            prose(Line::styled(
+                "dotlens only pulls what it can fast-forward, so it never makes a merge inside your config.",
+                fg(p.muted),
+            )),
+            blank(),
+            prose("To bring the two together, in a terminal:"),
+            cut(Line::styled(
+                format!("    git -C {repo} pull --rebase"),
+                fg(p.hunk),
+            )),
+            prose(
+                "Resolve any conflicts git stops on, then come back: the panels show the result.",
+            ),
+        ],
+        confirm: None,
+        scroll: 0,
+    }
+}
+
+/// A commit id as git shortens it.
+fn short(id: &str) -> &str {
+    &id[..id.len().min(7)]
 }

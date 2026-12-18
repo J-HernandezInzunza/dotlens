@@ -1,11 +1,13 @@
 //! The screen's only caller of the engine: answers what `App` asks for, and holds a plan from
 //! the moment it's shown until it's confirmed, so what's applied is what was shown.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use dotlens_core::{
-    BackupKind, CapturePlan, CaptureView, Context, HomePath, LeftOutReason, MergePlan, MergeTool,
-    MergeView, Merged, ProfileName, RestorePlan, RestoreView, UndoView,
+    BackupKind, CapturePlan, CaptureView, Context, Error, HomePath, LeftOutReason, MergePlan,
+    MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan, RestoreView,
+    UndoView,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -65,6 +67,7 @@ enum Pending {
         chosen: (usize, usize, usize),
         left_out: Option<String>,
     },
+    Push(PushPlan),
 }
 
 impl<'a> Engine<'a> {
@@ -90,6 +93,7 @@ impl<'a> Engine<'a> {
                 return Ok(());
             }
             for request in requests {
+                let fetched = matches!(request, Request::PlanPush | Request::Pull);
                 let msg = match &request {
                     Request::MergeTool { banner, .. } => {
                         handover(Handover::Suspend { banner })?;
@@ -99,6 +103,14 @@ impl<'a> Engine<'a> {
                     }
                     _ => self.answer(request),
                 };
+                // Push and pull fetch: when the answer doesn't read everything again itself,
+                // read it here, so the header counts what's on the remote now.
+                if fetched
+                    && !matches!(msg, Msg::Applied { .. })
+                    && let Ok(data) = load(self.ctx)
+                {
+                    app.update(Msg::Reloaded(Box::new(data)));
+                }
                 app.update(msg);
             }
         }
@@ -143,7 +155,125 @@ impl<'a> Engine<'a> {
                 self.pending = None;
                 Msg::planned(self.plan_undo(id))
             }
+            Request::PlanPush => {
+                self.pending = None;
+                self.plan_push()
+            }
+            Request::Pull => self.pull(),
             Request::Apply => self.apply(),
+        }
+    }
+
+    fn plan_push(&mut self) -> Msg {
+        let plan = match self.ctx.plan_push() {
+            Ok(plan) => plan,
+            Err(err) => return Msg::Planned(Err(err.to_string())),
+        };
+        if plan.commits().is_empty() {
+            return Msg::Notice(Notice {
+                kind: NoticeKind::Info,
+                text: format!(
+                    "Nothing to push: {}/{} has every commit.",
+                    plan.remote(),
+                    plan.branch()
+                ),
+                warning: None,
+            });
+        }
+        let view = PushView::new(&plan);
+        let times = view
+            .commits
+            .iter()
+            .map(|commit| self.readable(commit.time))
+            .collect();
+        let paths = view
+            .commits
+            .iter()
+            .flat_map(|commit| &commit.files)
+            .chain(view.findings.iter().map(|found| &found.path));
+        let shown = paths
+            .filter_map(|path| Some((path.clone(), self.shown(path)?)))
+            .collect();
+        self.pending = Some(Pending::Push(plan));
+        Msg::planned::<Error>(Ok(Planned::Push { view, times, shown }))
+    }
+
+    /// A data repo path as the file it stands for, `~/.zshrc` for `base/.zshrc`; `None` for the
+    /// repo's own files (`dotlens.toml`).
+    fn shown(&self, repo_path: &str) -> Option<String> {
+        let (profile, inside) = repo_path.split_once('/')?;
+        let known = self
+            .ctx
+            .manifest()
+            .profiles
+            .keys()
+            .any(|name| name.as_str() == profile);
+        known.then(|| format!("~/{inside}"))
+    }
+
+    /// Fetches and fast-forwards, then reads everything again; says what came in and what now
+    /// waits here.
+    fn pull(&mut self) -> Msg {
+        self.pending = None;
+        let outcome = match self.ctx.pull() {
+            Ok(outcome) => outcome,
+            Err(Error::Diverged { ahead, behind }) => {
+                return Msg::planned::<Error>(Ok(Planned::Diverged { ahead, behind }));
+            }
+            Err(Error::NoUpstream(_)) => {
+                return Msg::Notice(Notice {
+                    kind: NoticeKind::Info,
+                    text: "Nothing to pull yet: this data repo hasn't been pushed. P pushes it."
+                        .into(),
+                    warning: None,
+                });
+            }
+            Err(err) => return Msg::Notice(error(err.to_string())),
+        };
+        if outcome.commits.is_empty() {
+            return Msg::Notice(Notice {
+                kind: NoticeKind::Info,
+                text: "Already up to date.".into(),
+                warning: None,
+            });
+        }
+        let machines: BTreeSet<&str> = outcome
+            .commits
+            .iter()
+            .filter_map(|commit| commit.machine.as_deref())
+            .collect();
+        let mut text = format!("Pulled {}", count(outcome.commits.len(), "commit"));
+        if !machines.is_empty() {
+            let machines: Vec<&str> = machines.into_iter().collect();
+            text.push_str(&format!(" from {}", machines.join(", ")));
+        }
+        text.push('.');
+        match load(self.ctx) {
+            Ok(data) => {
+                let (apply, conflicts) =
+                    (data.overview.restore.len(), data.overview.conflicts.len());
+                if apply > 0 {
+                    text.push_str(&format!(" {} to apply.", count(apply, "file")));
+                }
+                if conflicts > 0 {
+                    text.push_str(&format!(
+                        " {} changed on both sides; see Conflicts.",
+                        count(conflicts, "file")
+                    ));
+                }
+                Msg::Applied {
+                    data: Some(Box::new(data)),
+                    notice: Notice {
+                        kind: NoticeKind::Done,
+                        text,
+                        warning: None,
+                    },
+                }
+            }
+            Err(err) => Msg::Applied {
+                data: None,
+                notice: error(format!("{text} Then reading the repo failed: {err}")),
+            },
         }
     }
 
@@ -394,6 +524,16 @@ impl<'a> Engine<'a> {
                 text: saved(chosen, outcome.captured.len()),
                 warning: left_out,
             }),
+            Pending::Push(plan) => self.ctx.push(&plan).map(|()| Notice {
+                kind: NoticeKind::Done,
+                text: format!(
+                    "Pushed {} to {}/{}.",
+                    count(plan.commits().len(), "commit"),
+                    plan.remote(),
+                    plan.branch()
+                ),
+                warning: None,
+            }),
             Pending::Undo { id, kind, at } => self.ctx.undo_restore(&id).map(|undone| Notice {
                 kind: NoticeKind::Done,
                 text: format!(
@@ -487,6 +627,8 @@ fn left_out(view: &CaptureView) -> Option<String> {
     ))
 }
 
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

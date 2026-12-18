@@ -44,6 +44,7 @@ impl World {
              export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n\
              export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com\n\
              export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com\n\
+             export GIT_AUTHOR_DATE=@1765000000\n\
              exec git \"$@\"\n",
         )
         .unwrap();

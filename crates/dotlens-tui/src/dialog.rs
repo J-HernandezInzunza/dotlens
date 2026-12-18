@@ -341,6 +341,19 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
+            "Sync",
+            vec![
+                (
+                    "P",
+                    "push: see the commits and the secret scan of everything outgoing, then confirm",
+                ),
+                (
+                    "p",
+                    "pull: fast-forward only; if both sides moved on, says how to bring them together",
+                ),
+            ],
+        ),
+        (
             "Undo (u)",
             vec![(
                 "u",

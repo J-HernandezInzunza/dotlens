@@ -410,10 +410,18 @@ fn hints_name_only_keys_that_work_here() {
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
+            ("P", "push"),
             ("u", "undo"),
-            ("+", "track more")
+            ("+", "track more"),
+            ("p", "pull")
         ]
     );
+    // Push is named only with something to push.
+    app.data.upstream = Some(Upstream {
+        ahead: 0,
+        behind: 1,
+    });
+    assert!(!app.global_hints().contains(&("P", "push")));
 }
 
 #[test]
