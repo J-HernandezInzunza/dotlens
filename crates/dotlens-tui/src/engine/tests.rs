@@ -574,3 +574,24 @@ fn the_save_notice_counts_files_captured_not_choices() {
         "Tracked and captured 1 file, stopped tracking 2 entries."
     );
 }
+
+#[test]
+fn esc_on_an_undo_preview_goes_back_to_the_list() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2r⏎r⏎uj⏎");
+    assert_eq!(plan(&app).title, "Undo a restore");
+    keys(&mut app, &mut engine, "⎋");
+    match &app.dialog {
+        Some(Dialog::Undo { selected, .. }) => assert_eq!(*selected, 1, "where it was"),
+        other => panic!("back to the list: {other:?}"),
+    }
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(
+        plan(&app).title,
+        "Undo a restore",
+        "and on into the preview again"
+    );
+    keys(&mut app, &mut engine, "⎋⎋");
+    assert!(app.dialog.is_none(), "esc on the list closes it");
+}

@@ -5,6 +5,7 @@ use dotlens_core::{Context, HomePath, Manifest, NodeStatus};
 
 use super::tests::{confirm, notice, plan, plan_text};
 use crate::app::{App, NoticeKind};
+use crate::dialog::Dialog;
 use crate::engine::Engine;
 use crate::tree::TreeChoice;
 use crate::world::{World, keys, live, screen, set_live, snapshot};
@@ -208,10 +209,11 @@ fn q_with_unsaved_choices_asks_first() {
     go(&mut app, &mut engine, "~/.npmrc");
     keys(&mut app, &mut engine, "␣q");
     assert!(!app.quit);
-    assert_eq!(plan(&app).title, "Quit");
+    assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
     assert!(plan_text(&app).contains("1 unsaved choice would be lost."));
-    keys(&mut app, &mut engine, "⎋");
-    assert!(!app.quit);
-    keys(&mut app, &mut engine, "q⏎");
-    assert!(app.quit);
+    keys(&mut app, &mut engine, "⏎");
+    assert!(!app.quit, "enter goes back");
+    assert_eq!(app.tree.as_ref().unwrap().marks.len(), 1);
+    keys(&mut app, &mut engine, "q⎋");
+    assert!(app.quit, "esc again quits");
 }

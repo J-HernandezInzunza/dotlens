@@ -161,7 +161,7 @@ fn esc_goes_back_to_the_panels_and_q_quits() {
     app.update(key(KeyCode::Esc));
     assert!(app.tree.is_none());
     let mut app = opened();
-    press(&mut app, "q");
+    press(&mut app, "qq");
     assert!(app.quit);
 }
 

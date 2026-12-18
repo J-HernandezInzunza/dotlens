@@ -23,11 +23,66 @@ fn starts_on_the_first_panel_with_rows() {
 }
 
 #[test]
-fn q_quits() {
-    let mut app = App::new(fixture::scenario(), Theme::Dark);
-    assert!(!app.quit);
-    app.update(key(KeyCode::Char('q')));
+fn q_asks_and_q_or_esc_again_quits() {
+    for second in [KeyCode::Char('q'), KeyCode::Esc] {
+        let mut app = App::new(fixture::scenario(), Theme::Dark);
+        app.update(key(KeyCode::Char('q')));
+        assert!(!app.quit);
+        assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
+        app.update(key(second));
+        assert!(app.quit, "{second:?}");
+    }
+}
+
+#[test]
+fn esc_on_the_main_screen_asks_to_quit_and_esc_again_quits() {
+    let mut app = app();
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
+    app.update(key(KeyCode::Esc));
     assert!(app.quit);
+}
+
+#[test]
+fn enter_on_the_quit_question_goes_back() {
+    let mut app = app();
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Enter));
+    assert!(app.dialog.is_none());
+    assert!(!app.quit);
+}
+
+#[test]
+fn esc_leaves_the_diff_then_clears_marks_before_it_asks_to_quit() {
+    let mut app = app();
+    press(&mut app, "0");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.diff);
+    assert!(app.dialog.is_none(), "esc left the diff first");
+    press(&mut app, " ");
+    app.update(key(KeyCode::Esc));
+    assert!(app.marked[0].is_empty());
+    assert!(app.dialog.is_none(), "esc cleared the marks first");
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
+}
+
+#[test]
+fn the_quit_question_says_what_isnt_saved_or_pushed() {
+    let mut app = app();
+    app.choices.insert(
+        fixture::path("~/.config/herdr/keys.toml"),
+        dotlens_core::view::Choice::Track,
+    );
+    press(&mut app, "q");
+    let place = crate::dialog::place(&app, app.area).unwrap();
+    let text: Vec<String> = crate::dialog::lines(&app, place.body.width)
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    let text = text.join("\n");
+    assert!(text.contains("1 unsaved choice would be lost."), "{text}");
+    assert!(text.contains("1 commit isn't pushed yet"), "{text}");
 }
 
 #[test]
@@ -379,7 +434,10 @@ fn keys_under_a_dialog_stay_in_it() {
     assert_eq!(app.focus, Panel::Capture, "2 didn't reach the panels");
     assert_eq!(app.selected[0], 0);
     press(&mut app, "q");
-    assert!(app.quit, "q quits from anywhere");
+    assert!(
+        matches!(app.dialog, Some(Dialog::Quit(_))),
+        "q asks to quit from anywhere"
+    );
 }
 
 #[test]

@@ -623,6 +623,8 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
         plan.title.as_str()
     } else if let Some(Dialog::Undo { .. }) = &app.dialog {
         "Undo"
+    } else if let Some(Dialog::Quit(_)) = &app.dialog {
+        "Quit"
     } else if app.dialog.is_some() {
         "Keys"
     } else if app.tree.is_some() {

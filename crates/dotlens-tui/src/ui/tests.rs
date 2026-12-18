@@ -230,6 +230,11 @@ fn a_plan_that_deletes_says_so_in_red() {
     let cell = &buffer[(x, y)];
     assert_eq!(cell.fg, app.palette.error);
     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+    // Keys look like keys; only the action that deletes is red.
+    let column = |text: &str| row[..row.find(text).unwrap()].chars().count() as u16;
+    assert_eq!(buffer[(column("enter"), y)].fg, app.palette.key);
+    assert_eq!(buffer[(column("esc"), y)].fg, app.palette.key);
+    assert_ne!(buffer[(column("cancel"), y)].fg, app.palette.error);
 
     let app = with_plan("restore 1 file", false);
     let terminal = screen(&app, 100, 30);

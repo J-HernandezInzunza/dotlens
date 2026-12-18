@@ -675,23 +675,39 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
 }
 
 /// Asked before quitting with choices not saved.
-pub(crate) fn quit(p: &Palette, unsaved: usize) -> Plan {
-    let these = if unsaved == 1 { "it" } else { "them" };
+/// Asked before quitting: what isn't saved or pushed. `esc` again quits.
+pub(crate) fn quit(p: &Palette, unsaved: usize, ahead: usize) -> Plan {
+    let mut lines = Vec::new();
+    if unsaved > 0 {
+        lines.push(prose(Line::styled(
+            format!("{} would be lost.", unsaved_choices(unsaved)),
+            bold().fg(p.capture),
+        )));
+    }
+    if ahead > 0 {
+        let (commits, it) = if ahead == 1 {
+            ("1 commit isn't".to_string(), "it")
+        } else {
+            (format!("{ahead} commits aren't"), "them")
+        };
+        lines.push(prose(format!(
+            "{commits} pushed yet: other machines won't see {it} until you push."
+        )));
+    }
+    if lines.is_empty() {
+        lines.push(prose("Nothing unsaved, nothing to push."));
+    }
+    lines.push(blank());
+    lines.push(prose(Line::styled(
+        "esc again quits; enter goes back.",
+        fg(p.muted),
+    )));
     Plan {
         title: "Quit".into(),
-        lines: vec![
-            prose(Line::styled(
-                format!("{} would be lost.", unsaved_choices(unsaved)),
-                bold().fg(p.capture),
-            )),
-            prose(Line::styled(
-                format!("esc goes back; s saves {these}."),
-                fg(p.muted),
-            )),
-        ],
+        lines,
         confirm: Some(Confirm {
-            label: "quit anyway".into(),
-            danger: true,
+            label: "quit".into(),
+            danger: unsaved > 0,
             then: Then::Quit,
         }),
         scroll: 0,

@@ -284,6 +284,8 @@ pub(crate) struct App {
     pub notice: Option<Notice>,
     /// A box over the screen; it has the keys while it's open.
     pub dialog: Option<Dialog>,
+    /// The dialog `esc` returns to from the open one: the undo list under its preview.
+    back: Option<Dialog>,
     /// The home tree, over the panels while it's open.
     pub tree: Option<Tree>,
     requests: Vec<Request>,
@@ -307,6 +309,7 @@ impl App {
             folded,
             notice: None,
             dialog: None,
+            back: None,
             tree: None,
             requests: Vec::new(),
             quit: false,
@@ -349,7 +352,15 @@ impl App {
 
     fn planned(&mut self, planned: Result<Box<Planned>, String>) {
         let machine = self.data.overview.header.machine.to_string();
-        match planned.map(|planned| *planned) {
+        let planned = planned.map(|planned| *planned);
+        // Only the undo preview goes back to where it came from (the list).
+        if !matches!(planned, Ok(Planned::Undo { .. })) {
+            if planned.is_err() {
+                self.dialog = self.back.take();
+            }
+            self.back = None;
+        }
+        match planned {
             Ok(Planned::Capture(view, kind)) => {
                 let plan = plans::capture(&self.palette, &view, kind, &machine);
                 self.dialog = Some(Dialog::Plan(plan));
@@ -675,8 +686,20 @@ impl App {
                     if let Some(backup) = backups.get(*selected) {
                         self.requests.push(Request::PlanUndo(backup.id.clone()));
                     }
-                    self.dialog = None;
+                    // esc on the preview comes back here, as it was.
+                    self.back = self.dialog.take();
                 }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(Dialog::Quit(plan)) = &mut self.dialog {
+            let scroll = &mut plan.scroll;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
+                KeyCode::Enter => self.dialog = None,
+                KeyCode::Char('j') | KeyCode::Down => *scroll += 1,
+                KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
                 _ => {}
             }
             return;
@@ -685,15 +708,17 @@ impl App {
             let keys = matches!(dialog, Dialog::Keys { .. });
             let confirm = match dialog {
                 Dialog::Plan(plan) => plan.confirm.as_ref().map(|c| c.then.clone()),
-                Dialog::Keys { .. } | Dialog::Undo { .. } => None,
+                Dialog::Keys { .. } | Dialog::Undo { .. } | Dialog::Quit(_) => None,
             };
             let scroll = dialog.scroll_mut();
             match key.code {
                 KeyCode::Char('q') => self.ask_quit(),
-                KeyCode::Esc => self.dialog = None,
+                // Back to where the dialog was opened from (the undo list), or closed.
+                KeyCode::Esc => self.dialog = self.back.take(),
                 KeyCode::Char('?') if keys => self.dialog = None,
                 KeyCode::Enter if confirm.is_some() => {
                     self.dialog = None;
+                    self.back = None;
                     match confirm {
                         Some(Then::Ask(request)) => self.requests.push(request),
                         Some(Then::DiscardChoices) => self.discard(),
@@ -730,8 +755,12 @@ impl App {
             KeyCode::Char('G') => self.select(self.focus, usize::MAX),
             KeyCode::Char('J') => self.scroll_diff(1),
             KeyCode::Char('K') => self.scroll_diff(-1),
+            // esc steps back: out of the diff, then off the marks, then asks to quit.
             KeyCode::Esc if self.diff => self.diff = false,
-            KeyCode::Esc => self.marked[self.focus.index()].clear(),
+            KeyCode::Esc if !self.marked[self.focus.index()].is_empty() => {
+                self.marked[self.focus.index()].clear()
+            }
+            KeyCode::Esc => self.ask_quit(),
             KeyCode::Char(' ') if !self.diff && self.focus == Panel::Undecided => {
                 self.cycle_choice()
             }
@@ -1035,13 +1064,12 @@ impl App {
     }
 
     /// Quits, asking first when choices aren't saved.
+    /// Asks before quitting, saying what isn't saved or pushed; `esc` or `q` again quits.
     fn ask_quit(&mut self) {
-        let n = self.unsaved();
-        if n == 0 {
-            self.quit = true;
-            return;
-        }
-        self.dialog = Some(Dialog::Plan(plans::quit(&self.palette, n)));
+        let ahead = self.data.upstream.map_or(0, |up| up.ahead);
+        let plan = plans::quit(&self.palette, self.unsaved(), ahead);
+        self.back = None;
+        self.dialog = Some(Dialog::Quit(plan));
     }
 
     fn ask_discard(&mut self) {
@@ -1209,7 +1237,7 @@ impl App {
     fn click(&mut self, column: u16, row: u16) {
         if self.dialog.is_some() {
             if !self.in_dialog(column, row) {
-                self.dialog = None;
+                self.dialog = self.back.take();
             } else {
                 self.undo_click(row);
             }
@@ -1481,6 +1509,7 @@ impl App {
     fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
         match &self.dialog {
             Some(Dialog::Keys { .. }) => return vec![("j/k", "scroll"), ("esc", "close")],
+            Some(Dialog::Quit(_)) => return vec![("esc", "quit"), ("enter", "go back")],
             Some(Dialog::Undo { .. }) => {
                 return vec![
                     ("j/k", "choose"),

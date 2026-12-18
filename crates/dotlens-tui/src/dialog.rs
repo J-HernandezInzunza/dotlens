@@ -19,6 +19,8 @@ pub(crate) enum Dialog {
         scroll: usize,
     },
     Plan(Plan),
+    /// "Quit": what isn't saved or pushed; `esc` or `q` again quits, `enter` goes back.
+    Quit(Plan),
     /// "Undo a restore or merge": the backups, newest first, one selected.
     Undo {
         backups: Vec<Backup>,
@@ -33,6 +35,7 @@ impl Dialog {
         match self {
             Dialog::Keys { scroll }
             | Dialog::Plan(Plan { scroll, .. })
+            | Dialog::Quit(Plan { scroll, .. })
             | Dialog::Undo { scroll, .. } => scroll,
         }
     }
@@ -101,7 +104,7 @@ const KEY_COLUMN: usize = 26;
 /// The dialog's box, centered over the panels, as tall as its lines need.
 pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
     let widest = match app.dialog.as_ref()? {
-        Dialog::Keys { .. } => KEYS_WIDTH,
+        Dialog::Keys { .. } | Dialog::Quit(_) => KEYS_WIDTH,
         Dialog::Plan(_) => PLAN_WIDTH,
         Dialog::Undo { .. } => UNDO_WIDTH,
     };
@@ -132,7 +135,7 @@ pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
 pub(crate) fn lines(app: &App, width: u16) -> Vec<Line<'static>> {
     match &app.dialog {
         Some(Dialog::Keys { .. }) => keys(app, width as usize),
-        Some(Dialog::Plan(plan)) => flow(plan.lines.iter().cloned(), width),
+        Some(Dialog::Plan(plan) | Dialog::Quit(plan)) => flow(plan.lines.iter().cloned(), width),
         Some(Dialog::Undo {
             backups, selected, ..
         }) => undo(app, backups, *selected, width as usize),
@@ -258,7 +261,10 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("g / G", "first / last"),
                 ("0 or enter", "focus the diff"),
                 ("J K  ctrl-d/u", "scroll the diff"),
-                ("esc", "back to the list"),
+                (
+                    "esc",
+                    "back: out of the diff, off the marks, then asks to quit",
+                ),
             ],
         ),
         (
@@ -359,7 +365,16 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("±", "a mix of choices inside this folder"),
             ],
         ),
-        ("App", vec![("?", "this list"), ("q", "quit")]),
+        (
+            "App",
+            vec![
+                ("?", "this list"),
+                (
+                    "q  or  esc",
+                    "quit: asks first, saying what isn't saved or pushed; esc or q again quits, enter goes back",
+                ),
+            ],
+        ),
     ]
 }
 
@@ -368,29 +383,59 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
     let (Some(place), Some(dialog)) = (place(app, screen), &app.dialog) else {
         return;
     };
+    // Keys look like keys (as in the hints); only an action that deletes is red.
+    let key = |key: &'static str| Span::styled(key, bold().fg(p.key));
+    let said = |text: String, danger: bool| {
+        Span::styled(
+            text,
+            if danger {
+                bold().fg(p.error)
+            } else {
+                fg(p.focus)
+            },
+        )
+    };
+    let footer = |pairs: Vec<(&'static str, String, bool)>| {
+        let mut spans = vec![Span::raw(" ")];
+        for (i, (k, what, danger)) in pairs.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", fg(p.focus)));
+            }
+            spans.push(key(k));
+            spans.push(said(format!(" {what}"), danger));
+        }
+        spans.push(Span::raw(" "));
+        Line::from(spans)
+    };
+    let close = || footer(vec![("esc", "close".into(), false)]);
     let (title, footer, scroll) = match dialog {
-        Dialog::Keys { scroll } => (
-            " Keys and setup ".to_string(),
-            Line::styled(" esc close ", fg(p.focus)),
-            *scroll,
-        ),
+        Dialog::Keys { scroll } => (" Keys and setup ".to_string(), close(), *scroll),
         Dialog::Undo { scroll, .. } => (
             " Undo a restore or merge ".to_string(),
-            Line::styled(" enter see what goes back · esc close ", fg(p.focus)),
+            footer(vec![
+                ("enter", "see what goes back".into(), false),
+                ("esc", "close".into(), false),
+            ]),
             *scroll,
         ),
+        Dialog::Quit(plan) => {
+            let danger = plan.confirm.as_ref().is_some_and(|c| c.danger);
+            (
+                " Quit ".to_string(),
+                footer(vec![
+                    ("esc", "quit".into(), danger),
+                    ("enter", "go back".into(), false),
+                ]),
+                plan.scroll,
+            )
+        }
         Dialog::Plan(plan) => {
             let footer = match &plan.confirm {
-                // A plan that deletes says so on its confirm key, in red.
-                Some(confirm) => Line::styled(
-                    format!(" enter {} · esc cancel ", confirm.label),
-                    if confirm.danger {
-                        bold().fg(p.error)
-                    } else {
-                        fg(p.focus)
-                    },
-                ),
-                None => Line::styled(" esc close ", fg(p.focus)),
+                Some(confirm) => footer(vec![
+                    ("enter", confirm.label.clone(), confirm.danger),
+                    ("esc", "cancel".into(), false),
+                ]),
+                None => close(),
             };
             (format!(" {} ", plan.title), footer, plan.scroll)
         }
