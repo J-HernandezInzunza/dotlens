@@ -1250,4 +1250,21 @@ target = "~/.config/app"
         assert_eq!(a.state, State::ChangedThere { mode_only: false });
         assert_eq!(a.changed_by.as_deref(), Some("other-mac"));
     }
+
+    #[test]
+    fn status_names_the_machine_a_file_missing_here_came_from() {
+        let f = setup();
+        f.snapshot_uncommitted("base/.config/app/a", "new");
+        git(&f.repo, &["add", "-A"]);
+        git(
+            &f.repo,
+            &["commit", "-q", "-m", "Capture a\n\nMachine: other-mac"],
+        );
+
+        let status = ctx(&f).status().unwrap();
+
+        let a = &status.files[0];
+        assert_eq!(a.state, State::MissingHere);
+        assert_eq!(a.changed_by.as_deref(), Some("other-mac"));
+    }
 }
