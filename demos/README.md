@@ -28,4 +28,13 @@ Make a folder with two files:
   <contents>` writes a file in a machine's home; `mini …` and `laptop …` run dotlens there.
 - `demo.tape`: the keys, in VHS's tape language. It starts hidden: type `on mini` (or `on
   laptop`), press `Enter`, then `Show`. Switch machines the same way, inside `Hide` and `Show`.
-  `@SANDBOX@` stands for the world's folder. The window, theme and pace are in `settings.tape`.
+  `@SANDBOX@` stands for the world's folder. A caption is one line, `Note "# what happens
+  next"`: it's typed quickly, then held so there's time to read it.
+
+## Tweaking
+
+- Captions: `NOTE_SPEED` (how fast they type) and `NOTE_HOLD` (how long they stay before the next
+  key) at the top of `record.sh`, or for one run: `NOTE_HOLD=4s sh demos/record.sh intro`.
+- Everything else typed (`dotlens`, keys): `TypingSpeed` in `settings.tape`, with the window
+  size, font and theme.
+- One demo's pauses: the `Sleep` lines in its `demo.tape`.

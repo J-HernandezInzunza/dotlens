@@ -7,9 +7,7 @@ Type "clear"
 Enter
 Show
 
-Type "# leave it open: apps rewrite their settings all the time"
-Sleep 600ms
-Enter
+Note "# leave it open: apps rewrite their settings all the time"
 Type "dotlens"
 Enter
 Sleep 7s

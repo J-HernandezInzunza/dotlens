@@ -3,9 +3,7 @@ Type "on mini"
 Enter
 Show
 
-Type "# mini changed its git config: capture it and share it"
-Sleep 600ms
-Enter
+Note "# mini changed its git config: capture it and share it"
 Type "dotlens"
 Enter
 Sleep 3s
@@ -27,9 +25,7 @@ Type "on laptop"
 Enter
 Show
 
-Type "# on laptop: bring in mini's change"
-Sleep 600ms
-Enter
+Note "# on laptop: bring in mini's change"
 Type "dotlens"
 Enter
 Sleep 3s

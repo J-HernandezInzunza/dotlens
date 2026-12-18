@@ -3,9 +3,7 @@ Type "on mini"
 Enter
 Show
 
-Type "# a token slipped into ~/.gitconfig"
-Sleep 600ms
-Enter
+Note "# a token slipped into ~/.gitconfig"
 Type "dotlens"
 Enter
 Sleep 3.5s

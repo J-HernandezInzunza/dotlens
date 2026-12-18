@@ -3,9 +3,7 @@ Type "on laptop"
 Enter
 Show
 
-Type "# laptop changed its font; mini shared a git config change"
-Sleep 600ms
-Enter
+Note "# laptop changed its font; mini shared a git config change"
 Type "dotlens"
 Enter
 Sleep 3s

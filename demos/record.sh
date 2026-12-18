@@ -8,6 +8,10 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$ROOT/target/demos"
+# A tape's `Note "# ..."` lines are its captions: typed at NOTE_SPEED, then held for NOTE_HOLD
+# so there's time to read them. Override for one run: NOTE_HOLD=4s sh demos/record.sh intro
+NOTE_SPEED=${NOTE_SPEED:-15ms}
+NOTE_HOLD=${NOTE_HOLD:-2.5s}
 if [ "${1:-}" = "-o" ]; then
   OUT=$(cd "$2" && pwd)
   shift 2
@@ -33,7 +37,11 @@ for demo in "$@"; do
     echo 'Hide'
     echo "Type \"source $SANDBOX/demo.bashrc\""
     echo 'Enter'
-    sed "s|@SANDBOX@|$SANDBOX|g" "$dir/demo.tape"
+    sed "s|@SANDBOX@|$SANDBOX|g" "$dir/demo.tape" |
+      awk -v speed="$NOTE_SPEED" -v hold="$NOTE_HOLD" '
+        /^Note / { sub(/^Note /, ""); print "Type@" speed " " $0; print "Enter"; print "Sleep " hold; next }
+        { print }'
+
   } > "$SANDBOX/$demo.tape"
   (cd "$SANDBOX" && vhs -q "$demo.tape")
   cp "$SANDBOX/$demo.gif" "$OUT/$demo.gif"

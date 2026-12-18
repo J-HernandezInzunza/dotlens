@@ -3,9 +3,7 @@ Type "on laptop"
 Enter
 Show
 
-Type "# both machines changed ~/.zshrc"
-Sleep 600ms
-Enter
+Note "# both machines changed ~/.zshrc"
 Type "dotlens"
 Enter
 Sleep 3s
