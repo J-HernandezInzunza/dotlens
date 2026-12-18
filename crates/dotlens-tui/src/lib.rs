@@ -105,6 +105,8 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
         });
         let mut dirty = true;
         let mut expiry = Expiry::default();
+        // After the first draw: the header's pull count is only as good as the last fetch.
+        app.fetch();
         while !app.quit {
             if dirty {
                 terminal.draw(|frame| ui::draw(&app, frame))?;
@@ -119,6 +121,10 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
             }
             if live.due(Instant::now()) {
                 app.update(Msg::Changed);
+                dirty = true;
+            }
+            if let Some(msg) = engine.poll_fetch() {
+                app.update(msg);
                 dirty = true;
             }
             if expiry.due(app.notice.as_ref(), Instant::now()) {

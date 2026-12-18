@@ -709,10 +709,10 @@ fn a_refresh_keeps_an_undecided_folder_selected() {
 }
 
 #[test]
-fn shift_r_reads_everything_again() {
+fn shift_r_reads_everything_again_and_checks_the_remote() {
     let mut app = app();
     press(&mut app, "R");
-    assert_eq!(app.take_requests(), [Request::Reload]);
+    assert_eq!(app.take_requests(), [Request::Reload, Request::Fetch]);
 }
 
 /// The scenario with ~/.aliases changed here too, and, with `two`, ~/.bashrc.
@@ -908,5 +908,43 @@ fn the_quit_question_says_q_quits_too() {
     assert!(
         text.contains("esc or q again quits; enter goes back."),
         "{text}"
+    );
+}
+
+// Fetching
+
+#[test]
+fn while_the_remote_is_checked_the_header_says_so() {
+    let mut app = app();
+    app.update(Msg::Fetching);
+    let header = crate::ui::tests::screen(&app, 100, 30)
+        .backend()
+        .buffer()
+        .content[..100]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(
+        header.contains("↑1 commit to push · checking… ·"),
+        "{header}"
+    );
+
+    app.update(Msg::Fetched(Ok(Box::new(fixture::scenario()))));
+    assert!(!app.fetching);
+    assert_eq!(app.notice, None, "quiet");
+}
+
+#[test]
+fn a_fetch_that_fails_says_so_quietly() {
+    let mut app = app();
+    app.update(Msg::Fetching);
+    app.update(Msg::Fetched(Err("can't reach origin".into())));
+    assert!(!app.fetching);
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Info,
+            "Couldn't reach the remote: the counts are from the last check.".into()
+        ))
     );
 }

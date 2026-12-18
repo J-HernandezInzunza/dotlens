@@ -172,6 +172,12 @@ pub(crate) enum Msg {
     Notice(Notice),
     /// The notice has been up long enough.
     ClearNotice,
+    /// A fetch of the remote started, away from the screen.
+    Fetching,
+    /// The fetch finished: everything read again, or why it couldn't check.
+    Fetched(Result<Box<Data>, String>),
+    /// An answer that changes nothing.
+    Nothing,
     /// The backups an undo can put back, newest first.
     Backups(Result<Vec<Backup>, String>),
 }
@@ -296,6 +302,8 @@ pub(crate) enum Request {
     },
     /// Read everything again, for a change on disk.
     Reload,
+    /// Fetch the remote in the background, so the header's counts are current.
+    Fetch,
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -337,6 +345,8 @@ pub(crate) struct App {
     stale: bool,
     /// `R` asked for the next refresh, so it says something even when nothing changed.
     asked: bool,
+    /// A fetch of the remote is running: the header says it's checking.
+    pub fetching: bool,
     requests: Vec<Request>,
     pub quit: bool,
 }
@@ -362,6 +372,7 @@ impl App {
             tree: None,
             stale: false,
             asked: false,
+            fetching: false,
             requests: Vec::new(),
             quit: false,
         };
@@ -405,6 +416,17 @@ impl App {
             Msg::Changed => self.stale = true,
             Msg::Notice(notice) => self.notice = Some(notice),
             Msg::ClearNotice => self.notice = None,
+            Msg::Fetching => self.fetching = true,
+            Msg::Fetched(fetched) => {
+                self.fetching = false;
+                match fetched {
+                    Ok(data) => self.reload(*data, Reason::Fetch),
+                    Err(_) => {
+                        self.info("Couldn't reach the remote: the counts are from the last check.")
+                    }
+                }
+            }
+            Msg::Nothing => {}
             Msg::Backups(backups) => self.backups(backups),
         }
         self.box_long_error();
@@ -635,10 +657,17 @@ impl App {
         }
     }
 
-    /// `R`: read everything again, and say what changed even if nothing did.
+    /// `R`: read everything again, and say what changed even if nothing did; then check the
+    /// remote.
     fn refresh(&mut self) {
         self.asked = true;
         self.requests.push(Request::Reload);
+        self.fetch();
+    }
+
+    /// Check the remote in the background: when the view opens, and on `R`.
+    pub(crate) fn fetch(&mut self) {
+        self.requests.push(Request::Fetch);
     }
 
     /// Every file a panel lists, with its state and what its diff shows.

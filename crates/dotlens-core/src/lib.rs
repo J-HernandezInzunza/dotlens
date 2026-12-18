@@ -50,7 +50,7 @@ pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
-pub use sync::{CommitInfo, PullOutcome, PushFinding, PushPlan};
+pub use sync::{CommitInfo, Fetcher, PullOutcome, PushFinding, PushPlan};
 pub use track::{
     ChoicesPlan, IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning, UntrackPlan,
 };

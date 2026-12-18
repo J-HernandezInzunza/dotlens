@@ -101,6 +101,8 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             fg(p.muted)
         };
         let text = match (short, up.behind) {
+            _ if app.fetching && short => "↓…".to_string(),
+            _ if app.fetching => "checking…".to_string(),
             (true, n) => format!("↓{n}"),
             (false, 0) => "none to pull".to_string(),
             (false, n) => format!("↓{n} to pull"),
@@ -681,4 +683,4 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
 mod tree;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::sync::mpsc;
 
 use dotlens_core::{
     BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
@@ -31,6 +32,8 @@ pub(crate) struct Engine<'a> {
     pub tz: TimeZone,
     /// Everything was read again since the last `take_read`.
     read: bool,
+    /// A fetch running on its own thread, and where its result comes back.
+    fetch: Option<mpsc::Receiver<dotlens_core::Result<()>>>,
 }
 
 /// The merge tool needs the terminal: `run` gives it up before the tool and takes it back
@@ -83,7 +86,53 @@ impl<'a> Engine<'a> {
             tool: MergeTool::Configured,
             tz: TimeZone::system(),
             read: false,
+            fetch: None,
         }
+    }
+
+    /// Starts a fetch of the upstream on its own thread, unless one is running or there's no
+    /// upstream.
+    fn start_fetch(&mut self) -> Msg {
+        if self.fetch.is_some() {
+            return Msg::Fetching;
+        }
+        match self.ctx.fetcher() {
+            Ok(Some(fetcher)) => {
+                let (send, result) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = send.send(fetcher.run());
+                });
+                self.fetch = Some(result);
+                Msg::Fetching
+            }
+            Ok(None) => Msg::Nothing,
+            Err(err) => Msg::Fetched(Err(self.say(&err))),
+        }
+    }
+
+    /// The finished fetch's answer, if it's done.
+    pub(crate) fn poll_fetch(&mut self) -> Option<Msg> {
+        let result = match self.fetch.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.fetch = None;
+                return Some(Msg::Fetched(Err("the fetch stopped".into())));
+            }
+        };
+        self.fetch = None;
+        Some(self.fetched(result))
+    }
+
+    /// Waits for the running fetch, as the run loop would see it finish.
+    pub(crate) fn wait_fetch(&mut self) -> Option<Msg> {
+        let result = self.fetch.take()?.recv().ok()?;
+        Some(self.fetched(result))
+    }
+
+    fn fetched(&mut self, result: dotlens_core::Result<()>) -> Msg {
+        let read = result.and_then(|()| self.read());
+        Msg::Fetched(read.map(Box::new).map_err(|err| self.say(&err)))
     }
 
     /// An engine error as the screen says it: every cause, home as `~`, as sentences.
@@ -134,6 +183,10 @@ impl<'a> Engine<'a> {
                     Request::PlanPush | Request::Pull | Request::PullRebase { .. }
                 );
                 let then_push = matches!(request, Request::PullRebase { push: true });
+                // Push and pull fetch too: never two fetches at once.
+                if fetched && let Some(msg) = self.wait_fetch() {
+                    app.update(msg);
+                }
                 let msg = match &request {
                     Request::MergeTool { banner, .. } => {
                         handover(Handover::Suspend { banner })?;
@@ -215,6 +268,7 @@ impl<'a> Engine<'a> {
             }
             Request::Pull => self.pull(false),
             Request::PullRebase { .. } => self.pull(true),
+            Request::Fetch => self.start_fetch(),
             Request::Reload => match self.read() {
                 Ok(data) => Msg::Reloaded(Box::new(data), Reason::Refresh),
                 Err(err) => Msg::Notice(error(format!(

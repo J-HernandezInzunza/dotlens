@@ -332,3 +332,52 @@ fn a_pull_that_brings_a_conflict_says_so_briefly() {
         )
     );
 }
+
+#[test]
+fn opening_the_view_checks_the_remote_in_the_background() {
+    let (_world, mut mini, _laptop) = one_to_pull();
+    let (mut app, mut engine) = screen(&mut mini);
+    assert_eq!(
+        app.data.upstream.map(|up| up.behind),
+        Some(0),
+        "as of the last fetch"
+    );
+
+    app.fetch();
+    engine.answer_all(&mut app, |_| Ok(())).unwrap();
+    assert!(app.fetching);
+    let msg = engine.wait_fetch().expect("a fetch was started");
+    app.update(msg);
+
+    assert!(!app.fetching);
+    assert_eq!(app.data.upstream.map(|up| up.behind), Some(1));
+}
+
+#[test]
+fn with_nothing_pushed_yet_there_is_nothing_to_check() {
+    let (world, mut mini, _laptop) = synced();
+    world.git_at(mini.repo(), &["branch", "-q", "--unset-upstream"]);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    app.fetch();
+    engine.answer_all(&mut app, |_| Ok(())).unwrap();
+
+    assert!(!app.fetching);
+    assert!(engine.wait_fetch().is_none());
+    assert_eq!(app.notice, None);
+}
+
+#[test]
+fn a_push_while_the_remote_is_checked_waits_for_the_check() {
+    let (_world, mut mini, _laptop) = one_to_push();
+    let (mut app, mut engine) = screen(&mut mini);
+    app.fetch();
+    engine.answer_all(&mut app, |_| Ok(())).unwrap();
+    assert!(app.fetching);
+
+    keys(&mut app, &mut engine, "P");
+
+    assert!(!app.fetching, "the check finished first");
+    assert_eq!(plan(&app).title, "Push");
+    assert!(engine.wait_fetch().is_none());
+}

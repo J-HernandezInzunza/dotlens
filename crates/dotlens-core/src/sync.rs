@@ -1,11 +1,14 @@
 //! Sharing the data repo: push scans every outgoing commit for secrets before anything leaves
-//! this machine, and pull only fast-forwards, so a pull never makes a merge for the user to sort
-//! out inside their config.
+//! this machine, and pull fast-forwards, or when asked puts this machine's commits after the
+//! remote's, so a pull never makes a merge for the user to sort out inside their config.
+
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::context::Context;
+use crate::env::Env;
 use crate::git::RepoState;
 use crate::secrets::{Finding, scan_text};
 use crate::state::StateLock;
@@ -75,6 +78,20 @@ pub struct PushFinding {
     pub path: String,
     /// `line` is the line in that commit's version of the file.
     pub finding: Finding,
+}
+
+/// A fetch of the upstream, made by [`Context::fetcher`]; it can run on another thread.
+pub struct Fetcher {
+    env: Env,
+    repo: PathBuf,
+    remote: String,
+}
+
+impl Fetcher {
+    /// Brings the remote's commits into its tracking branch; changes nothing else.
+    pub fn run(&self) -> Result<()> {
+        git::run(&self.env, &self.repo, &["fetch", "-q", &self.remote]).map(|_| ())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +236,17 @@ impl Context {
             return Ok(Vec::new());
         }
         self.commits(&["HEAD..@{u}"])
+    }
+
+    /// What fetching the upstream takes, to run away from the context (a thread); `None` with
+    /// no upstream.
+    pub fn fetcher(&self) -> Result<Option<Fetcher>> {
+        let branch = self.branch()?;
+        Ok(self.upstream_remote(&branch)?.map(|remote| Fetcher {
+            env: self.env.clone(),
+            repo: self.repo.clone(),
+            remote,
+        }))
     }
 
     fn branch(&self) -> Result<String> {
@@ -853,5 +881,29 @@ mod tests {
         let incoming = ctx.incoming().unwrap();
         assert_eq!(incoming.len(), 1);
         assert_eq!(incoming[0].subject, "theirs");
+    }
+
+    #[test]
+    fn a_fetcher_brings_the_remotes_commits_without_the_context() {
+        let (fx, hub) = with_hub();
+        let ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
+        git(&other, &["push", "-q"]);
+
+        let fetcher = ctx.fetcher().unwrap().expect("an upstream");
+        std::thread::spawn(move || fetcher.run())
+            .join()
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(ctx.incoming().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn with_no_upstream_there_is_nothing_to_fetch() {
+        let (fx, _hub) = with_hub();
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        assert!(ctx.fetcher().unwrap().is_none());
     }
 }

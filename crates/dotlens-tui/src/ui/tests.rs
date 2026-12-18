@@ -5,7 +5,7 @@ use ratatui::backend::TestBackend;
 use crate::app::{App, Notice, NoticeKind, Request};
 use crate::fixture;
 
-fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
+pub(crate) fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| super::draw(app, frame)).unwrap();
     terminal
