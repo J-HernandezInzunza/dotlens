@@ -477,3 +477,47 @@ fn the_undo_list_marks_the_selected_backup() {
         "{rows:#?}"
     );
 }
+
+/// The header row as text.
+fn header(app: &App) -> String {
+    screen(app, 120, 30).backend().buffer().content[..120]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn the_header_counts_files_in_sync_against_every_tracked_file() {
+    // Capture 2, Apply 3, Conflicts 1, in sync 3; Undecided's new files aren't tracked yet.
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    assert!(
+        header(&app).contains("· 3 of 9 files in sync"),
+        "{}",
+        header(&app)
+    );
+
+    let app = App::new(fixture::quiet(), Theme::Dark);
+    assert!(
+        header(&app).contains("all 3 files in sync"),
+        "{}",
+        header(&app)
+    );
+
+    let mut data = fixture::quiet();
+    data.overview.in_sync.truncate(1);
+    let app = App::new(data, Theme::Dark);
+    assert!(
+        header(&app).contains("· 1 file in sync"),
+        "{}",
+        header(&app)
+    );
+
+    let mut data = fixture::quiet();
+    data.overview.in_sync.clear();
+    let app = App::new(data, Theme::Dark);
+    assert!(
+        header(&app).contains("nothing tracked yet"),
+        "{}",
+        header(&app)
+    );
+}

@@ -2,7 +2,7 @@
 source: crates/dotlens-tui/src/ui/tests.rs
 expression: "screen(&app, 100, 30).backend()"
 ---
-" dotlens   this machine: mini · profile: base    ↑1 commit to push · none to pull · 3 files in sync "
+" dotlens   mini · base                      ↑1 commit to push · none to pull · 3 of 9 files in sync "
 "╭ 1 Capture (2) ─────────────────────────╮╭ ~/.config/gh/config.yml · changed here ────────────────╮"
 "│›  ~/.config/gh/config.yml changed here ││ @@ -1,2 +1,4 @@                                        │"
 "│   ~/.gitconfig            changed here ││  git_protocol: ssh                                     │"

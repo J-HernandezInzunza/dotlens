@@ -2,7 +2,7 @@
 source: crates/dotlens-tui/src/ui/tests.rs
 expression: "screen(&app, 80, 24).backend()"
 ---
-" dotlens   this machine: mini · profile: base  not shared yet · 3 files in sync "
+" dotlens   mini · base                     not shared yet · all 3 files in sync "
 "╭ 1 Capture (0) ────────────────╮╭ Diff ───────────────────────────────────────╮"
 "│ Nothing to capture.           ││ Nothing to capture.                         │"
 "│                               ││                                             │"

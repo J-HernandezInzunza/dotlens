@@ -2,7 +2,7 @@
 source: crates/dotlens-tui/src/ui/tests.rs
 expression: "screen(&app, 64, 24).backend()"
 ---
-" dotlens   mini · base                  ↑1 ↓0 · 3 files in sync "
+" dotlens   mini · base             ↑1 ↓0 · 3 of 9 files in sync "
 "╭ Track more · home's config ──────────────────────────────────╮"
 "│›  ▾ .claude/                       claude recipe · ✓ tracked │"
 "│       .credentials.json               credentials · left out │"

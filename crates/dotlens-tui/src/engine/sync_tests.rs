@@ -147,7 +147,10 @@ fn a_push_behind_the_remote_offers_to_go_after_it_then_pushes() {
         text.contains("origin/main has 1 commit this machine doesn't: laptop's, coming in first."),
         "{text}"
     );
-    assert!(text.contains("Capture `~/.gitconfig` from laptop"), "{text}");
+    assert!(
+        text.contains("Capture `~/.gitconfig` from laptop"),
+        "{text}"
+    );
 
     // The rebase, then the push plan again, now with nothing behind.
     keys(&mut app, &mut engine, "⏎");
@@ -156,7 +159,10 @@ fn a_push_behind_the_remote_offers_to_go_after_it_then_pushes() {
     keys(&mut app, &mut engine, "⏎");
     assert_eq!(
         hub_subjects(&world)[..2],
-        ["Capture `~/.zshrc` from mini", "Capture `~/.gitconfig` from laptop"]
+        [
+            "Capture `~/.zshrc` from mini",
+            "Capture `~/.gitconfig` from laptop"
+        ]
     );
 }
 

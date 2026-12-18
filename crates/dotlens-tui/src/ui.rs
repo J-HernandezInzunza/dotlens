@@ -75,9 +75,18 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
         Span::styled(" · ", fg(p.muted)),
         Span::styled(names, bold()),
     ];
-    let in_sync = match app.data.overview.in_sync.len() {
-        1 => " · 1 file in sync ".to_string(),
-        n => format!(" · {n} files in sync "),
+    // In sync against every tracked file, so the count has something to move against: files
+    // in the panels (Undecided's aren't tracked yet) and the ones in sync.
+    let overview = &app.data.overview;
+    let synced = overview.in_sync.len();
+    let tracked =
+        synced + overview.capture.len() + overview.restore.len() + overview.conflicts.len();
+    let in_sync = match (synced, tracked) {
+        (_, 0) => " · nothing tracked yet ".to_string(),
+        (1, 1) => " · 1 file in sync ".to_string(),
+        (n, t) if n == t => format!(" · all {t} files in sync "),
+        (n, 1) => format!(" · {n} of 1 file in sync "),
+        (n, t) => format!(" · {n} of {t} files in sync "),
     };
     // Counts of commits, not files: the panels list files.
     let ahead = |up: Upstream, short: bool| {
@@ -126,20 +135,17 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
             fg(p.muted),
         )]],
     };
-    // The long forms when they fit, then the short counts, then the compact names; with no
-    // room for even those, no counts.
+    // Each form of the counts, longest first, with the labelled names, then the compact ones:
+    // the labels go before the counts lose their words. With no room for even the shortest,
+    // no counts.
     let fits =
         |left: &[Span], right: &[Span]| area.width.saturating_sub(width(right)) > width(left) + 1;
-    let choice = forms
-        .iter()
-        .find(|form| fits(&long, form))
-        .map(|form| (long.clone(), form))
-        .or_else(|| {
-            forms
-                .last()
-                .filter(|form| fits(&compact, form))
-                .map(|form| (compact.clone(), form))
-        });
+    let choice = forms.iter().find_map(|form| {
+        [&long, &compact]
+            .into_iter()
+            .find(|left| fits(left, form))
+            .map(|left| (left.clone(), form))
+    });
     let (left, right) = match choice {
         Some((left, right)) => (left, Some(right.clone())),
         None => (long, None),

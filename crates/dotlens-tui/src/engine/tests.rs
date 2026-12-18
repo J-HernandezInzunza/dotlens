@@ -207,7 +207,10 @@ fn c_in_apply_keeps_this_machines_version() {
     drop(engine);
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
     assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
-    assert_eq!(world.subjects(&mini)[0], "Keep mini's version of `~/.zshrc`");
+    assert_eq!(
+        world.subjects(&mini)[0],
+        "Keep mini's version of `~/.zshrc`"
+    );
     assert_eq!(
         notice(&app),
         (NoticeKind::Done, "Kept mini's version of ~/.zshrc.".into())
