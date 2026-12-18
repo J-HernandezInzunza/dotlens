@@ -19,6 +19,25 @@ use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
 use crate::tree::{Tree, TreeChoice};
 
+/// A listed file as the screen shows it, to tell what a refresh changed.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    state: State,
+    diff: Option<Result<FileDiff, String>>,
+    conflict: Option<Result<ConflictDiff, String>>,
+}
+
+/// Why everything was read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// A write the person confirmed.
+    Write,
+    /// A push or pull fetched: the header's counts.
+    Fetch,
+    /// Files changed on disk, or `R`.
+    Refresh,
+}
+
 /// What a cell belongs to.
 enum Hit {
     /// A panel, and the row under the pointer if there is one.
@@ -99,7 +118,6 @@ pub(crate) enum UndecidedRow<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "drawn now; set once live refresh reports changes")]
 pub(crate) enum NoticeKind {
     Done,
     Error,
@@ -146,8 +164,10 @@ pub(crate) enum Msg {
         data: Option<Box<Data>>,
         notice: Notice,
     },
-    /// Everything read again, with nothing to say: after a fetch, the header's counts.
-    Reloaded(Box<Data>),
+    /// Everything read again outside a write: after a fetch, a change on disk, or `R`.
+    Reloaded(Box<Data>, Reason),
+    /// Files that can change what status shows changed on disk, and the disk is quiet again.
+    Changed,
     /// Something to say that changed nothing.
     Notice(Notice),
     /// The backups an undo can put back, newest first.
@@ -270,6 +290,8 @@ pub(crate) enum Request {
     PlanPush,
     /// Fetch and fast-forward; nothing to confirm, since it writes only the data repo.
     Pull,
+    /// Read everything again, for a change on disk.
+    Reload,
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -307,6 +329,10 @@ pub(crate) struct App {
     back: Option<Dialog>,
     /// The home tree, over the panels while it's open.
     pub tree: Option<Tree>,
+    /// Files changed on disk while a dialog was open: read again once it closes.
+    stale: bool,
+    /// `R` asked for the next refresh, so it says something even when nothing changed.
+    asked: bool,
     requests: Vec<Request>,
     pub quit: bool,
 }
@@ -330,6 +356,8 @@ impl App {
             dialog: None,
             back: None,
             tree: None,
+            stale: false,
+            asked: false,
             requests: Vec::new(),
             quit: false,
         };
@@ -371,12 +399,18 @@ impl App {
                 }
                 self.notice = Some(notice);
                 if let Some(data) = data {
-                    self.reload(*data);
+                    self.reload(*data, Reason::Write);
                 }
             }
-            Msg::Reloaded(data) => self.reload(*data),
+            Msg::Reloaded(data, reason) => self.reload(*data, reason),
+            // Never under a dialog: a plan on screen stays as it was shown.
+            Msg::Changed => self.stale = true,
             Msg::Notice(notice) => self.notice = Some(notice),
             Msg::Backups(backups) => self.backups(backups),
+        }
+        if self.stale && self.dialog.is_none() {
+            self.stale = false;
+            self.requests.push(Request::Reload);
         }
         self.settle();
     }
@@ -504,10 +538,26 @@ impl App {
         }
     }
 
-    /// After a write or a fetch: the panels as they are now, marks kept on rows still there, the
-    /// cursor off any deletion, and focus moved on from a panel that emptied.
-    fn reload(&mut self, data: Data) {
+    /// The panels as they are now: marks kept on rows still there, each panel's selection kept
+    /// on its row, and focus moved on from a panel that emptied. After a write the cursor also
+    /// moves off any deletion and the diff goes back to its top.
+    fn reload(&mut self, data: Data, reason: Reason) {
+        let keys = Panel::ALL.map(|panel| self.row_key(panel, self.selected[panel.index()]));
+        let before = self.waiting();
         self.data = data;
+        if reason == Reason::Refresh {
+            self.say_changed(&before);
+        }
+        for panel in Panel::ALL {
+            let Some(key) = &keys[panel.index()] else {
+                continue;
+            };
+            if let Some(at) =
+                (0..self.len(panel)).find(|i| self.row_key(panel, *i).as_ref() == Some(key))
+            {
+                self.selected[panel.index()] = at;
+            }
+        }
         for panel in Panel::ALL {
             let paths: BTreeSet<HomePath> = self
                 .rows(panel)
@@ -526,14 +576,83 @@ impl App {
             tree.listings.clear();
             self.requests.extend(dirs.into_iter().map(Request::List));
         }
-        self.off_deletions(self.focus);
+        if reason == Reason::Write {
+            self.off_deletions(self.focus);
+            self.diff_scroll = 0;
+        }
         if !self.diff
             && self.len(self.focus) == 0
             && let Some(next) = Panel::ALL.into_iter().find(|p| self.len(*p) > 0)
         {
             self.focus_panel(next);
         }
-        self.diff_scroll = 0;
+    }
+
+    /// `R`: read everything again, and say what changed even if nothing did.
+    fn refresh(&mut self) {
+        self.asked = true;
+        self.requests.push(Request::Reload);
+    }
+
+    /// Every file a panel lists, with its state and what its diff shows.
+    fn waiting(&self) -> BTreeMap<HomePath, Shown> {
+        let overview = &self.data.overview;
+        overview
+            .capture
+            .iter()
+            .chain(&overview.restore)
+            .chain(&overview.conflicts)
+            .chain(overview.undecided.iter().flat_map(|group| &group.files))
+            .map(|row| {
+                let path = &row.file.path;
+                let shown = Shown {
+                    state: row.file.state,
+                    diff: self.data.diffs.get(path).cloned(),
+                    conflict: self.data.conflicts.get(path).cloned(),
+                };
+                (path.clone(), shown)
+            })
+            .collect()
+    }
+
+    /// After a refresh: the files that came into a panel, left one, or changed state in one.
+    /// A refresh that changed nothing on screen keeps the last notice (the refresh a write's
+    /// own files cause, right after it), unless `R` asked.
+    fn say_changed(&mut self, before: &BTreeMap<HomePath, Shown>) {
+        let after = self.waiting();
+        let changed: BTreeSet<&HomePath> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        let what = match changed.iter().collect::<Vec<_>>().as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} changed")),
+            all => Some(format!("{} files changed", all.len())),
+        };
+        let text = match (std::mem::take(&mut self.asked), what) {
+            (true, None) => "Refreshed: nothing changed.".to_string(),
+            (true, Some(what)) => format!("Refreshed: {what}."),
+            (false, Some(what)) => format!("{what} (live refresh)."),
+            (false, None) => return,
+        };
+        self.info(&text);
+    }
+
+    /// What a panel's row stands for, to find it again after a reload: a file's or a folder's
+    /// path.
+    fn row_key(&self, panel: Panel, index: usize) -> Option<HomePath> {
+        if panel != Panel::Undecided {
+            return self.rows(panel).get(index).map(|row| row.file.path.clone());
+        }
+        Some(match self.undecided_rows().get(index)? {
+            UndecidedRow::File { row, .. } => row.file.path.clone(),
+            UndecidedRow::Folder { group, .. } => {
+                self.data.overview.undecided[*group].folder.clone()?
+            }
+            UndecidedRow::Suggested { index, .. } => self.data.suggested[*index].folder.clone(),
+            UndecidedRow::SuggestedFile { path } => (*path).clone(),
+        })
     }
 
     /// Moves the panel's selection to the nearest row that isn't a deletion, when it's on one.
@@ -606,6 +725,7 @@ impl App {
             KeyCode::Char('u') => self.requests.push(Request::Backups),
             KeyCode::Char('P') => self.requests.push(Request::PlanPush),
             KeyCode::Char('p') => self.requests.push(Request::Pull),
+            KeyCode::Char('R') => self.refresh(),
             KeyCode::Char(' ') => self.tree_choose(None),
             KeyCode::Char('t') => self.tree_choose(Some(TreeChoice::Track)),
             KeyCode::Char('i') => self.tree_choose(Some(TreeChoice::Ignore)),
@@ -775,6 +895,7 @@ impl App {
             KeyCode::Char('u') if !ctrl => self.requests.push(Request::Backups),
             KeyCode::Char('P') => self.requests.push(Request::PlanPush),
             KeyCode::Char('p') => self.requests.push(Request::Pull),
+            KeyCode::Char('R') => self.refresh(),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
             KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),

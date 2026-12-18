@@ -27,6 +27,7 @@ pub mod state;
 pub mod sync;
 pub mod track;
 pub mod view;
+pub mod watch;
 
 pub use backup::{BackupEntry, BackupInfo, BackupKind, Since, UndoItem, UndoPlan};
 pub use capture::{
@@ -58,3 +59,4 @@ pub use view::{
     MergeEntry, MergeView, NewFiles, Overview, PushView, RestoreEntry, RestoreView, Row, Suggested,
     UndoEntry, UndoView, Upstream,
 };
+pub use watch::{WatchPlan, WatchRoot};

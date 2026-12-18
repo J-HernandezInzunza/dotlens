@@ -12,7 +12,9 @@ use dotlens_core::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::app::{App, Backup, Msg, Notice, NoticeKind, Planned, Request, Write, WriteKind};
+use crate::app::{
+    App, Backup, Msg, Notice, NoticeKind, Planned, Reason, Request, Write, WriteKind,
+};
 use crate::load;
 use crate::plans::{CaptureKind, count, kind_word};
 use crate::time::readable;
@@ -26,6 +28,8 @@ pub(crate) struct Engine<'a> {
     pub tool: MergeTool,
     /// Where backup times are read: the system's timezone, or UTC in tests.
     pub tz: TimeZone,
+    /// Everything was read again since the last `take_read`.
+    read: bool,
 }
 
 /// The merge tool needs the terminal: `run` gives it up before the tool and takes it back
@@ -77,7 +81,25 @@ impl<'a> Engine<'a> {
             pending: None,
             tool: MergeTool::Configured,
             tz: TimeZone::system(),
+            read: false,
         }
+    }
+
+    /// Everything the screen shows, read again.
+    fn read(&mut self) -> dotlens_core::Result<crate::app::Data> {
+        self.read = true;
+        load(self.ctx)
+    }
+
+    /// True when everything was read again since the last call: the manifest may have changed,
+    /// so the watch plan should be made again.
+    pub(crate) fn take_read(&mut self) -> bool {
+        std::mem::take(&mut self.read)
+    }
+
+    /// What to watch, and which changes count, as of the manifest now.
+    pub(crate) fn watch_plan(&self) -> dotlens_core::Result<dotlens_core::WatchPlan> {
+        self.ctx.watch_plan()
     }
 
     /// Answers every request, and any the answers lead to, handing the terminal over around
@@ -107,9 +129,9 @@ impl<'a> Engine<'a> {
                 // read it here, so the header counts what's on the remote now.
                 if fetched
                     && !matches!(msg, Msg::Applied { .. })
-                    && let Ok(data) = load(self.ctx)
+                    && let Ok(data) = self.read()
                 {
-                    app.update(Msg::Reloaded(Box::new(data)));
+                    app.update(Msg::Reloaded(Box::new(data), Reason::Fetch));
                 }
                 app.update(msg);
             }
@@ -160,6 +182,10 @@ impl<'a> Engine<'a> {
                 self.plan_push()
             }
             Request::Pull => self.pull(),
+            Request::Reload => match self.read() {
+                Ok(data) => Msg::Reloaded(Box::new(data), Reason::Refresh),
+                Err(err) => Msg::Notice(error(format!("Reading the repo again failed: {err}"))),
+            },
             Request::Apply => self.apply(),
         }
     }
@@ -248,7 +274,7 @@ impl<'a> Engine<'a> {
             text.push_str(&format!(" from {}", machines.join(", ")));
         }
         text.push('.');
-        match load(self.ctx) {
+        match self.read() {
             Ok(data) => {
                 let (apply, conflicts) =
                     (data.overview.restore.len(), data.overview.conflicts.len());
@@ -545,7 +571,7 @@ impl<'a> Engine<'a> {
             }),
         }
         .unwrap_or_else(|err| error(err.to_string()));
-        match load(self.ctx) {
+        match self.read() {
             Ok(data) => Msg::Applied {
                 data: Some(Box::new(data)),
                 notice,
@@ -627,6 +653,8 @@ fn left_out(view: &CaptureView) -> Option<String> {
     ))
 }
 
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

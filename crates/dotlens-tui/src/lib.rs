@@ -10,6 +10,7 @@ mod engine;
 #[cfg(test)]
 mod fixture;
 mod layout;
+mod live;
 mod pane;
 mod plans;
 mod theme;
@@ -22,11 +23,14 @@ mod world;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::sync::mpsc;
+use std::time::Instant;
 
 use dotlens_core::{
-    CaptureView, Context, Direction, MachineConfig, Overview, Pick, RepoState, State, Theme, git,
-    view,
+    CaptureView, Context, Direction, MachineConfig, Overview, Pick, RepoState, State, Theme,
+    WatchRoot, git, view,
 };
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
 };
@@ -35,6 +39,7 @@ use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
 use app::{App, Data, Msg, Settings};
 use engine::{Engine, Handover};
+use live::Live;
 
 #[derive(Debug)]
 pub enum Error {
@@ -79,6 +84,17 @@ impl From<io::Error> for Error {
 pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
     let mut app = App::new(load(ctx)?, theme.unwrap_or(ctx.config().theme));
     let mut engine = Engine::new(ctx);
+    let (send, paths) = mpsc::channel();
+    let mut live = Live::new(paths);
+    // Without a watcher the screen still works; `R` reads everything again.
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        for path in event.map(|event| event.paths).unwrap_or_default() {
+            let _ = send.send(path);
+        }
+    })
+    .ok();
+    let mut watched = Vec::new();
+    rewatch(&engine, &mut live, watcher.as_mut(), &mut watched);
     ratatui::run(|terminal| -> io::Result<()> {
         let _mouse = MouseCapture::start()?;
         let size = terminal.size()?;
@@ -86,10 +102,22 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
             width: size.width,
             height: size.height,
         });
+        let mut dirty = true;
         while !app.quit {
-            terminal.draw(|frame| ui::draw(&app, frame))?;
-            if let Some(msg) = message(event::read()?) {
+            if dirty {
+                terminal.draw(|frame| ui::draw(&app, frame))?;
+                dirty = false;
+            }
+            // Wait for a key only as long as a refresh can wait.
+            if event::poll(live.wait(Instant::now()))?
+                && let Some(msg) = message(event::read()?)
+            {
                 app.update(msg);
+                dirty = true;
+            }
+            if live.due(Instant::now()) {
+                app.update(Msg::Changed);
+                dirty = true;
             }
             engine.answer_all(&mut app, |handover| match handover {
                 Handover::Suspend { banner } => {
@@ -104,10 +132,49 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
                     terminal.clear()
                 }
             })?;
+            // The manifest may have changed: what's tracked, and so what's watched.
+            if engine.take_read() {
+                rewatch(&engine, &mut live, watcher.as_mut(), &mut watched);
+                dirty = true;
+            }
         }
         Ok(())
     })?;
     Ok(())
+}
+
+/// Watches what the engine's plan names now, and judges changes by it. A folder that can't be
+/// watched (gone, or past the system's limit on watches) is left out: `R` still reads it.
+fn rewatch(
+    engine: &Engine,
+    live: &mut Live,
+    watcher: Option<&mut RecommendedWatcher>,
+    watched: &mut Vec<WatchRoot>,
+) {
+    let Ok(plan) = engine.watch_plan() else {
+        return;
+    };
+    if let Some(watcher) = watcher {
+        let roots = plan.roots();
+        for old in watched.iter().filter(|root| !roots.contains(root)) {
+            let _ = watcher.unwatch(&old.path);
+        }
+        watched.retain(|root| roots.contains(root));
+        for root in roots {
+            if watched.contains(root) {
+                continue;
+            }
+            let mode = if root.recursive {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            if watcher.watch(&root.path, mode).is_ok() {
+                watched.push(root.clone());
+            }
+        }
+    }
+    live.set_plan(plan);
 }
 
 /// The message for a terminal event, if the screen cares about it.

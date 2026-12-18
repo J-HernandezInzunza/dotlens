@@ -351,6 +351,10 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "p",
                     "pull: fast-forward only; if both sides moved on, says how to bring them together",
                 ),
+                (
+                    "R",
+                    "read everything again (the screen does this on its own when tracked files change)",
+                ),
             ],
         ),
         (

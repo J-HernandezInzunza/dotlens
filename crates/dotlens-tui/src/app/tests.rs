@@ -637,3 +637,188 @@ fn a_where_it_no_longer_chooses_all_says_where_choose_all_went() {
         Some("A (shift-a) chooses all; a applies, in the Apply panel.")
     );
 }
+
+// Live refresh
+
+#[test]
+fn a_change_on_disk_asks_to_read_everything_again() {
+    let mut app = app();
+    app.update(Msg::Changed);
+    assert_eq!(app.take_requests(), [Request::Reload]);
+}
+
+#[test]
+fn a_change_waits_while_a_dialog_is_open_and_reads_again_once_it_closes() {
+    let mut app = app();
+    press(&mut app, "?");
+    app.update(Msg::Changed);
+    assert!(app.take_requests().is_empty(), "never under a dialog");
+
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.take_requests(), [Request::Reload]);
+    // Once.
+    app.update(key(KeyCode::Char('j')));
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn a_refresh_keeps_the_selected_row_by_path() {
+    let mut app = app();
+    press(&mut app, "j");
+    assert_eq!(
+        app.rows(Panel::Capture)[1].file.path,
+        fixture::path("~/.gitconfig")
+    );
+
+    // A file changed here sorts before it.
+    let mut data = fixture::scenario();
+    let mut first = data.overview.capture[0].clone();
+    first.file.path = fixture::path("~/.aliases");
+    data.overview.capture.insert(0, first);
+    app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
+
+    assert_eq!(app.selected[Panel::Capture.index()], 2);
+}
+
+#[test]
+fn a_refresh_leaves_the_cursor_on_a_deletion_the_person_chose() {
+    let mut app = app();
+    // ~/.npmrc, deleted on laptop: a write moves off it, a refresh doesn't.
+    press(&mut app, "2jj");
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        app.rows(Panel::Apply)[app.selected[Panel::Apply.index()]]
+            .file
+            .path,
+        fixture::path("~/.npmrc")
+    );
+}
+
+#[test]
+fn a_refresh_keeps_an_undecided_folder_selected() {
+    let mut app = app();
+    // keys.toml, then the themes folder.
+    press(&mut app, "4j");
+    let mut data = fixture::scenario();
+    data.overview.undecided.remove(0);
+    app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
+    assert_eq!(app.selected[Panel::Undecided.index()], 0);
+}
+
+#[test]
+fn shift_r_reads_everything_again() {
+    let mut app = app();
+    press(&mut app, "R");
+    assert_eq!(app.take_requests(), [Request::Reload]);
+}
+
+/// The scenario with ~/.aliases changed here too, and, with `two`, ~/.bashrc.
+fn with_changes(two: bool) -> Data {
+    let mut data = fixture::scenario();
+    for (i, path) in ["~/.aliases", "~/.bashrc"].into_iter().enumerate() {
+        if i == 0 || two {
+            let mut row = data.overview.capture[0].clone();
+            row.file.path = fixture::path(path);
+            data.overview.capture.insert(i, row);
+        }
+    }
+    data
+}
+
+fn notice_text(app: &App) -> Option<(NoticeKind, String)> {
+    app.notice.as_ref().map(|n| (n.kind, n.text.clone()))
+}
+
+#[test]
+fn a_live_refresh_says_what_changed_in_the_panels() {
+    let mut app = app();
+    app.update(Msg::Reloaded(
+        Box::new(with_changes(false)),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Info,
+            "~/.aliases changed (live refresh).".into()
+        ))
+    );
+    app.update(Msg::Reloaded(Box::new(with_changes(true)), Reason::Refresh));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "~/.bashrc changed (live refresh).".into()))
+    );
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "2 files changed (live refresh).".into()))
+    );
+}
+
+#[test]
+fn a_live_refresh_with_nothing_new_in_the_panels_keeps_the_last_notice() {
+    let mut app = app();
+    let done = Notice {
+        kind: NoticeKind::Done,
+        text: "Captured 1 file.".into(),
+        warning: Some("1 left out (secret)".into()),
+    };
+    app.update(Msg::Notice(done.clone()));
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(app.notice, Some(done));
+}
+
+#[test]
+fn shift_r_always_answers() {
+    let mut app = app();
+    press(&mut app, "R");
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "Refreshed: nothing changed.".into()))
+    );
+    press(&mut app, "R");
+    app.update(Msg::Reloaded(
+        Box::new(with_changes(false)),
+        Reason::Refresh,
+    ));
+    assert_eq!(
+        notice_text(&app),
+        Some((NoticeKind::Info, "Refreshed: ~/.aliases changed.".into()))
+    );
+}
+
+#[test]
+fn a_fetch_reads_again_without_a_notice_of_its_own() {
+    let mut app = app();
+    app.update(Msg::Reloaded(Box::new(with_changes(false)), Reason::Fetch));
+    assert_eq!(app.notice, None);
+}
+
+#[test]
+fn a_live_refresh_names_a_file_whose_contents_changed_in_the_same_state() {
+    let mut app = app();
+    let mut data = fixture::scenario();
+    let path = fixture::path("~/.gitconfig");
+    data.diffs.insert(path, Err("another diff".into()));
+    app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Info,
+            "~/.gitconfig changed (live refresh).".into()
+        ))
+    );
+}
