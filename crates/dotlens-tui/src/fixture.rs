@@ -1,5 +1,5 @@
 //! A main screen's data built by hand, shaped like the scenario the screens were designed on:
-//! two files to capture, three to restore, one conflict, new files in a tracked folder and a
+//! two files to capture, three to apply, one conflict, new files in a tracked folder and a
 //! suggested folder.
 
 use std::collections::BTreeMap;
@@ -419,7 +419,7 @@ pub(crate) fn herdr() -> Listing {
     }
 }
 
-/// A restore's plan, long enough to scroll: a heading, a file with its diff (one line wider than
+/// An apply's plan, long enough to scroll: a heading, a file with its diff (one line wider than
 /// any screen), and prose that wraps.
 pub(crate) fn plan(confirm: Option<Confirm>) -> Plan {
     let mut lines = vec![
@@ -442,7 +442,7 @@ pub(crate) fn plan(confirm: Option<Confirm>) -> Plan {
         "Afterwards ~/.zshrc matches laptop's version. The file it replaces goes into a backup first, so u puts it back if this turns out wrong.",
     )));
     Plan {
-        title: "Restore".into(),
+        title: "Apply".into(),
         lines,
         confirm,
         scroll: 0,

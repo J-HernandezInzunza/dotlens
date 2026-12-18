@@ -39,7 +39,7 @@ pub(crate) struct Data {
     pub conflicts: BTreeMap<HomePath, Result<ConflictDiff, String>>,
     /// Files a capture of everything would leave out, and why.
     pub held: BTreeMap<HomePath, LeftOutEntry>,
-    /// A merge, rebase or other git operation in the data repo stops captures and restores.
+    /// A merge, rebase or other git operation in the data repo stops captures and applies.
     pub repo_state: RepoState,
     pub settings: Settings,
 }
@@ -152,7 +152,7 @@ pub(crate) enum Msg {
     Backups(Result<Vec<Backup>, String>),
 }
 
-/// A restore's or merge's backup, as the undo list shows it.
+/// An apply's or merge's backup, as the undo list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Backup {
     pub id: String,
@@ -272,7 +272,7 @@ pub(crate) struct App {
     pub selected: [usize; 4],
     /// The first row shown in each panel.
     pub offset: [usize; 4],
-    /// Rows marked for the panel's action, by `Panel::index`: Capture and Restore only.
+    /// Rows marked for the panel's action, by `Panel::index`: Capture and Apply only.
     pub marked: [BTreeSet<HomePath>; 4],
     /// Undecided's choices per file, until saved.
     pub choices: Choices,
@@ -443,7 +443,7 @@ impl App {
             Ok(backups) if backups.is_empty() => {
                 self.notice = Some(Notice {
                     kind: NoticeKind::Info,
-                    text: "No backups yet: an apply or a merge makes one.".into(),
+                    text: "No backups yet: an apply or merge makes one.".into(),
                     warning: None,
                 });
             }
@@ -779,6 +779,12 @@ impl App {
             KeyCode::Char('c') if !self.diff && self.focus == Panel::Undecided => {
                 self.info("Choices here are saved with s.")
             }
+            // `a` chose all before it applied; say where choose all went.
+            KeyCode::Char('a')
+                if !self.diff && matches!(self.focus, Panel::Capture | Panel::Undecided) =>
+            {
+                self.info("A (shift-a) chooses all; a applies, in the Apply panel.")
+            }
             KeyCode::Char(' ') if !self.diff => self.toggle_mark(),
             KeyCode::Char('A') if !self.diff => self.mark_all(),
             KeyCode::Char('c') if !self.diff && self.focus == Panel::Capture => {
@@ -859,7 +865,7 @@ impl App {
             .filter_map(|row| {
                 let action = match kind {
                     WriteKind::Capture => row.capture.or_else(|| row.actions.first().copied()),
-                    // A conflict has no restore default: restoring it takes the other version.
+                    // A conflict has no apply default: applying it takes the other version.
                     WriteKind::Apply => row.restore.or(Some(Action::TakeSnapshot)),
                     WriteKind::KeepMine => Some(Action::KeepLive),
                     // Choices are saved with s, not picked from rows.
@@ -1650,7 +1656,7 @@ pub(crate) fn choice_word(choice: TreeChoice, node: &dotlens_core::Node) -> &'st
     }
 }
 
-/// The row's default action in its panel deletes a file: here (a restore of a file deleted
+/// The row's default action in its panel deletes a file: here (an apply of a file deleted
 /// elsewhere) or in the data repo (a capture of a file deleted here).
 fn deletes(panel: Panel, row: &Row) -> bool {
     matches!(

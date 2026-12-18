@@ -1,4 +1,4 @@
-//! The dotlens full-screen view: panels for what to capture, restore and decide, with the
+//! The dotlens full-screen view: panels for what to capture, apply and decide, with the
 //! selected file's diff beside them.
 //!
 //! `app` holds the state and changes it on messages, `ui` draws it, and `run` owns the terminal

@@ -14,7 +14,7 @@ use crate::theme::Palette;
 use crate::ui::{bold, fg};
 
 /// What a capture plan is for: the panel's own capture, or keeping this machine's version over
-/// incoming changes from Restore.
+/// incoming changes from Apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureKind {
     Capture,
@@ -132,7 +132,7 @@ pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machin
 }
 
 /// What keeping this machine's version does elsewhere: the other machine gets it on its next
-/// restore, or, for a file this removes from the data repo, deletes it.
+/// apply, or, for a file this removes from the data repo, deletes it.
 fn keep_mine_effect(view: &CaptureView, machine: &str) -> String {
     let others = view
         .items

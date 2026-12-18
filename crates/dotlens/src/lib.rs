@@ -104,7 +104,7 @@ pub enum Command {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Apply the data repo's changes to this machine: write them here, after a backup
+    /// Write the data repo's changes onto this machine, after a backup
     Apply {
         /// Only these files or folders (default: everything changed elsewhere)
         paths: Vec<String>,
@@ -132,7 +132,7 @@ pub enum Command {
         /// A recipe's name, such as `pi`
         recipe: Option<String>,
     },
-    /// Put back what an apply or a merge replaced
+    /// Put back what an apply or merge replaced
     Undo {
         /// Which backup (default: the newest)
         backup: Option<String>,

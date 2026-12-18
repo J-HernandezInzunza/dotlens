@@ -117,7 +117,7 @@ pub enum Error {
     #[error("`{0}` in the backup doesn't match what was recorded; not putting it back")]
     BackupCorrupt(PathBuf),
 
-    #[error("changed since the apply or merge wrote it, so undo won't overwrite: {}", .0.join(", "))]
+    #[error("changed since the apply or merge, so undo won't overwrite: {}", .0.join(", "))]
     ChangedSinceRestore(Vec<String>),
 
     #[error("changed since the plan was made; review again: {}", .0.join(", "))]

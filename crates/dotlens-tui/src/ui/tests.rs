@@ -182,13 +182,13 @@ fn text_row(terminal: &Terminal<TestBackend>, y: u16) -> String {
 
 #[test]
 fn a_plan_at_100_by_30() {
-    let app = with_plan("restore 1 file", false);
+    let app = with_plan("apply 1 file", false);
     insta::assert_snapshot!(screen(&app, 100, 30).backend());
 }
 
 #[test]
 fn a_plan_wraps_its_prose_and_cuts_its_diffs() {
-    let mut app = with_plan("restore 1 file", false);
+    let mut app = with_plan("apply 1 file", false);
     app.update(crate::app::Msg::Resize {
         width: 100,
         height: 30,
@@ -236,13 +236,13 @@ fn a_plan_that_deletes_says_so_in_red() {
     assert_eq!(buffer[(column("esc"), y)].fg, app.palette.key);
     assert_ne!(buffer[(column("cancel"), y)].fg, app.palette.error);
 
-    let app = with_plan("restore 1 file", false);
+    let app = with_plan("apply 1 file", false);
     let terminal = screen(&app, 100, 30);
     let (y, row) = (0..30)
         .map(|y| (y, text_row(&terminal, y)))
-        .find(|(_, r)| r.contains("enter restore 1 file · esc cancel"))
+        .find(|(_, r)| r.contains("enter apply 1 file · esc cancel"))
         .unwrap();
-    let x = row[..row.find("restore 1").unwrap()].chars().count() as u16;
+    let x = row[..row.find("apply 1").unwrap()].chars().count() as u16;
     assert_ne!(terminal.backend().buffer()[(x, y)].fg, app.palette.error);
 }
 
@@ -274,7 +274,7 @@ fn marked_rows_and_their_count_show() {
 
 #[test]
 fn a_tall_dialog_leaves_the_header_and_notice_line_showing() {
-    let mut app = with_plan("restore 1 file", false);
+    let mut app = with_plan("apply 1 file", false);
     app.notice = Some(Notice {
         kind: NoticeKind::Info,
         text: "Back from the merge tool: review the result, then confirm.".into(),

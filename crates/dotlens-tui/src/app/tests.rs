@@ -240,7 +240,7 @@ fn enter_on_an_undecided_folder_folds_it_and_stays() {
 #[test]
 fn the_diff_scrolls_within_its_lines() {
     let mut app = app();
-    // A pane 4 lines high for a diff of 6 lines: Restore's first file.
+    // A pane 4 lines high for a diff of 6 lines: Apply's first file.
     app.update(Msg::Resize {
         width: 100,
         height: 10,
@@ -299,7 +299,7 @@ fn click(column: u16, row: u16) -> Msg {
 #[test]
 fn a_click_on_a_row_focuses_its_panel_and_selects_it() {
     let mut app = app();
-    // At 100x30 with Capture focused, Restore's rows are lines 13 to 15.
+    // At 100x30 with Capture focused, Apply's rows are lines 13 to 15.
     app.update(click(5, 14));
     assert_eq!((app.focus, app.diff), (Panel::Apply, false));
     assert_eq!(app.selected[1], 1);
@@ -521,7 +521,7 @@ fn plan_scroll(app: &App) -> usize {
 
 #[test]
 fn a_plan_scrolls_within_its_wrapped_lines() {
-    let mut app = with_plan(confirm("restore 1 file", false));
+    let mut app = with_plan(confirm("apply 1 file", false));
     press(&mut app, "jj");
     assert_eq!(plan_scroll(&app), 2);
     press(&mut app, "k");
@@ -546,12 +546,12 @@ fn a_plan_scrolls_within_its_wrapped_lines() {
 
 #[test]
 fn enter_confirms_a_plan_and_esc_cancels_it() {
-    let mut app = with_plan(confirm("restore 1 file", false));
+    let mut app = with_plan(confirm("apply 1 file", false));
     app.update(key(KeyCode::Enter));
     assert!(app.dialog.is_none());
     assert_eq!(app.take_requests(), [Request::Apply]);
 
-    let mut app = with_plan(confirm("restore 1 file", false));
+    let mut app = with_plan(confirm("apply 1 file", false));
     app.update(key(KeyCode::Esc));
     assert!(app.dialog.is_none());
     assert!(app.take_requests().is_empty());
@@ -569,7 +569,7 @@ fn a_plan_with_nothing_to_confirm_only_closes() {
 
 #[test]
 fn keys_under_a_plan_stay_in_it() {
-    let mut app = with_plan(confirm("restore 1 file", false));
+    let mut app = with_plan(confirm("apply 1 file", false));
     press(&mut app, "2?+");
     assert!(matches!(app.dialog, Some(Dialog::Plan(_))));
     assert_eq!(app.focus, Panel::Capture);
@@ -578,7 +578,7 @@ fn keys_under_a_plan_stay_in_it() {
 
 #[test]
 fn a_click_outside_a_plan_cancels_it() {
-    let mut app = with_plan(confirm("restore 1 file", false));
+    let mut app = with_plan(confirm("apply 1 file", false));
     app.update(click(50, 15));
     assert!(app.dialog.is_some(), "a click inside does nothing");
     app.update(click(0, 0));
@@ -588,7 +588,7 @@ fn a_click_outside_a_plan_cancels_it() {
 
 #[test]
 fn the_wheel_scrolls_a_plan() {
-    let mut app = with_plan(confirm("restore 1 file", false));
+    let mut app = with_plan(confirm("apply 1 file", false));
     app.update(Msg::Wheel {
         column: 50,
         row: 15,
@@ -617,4 +617,15 @@ fn a_plans_hints_name_what_enter_does() {
     assert!(app.global_hints().is_empty());
     let app = with_plan(None);
     assert_eq!(hints(&app), [("esc", "close"), ("j/k", "scroll")]);
+}
+
+#[test]
+fn a_where_it_no_longer_chooses_all_says_where_choose_all_went() {
+    let mut app = app();
+    press(&mut app, "a");
+    assert!(app.marked[0].is_empty());
+    assert_eq!(
+        app.notice.as_ref().map(|n| n.text.as_str()),
+        Some("A (shift-a) chooses all; a applies, in the Apply panel.")
+    );
 }

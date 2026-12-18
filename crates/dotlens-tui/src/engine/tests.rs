@@ -11,7 +11,7 @@ const MINI_ZSHRC: &str = "export EDITOR=vim\n";
 const LAPTOP_ZSHRC: &str = "export EDITOR=nvim\n";
 
 /// mini changed ~/.gitconfig; laptop changed ~/.aliases and ~/.zshrc and deleted ~/.npmrc, then
-/// pushed, and mini pulled. mini's Capture: ~/.gitconfig. Its Restore, in path order:
+/// pushed, and mini pulled. mini's Capture: ~/.gitconfig. Its Apply, in path order:
 /// ~/.aliases, ~/.npmrc (deleted on laptop), ~/.zshrc.
 fn scenario() -> (World, Context, Context) {
     let (world, mut mini, mut laptop) = World::new(&[
@@ -483,7 +483,7 @@ fn u_with_no_backups_says_so() {
         notice(&app),
         (
             NoticeKind::Info,
-            "No backups yet: an apply or a merge makes one.".into()
+            "No backups yet: an apply or merge makes one.".into()
         )
     );
 }
@@ -492,7 +492,7 @@ fn u_with_no_backups_says_so() {
 fn u_lists_backups_newest_first_then_puts_one_back() {
     let (_world, mut mini, _laptop) = scenario();
     let (mut app, mut engine) = screen(&mut mini);
-    // Restore ~/.aliases, then ~/.zshrc (the cursor skips the deletion between them).
+    // Apply ~/.aliases, then ~/.zshrc (the cursor skips the deletion between them).
     keys(&mut app, &mut engine, "2a⏎a⏎");
     assert_eq!(paths(&app, Panel::Apply), ["~/.npmrc"]);
 

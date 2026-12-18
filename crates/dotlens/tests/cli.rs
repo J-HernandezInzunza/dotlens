@@ -766,7 +766,7 @@ fn capture_of_an_untracked_path_is_an_error() {
     insta::assert_snapshot!(run.err.unwrap());
 }
 
-// Restore and undo
+// Apply and undo
 
 #[test]
 fn apply_writes_changes_from_other_machines_with_a_backup() {

@@ -270,15 +270,15 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         (
             "Capture and apply",
             vec![
-                ("space", "mark or unmark the file"),
-                ("A", "mark every file in the panel; again to clear"),
-                ("c", "capture the marked files, or the selected one"),
-                ("a", "apply the marked files, or the selected one"),
+                ("space", "choose the file (marks it ●); again to unchoose"),
+                ("A", "choose every file in the panel; again to clear"),
+                ("c", "capture the chosen files, or the selected one"),
+                ("a", "apply the chosen files, or the selected one"),
                 (
                     "c in Apply",
                     "keep this machine's version: capture it over the incoming change",
                 ),
-                ("esc", "clear the marks"),
+                ("esc", "clear the choices"),
             ],
         ),
         (
@@ -321,7 +321,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ),
                 (
                     "space",
-                    "choose what applies to the row: track, ignore, stop ignoring, stop tracking, or an exception inside a folder you ignore; again for the next, then nothing",
+                    "choose for the row: track, ignore, stop ignoring, stop tracking, or an exception inside a folder you ignore; again for the next, then nothing",
                 ),
                 ("t / i", "choose track / ignore"),
                 (
@@ -358,7 +358,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         (
             "Marks",
             vec![
-                ("●", "marked for the panel's action"),
+                ("●", "chosen for the panel's action (Capture, Apply)"),
                 ("+  ×", "chosen to track / to ignore"),
                 ("−", "chosen to stop tracking (the tree)"),
                 ("›", "the selected row"),

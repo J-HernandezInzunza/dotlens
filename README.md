@@ -78,7 +78,7 @@ dotlens apply                # shows what lands here, backs up, writes
 | --- | --- |
 | `dotlens status` | Every tracked file that differs, grouped by what to do about it. `--all` lists clean ones too |
 | `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
-| `dotlens apply [paths]` | Apply the data repo's changes to this machine: write them here, after a backup |
+| `dotlens apply [paths]` | Write the data repo's changes onto this machine, after a backup |
 | `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull only fast-forwards |
 | `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only) |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |

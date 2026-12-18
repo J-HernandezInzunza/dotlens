@@ -265,7 +265,7 @@ fn folder_chosen(app: &App, files: &[&HomePath], rest: Vec<PaneLine>) -> Vec<Pan
 }
 
 /// A note above a file's contents: the fact in bold in the state's color, then what capture or
-/// restore does about it, muted, so neither reads as a line of the file.
+/// apply does about it, muted, so neither reads as a line of the file.
 fn note(p: &Palette, fact: String, color: Color, then: &str) -> [PaneLine; 3] {
     [
         prose(Line::styled(fact, bold().fg(color))),

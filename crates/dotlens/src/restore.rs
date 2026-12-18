@@ -165,24 +165,36 @@ pub(crate) fn restore(
     not_now(term, needs_choice, to_capture)?;
 
     writeln!(term.out)?;
-    let restoring = restore.as_ref().map_or(0, |(plan, _)| plan.items().len());
+    // Deletions are named apart, as the plan shows them.
+    let (written, deleting) = restore.as_ref().map_or((0, 0), |(_, view)| {
+        let deleting = view.items.iter().filter(|item| item.deletes).count();
+        (view.items.len() - deleting, deleting)
+    });
     let merging = merged.len();
-    let question = match (restoring, merging) {
-        (n, 0) => format!("Apply {}?", count(n, "file")),
-        (0, m) => format!("Merge {}?", count(m, "file")),
-        (n, m) => format!("Apply {} and merge {m}?", count(n, "file")),
-    };
+    let mut parts = Vec::new();
+    match (written, deleting) {
+        (0, 0) => {}
+        (w, 0) => parts.push(format!("apply {}", count(w, "file"))),
+        (0, d) => parts.push(format!("delete {}", count(d, "file"))),
+        (w, d) => parts.push(format!("apply {} and delete {d}", count(w, "file"))),
+    }
+    if merging > 0 {
+        parts.push(format!("merge {}", count(merging, "file")));
+    }
+    let question = parts.join(", and ");
+    let question = format!("{}{}?", question[..1].to_uppercase(), &question[1..]);
     if !term.confirm(&question, yes)? {
         writeln!(term.out, "Nothing changed.")?;
         return Ok(());
     }
     if let Some((plan, _)) = restore {
         let outcome = ctx.apply_restore(plan)?;
-        write!(
-            term.out,
-            "Applied {}.",
-            count(outcome.restored.len(), "file")
-        )?;
+        let done = match (written, deleting) {
+            (w, 0) => format!("Applied {}.", count(w, "file")),
+            (0, d) => format!("Deleted {}.", count(d, "file")),
+            (w, d) => format!("Applied {} and deleted {d}.", count(w, "file")),
+        };
+        write!(term.out, "{done}")?;
         match outcome.backup {
             Some(id) => writeln!(term.out, " Backup {id}; put it back with `dotlens undo`.")?,
             None => writeln!(term.out)?,
@@ -322,7 +334,7 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
 pub(crate) fn list_backups(ctx: &Context, term: &mut Terminal) -> Result<(), CliError> {
     let backups = ctx.backups()?;
     if backups.is_empty() {
-        writeln!(term.out, "No backups yet; an apply or a merge makes one.")?;
+        writeln!(term.out, "No backups yet; an apply or merge makes one.")?;
     }
     for backup in backups {
         writeln!(
@@ -373,7 +385,11 @@ pub(crate) fn undo(
     }
 
     let out = &mut *term.out;
-    writeln!(out, "Put back what {what} {} replaced:", view.id)?;
+    writeln!(
+        out,
+        "Put back what the {what} in backup {} replaced:",
+        view.id
+    )?;
     for item in &view.items {
         let note = if item.deletes {
             format!("didn't exist before the {what}; removes it")

@@ -2,7 +2,7 @@
 source: crates/dotlens/tests/cli.rs
 expression: out
 ---
-Put back what apply 20251206T054640Z replaced:
+Put back what the apply in backup 20251206T054640Z replaced:
 
   ~/.config/app/gone-there.toml  the version from before the apply
     @@ -0,0 +1 @@

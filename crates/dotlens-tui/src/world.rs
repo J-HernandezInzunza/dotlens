@@ -27,7 +27,7 @@ pub(crate) struct World {
 
 impl World {
     /// mini tracks `files` (relative to home, with their contents), captures and pushes; laptop
-    /// clones and restores, so both start in sync.
+    /// clones and applies, so both start in sync.
     pub(crate) fn new(files: &[(&str, &str)]) -> (World, Context, Context) {
         let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
         World::tracking(files, &paths)
