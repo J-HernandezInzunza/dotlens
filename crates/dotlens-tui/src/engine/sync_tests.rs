@@ -252,3 +252,20 @@ fn a_fetch_keeps_unsaved_choices_in_the_tree() {
 
     assert_eq!(app.tree.as_ref().unwrap().marks.len(), 1);
 }
+
+#[test]
+fn a_push_with_no_remote_says_how_to_add_one() {
+    let (world, mut mini, _laptop) = one_to_push();
+    world.git_at(mini.repo(), &["remote", "remove", "origin"]);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "P");
+
+    // Longer than the notice line: a box.
+    assert_eq!(plan(&app).title, "Error");
+    let text = plan_text(&app).replace('\n', " ");
+    assert!(
+        text.contains("The data repo has no remote to push to; add one with `git -C ~/dotfiles remote add origin <url>`."),
+        "{text}"
+    );
+}

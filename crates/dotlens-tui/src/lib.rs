@@ -7,6 +7,7 @@
 mod app;
 mod dialog;
 mod engine;
+mod feedback;
 #[cfg(test)]
 mod fixture;
 mod layout;

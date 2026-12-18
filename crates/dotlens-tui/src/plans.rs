@@ -907,3 +907,17 @@ pub(crate) fn diverged(
 fn short(id: &str) -> &str {
     &id[..id.len().min(7)]
 }
+
+/// An error too long for the notice line, line by line: prose wraps, a list keeps its indent.
+pub(crate) fn error(p: &Palette, text: &str) -> Plan {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default().to_string();
+    let mut shown = vec![prose(Line::styled(first, bold().fg(p.error)))];
+    shown.extend(lines.map(|line| prose(line.to_string())));
+    Plan {
+        title: "Error".into(),
+        lines: shown,
+        confirm: None,
+        scroll: 0,
+    }
+}

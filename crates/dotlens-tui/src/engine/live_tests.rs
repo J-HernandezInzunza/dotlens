@@ -45,3 +45,41 @@ fn an_open_plan_stays_as_shown_and_the_panels_catch_up_when_it_closes() {
     crate::world::keys(&mut app, &mut engine, "⎋");
     assert_eq!(app.len(Panel::Capture), 2);
 }
+
+#[test]
+fn a_manifest_broken_by_hand_says_what_is_wrong_in_a_box() {
+    let (_world, mut mini, _laptop) = World::new(&[(".zshrc", "export EDITOR=vim\n")]);
+    let manifest = mini.repo().join("dotlens.toml");
+    let home = mini.env().home.display().to_string();
+    let (mut app, mut engine) = screen(&mut mini);
+
+    crate::world::write(
+        &manifest,
+        "version = 1\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.zshrc\"\n",
+    );
+    crate::world::keys(&mut app, &mut engine, "R");
+
+    assert_eq!(plan(&app).title, "Error");
+    let text = super::tests::plan_text(&app);
+    assert!(text.starts_with("Reading the repo again failed."), "{text}");
+    assert!(text.contains("~/dotfiles/dotlens.toml"), "{text}");
+    assert!(!text.contains(&home), "home as ~: {text}");
+}
+
+#[test]
+fn a_change_to_the_manifest_made_elsewhere_shows_on_refresh() {
+    let (_world, mut mini, _laptop) = World::new(&[(".zshrc", "export EDITOR=vim\n")]);
+    let home = mini.env().home.clone();
+    crate::world::write(&home.join(".aliases"), "alias g=git\n");
+    let manifest = mini.repo().join("dotlens.toml");
+    let (mut app, mut engine) = screen(&mut mini);
+    assert_eq!(app.len(Panel::Capture), 0);
+
+    // As `dotlens track ~/.aliases` in another terminal would, short of the commit.
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = format!("{text}\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.aliases\"\n");
+    crate::world::write(&manifest, &text);
+    changed(&mut app, &mut engine);
+
+    assert_eq!(app.len(Panel::Capture), 1);
+}

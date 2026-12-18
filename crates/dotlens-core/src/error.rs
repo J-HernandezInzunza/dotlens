@@ -123,7 +123,11 @@ pub enum Error {
     #[error("changed since the plan was made; review again: {}", .0.join(", "))]
     ChangedSincePlan(Vec<String>),
 
-    #[error("the data repo moved from {planned} to {now} since the plan was made; review again")]
+    #[error(
+        "the data repo moved from {} to {} since the plan was made; review again",
+        short(planned),
+        short(now)
+    )]
     RepoMovedSincePlan { planned: String, now: String },
 
     #[error("the data repo is {}; {}", .0.doing(), .0.way_out())]
@@ -225,6 +229,11 @@ pub enum Problem {
     },
 }
 
+/// A commit id as git shortens it.
+fn short(id: &str) -> &str {
+    &id[..id.len().min(7)]
+}
+
 fn bullets(problems: &[Problem]) -> String {
     problems.iter().map(|p| format!("\n  - {p}")).collect()
 }
@@ -268,6 +277,13 @@ mod tests {
                     action: Action::KeepLive,
                 },
                 "keep this machine's version isn't something apply does (`base/.zshrc`)",
+            ),
+            (
+                Error::RepoMovedSincePlan {
+                    planned: "0e6ccfe3a4b9d2e1f0a7c8b5d4e3f2a1b0c9d8e7".into(),
+                    now: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into(),
+                },
+                "the data repo moved from 0e6ccfe to 1a2b3c4 since the plan was made; review again",
             ),
             (
                 Error::RepoBusy(RepoState::Merging),

@@ -822,3 +822,63 @@ fn a_live_refresh_names_a_file_whose_contents_changed_in_the_same_state() {
         ))
     );
 }
+
+// Errors
+
+fn error(text: &str) -> Msg {
+    Msg::Notice(Notice {
+        kind: NoticeKind::Error,
+        text: text.into(),
+        warning: None,
+    })
+}
+
+#[test]
+fn an_error_that_fits_the_notice_line_stays_there() {
+    let mut app = app();
+    app.update(error("Another dotlens is working on this repo."));
+    assert_eq!(app.dialog, None);
+    assert_eq!(
+        notice_text(&app),
+        Some((
+            NoticeKind::Error,
+            "Another dotlens is working on this repo.".into()
+        ))
+    );
+}
+
+#[test]
+fn an_error_too_long_for_the_notice_line_opens_in_a_box() {
+    let mut app = app();
+    let long = "`git push -q origin abc:refs/heads/main` failed: fatal: could not read from remote repository. Please make sure you have the correct access rights.";
+    app.update(error(long));
+
+    let Some(Dialog::Plan(plan)) = &app.dialog else {
+        panic!("no box: {:?}", app.dialog);
+    };
+    assert_eq!(plan.title, "Error");
+    assert_eq!(plan.confirm, None);
+    assert_eq!(app.notice, None);
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.dialog, None);
+}
+
+#[test]
+fn an_error_with_a_list_opens_in_a_box_line_by_line() {
+    let mut app = app();
+    app.update(error(
+        "`~/dotfiles/dotlens.toml` has problems:\n  - profile `work` isn't in dotlens.toml",
+    ));
+    assert!(matches!(&app.dialog, Some(Dialog::Plan(plan)) if plan.title == "Error"));
+    let text: Vec<String> = dialog::lines(&app, 80)
+        .iter()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            "`~/dotfiles/dotlens.toml` has problems:",
+            "  - profile `work` isn't in dotlens.toml"
+        ]
+    );
+}

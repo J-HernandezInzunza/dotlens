@@ -15,6 +15,7 @@ use jiff::tz::TimeZone;
 use crate::app::{
     App, Backup, Msg, Notice, NoticeKind, Planned, Reason, Request, Write, WriteKind,
 };
+use crate::feedback::error_text;
 use crate::load;
 use crate::plans::{CaptureKind, count, kind_word};
 use crate::time::readable;
@@ -85,9 +86,22 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Everything the screen shows, read again.
+    /// An engine error as the screen says it: every cause, home as `~`, as sentences.
+    fn say(&self, err: &Error) -> String {
+        error_text(err, &self.ctx.env().home)
+    }
+
+    /// A plan for the screen, or why it couldn't be made.
+    fn planned(&self, planned: dotlens_core::Result<Planned>) -> Msg {
+        Msg::Planned(planned.map(Box::new).map_err(|err| self.say(&err)))
+    }
+
+    /// Everything the screen shows, read again, starting from the machine config, the manifest
+    /// and the sync state: another dotlens, or a hand edit, may have changed them. If they no
+    /// longer load, the screen keeps what it had.
     fn read(&mut self) -> dotlens_core::Result<crate::app::Data> {
         self.read = true;
+        self.ctx.refresh()?;
         load(self.ctx)
     }
 
@@ -144,17 +158,20 @@ impl<'a> Engine<'a> {
                 listing: self
                     .ctx
                     .list_home(dir.as_ref())
-                    .map_err(|err| err.to_string()),
+                    .map_err(|err| self.say(&err)),
                 dir,
             },
-            Request::Plan(write) => Msg::planned(self.plan(write)),
+            Request::Plan(write) => {
+                let planned = self.plan(write);
+                self.planned(planned)
+            }
             Request::Merge(repo_path) => {
                 self.pending = None;
                 let merged = self.ctx.merge(&repo_path, &MergeTool::GitOnly);
                 match merged {
                     Ok(Some(merged)) => self.plan_merge(merged, false),
-                    Ok(None) => Msg::planned(self.ask_tool(repo_path)),
-                    Err(err) => Msg::Planned(Err(err.to_string())),
+                    Ok(None) => self.planned(self.ask_tool(repo_path)),
+                    Err(err) => Msg::Planned(Err(self.say(&err))),
                 }
             }
             Request::MergeTool { repo_path, .. } => {
@@ -169,13 +186,14 @@ impl<'a> Engine<'a> {
                         ),
                         warning: None,
                     }),
-                    Err(err) => Msg::Planned(Err(err.to_string())),
+                    Err(err) => Msg::Planned(Err(self.say(&err))),
                 }
             }
-            Request::Backups => Msg::Backups(self.backups().map_err(|err| err.to_string())),
+            Request::Backups => Msg::Backups(self.backups().map_err(|err| self.say(&err))),
             Request::PlanUndo(id) => {
                 self.pending = None;
-                Msg::planned(self.plan_undo(id))
+                let planned = self.plan_undo(id);
+                self.planned(planned)
             }
             Request::PlanPush => {
                 self.pending = None;
@@ -184,7 +202,10 @@ impl<'a> Engine<'a> {
             Request::Pull => self.pull(),
             Request::Reload => match self.read() {
                 Ok(data) => Msg::Reloaded(Box::new(data), Reason::Refresh),
-                Err(err) => Msg::Notice(error(format!("Reading the repo again failed: {err}"))),
+                Err(err) => Msg::Notice(error(format!(
+                    "Reading the repo again failed. {}",
+                    self.say(&err)
+                ))),
             },
             Request::Apply => self.apply(),
         }
@@ -193,7 +214,7 @@ impl<'a> Engine<'a> {
     fn plan_push(&mut self) -> Msg {
         let plan = match self.ctx.plan_push() {
             Ok(plan) => plan,
-            Err(err) => return Msg::Planned(Err(err.to_string())),
+            Err(err) => return Msg::Planned(Err(self.say(&err))),
         };
         if plan.commits().is_empty() {
             return Msg::Notice(Notice {
@@ -221,7 +242,7 @@ impl<'a> Engine<'a> {
             .filter_map(|path| Some((path.clone(), self.shown(path)?)))
             .collect();
         self.pending = Some(Pending::Push(plan));
-        Msg::planned::<Error>(Ok(Planned::Push { view, times, shown }))
+        Msg::Planned(Ok(Box::new(Planned::Push { view, times, shown })))
     }
 
     /// A data repo path as the file it stands for, `~/.zshrc` for `base/.zshrc`; `None` for the
@@ -244,7 +265,7 @@ impl<'a> Engine<'a> {
         let outcome = match self.ctx.pull() {
             Ok(outcome) => outcome,
             Err(Error::Diverged { ahead, behind }) => {
-                return Msg::planned::<Error>(Ok(Planned::Diverged { ahead, behind }));
+                return Msg::Planned(Ok(Box::new(Planned::Diverged { ahead, behind })));
             }
             Err(Error::NoUpstream(_)) => {
                 return Msg::Notice(Notice {
@@ -254,7 +275,7 @@ impl<'a> Engine<'a> {
                     warning: None,
                 });
             }
-            Err(err) => return Msg::Notice(error(err.to_string())),
+            Err(err) => return Msg::Notice(error(self.say(&err))),
         };
         if outcome.commits.is_empty() {
             return Msg::Notice(Notice {
@@ -298,7 +319,10 @@ impl<'a> Engine<'a> {
             }
             Err(err) => Msg::Applied {
                 data: None,
-                notice: error(format!("{text} Then reading the repo failed: {err}")),
+                notice: error(format!(
+                    "{text} Then reading the repo failed. {}",
+                    self.say(&err)
+                )),
             },
         }
     }
@@ -419,7 +443,7 @@ impl<'a> Engine<'a> {
                 from_tool,
             })
         })();
-        Msg::planned::<dotlens_core::Error>(planned)
+        self.planned(planned)
     }
 
     fn plan(&mut self, write: Write) -> dotlens_core::Result<Planned> {
@@ -570,7 +594,7 @@ impl<'a> Engine<'a> {
                 warning: None,
             }),
         }
-        .unwrap_or_else(|err| error(err.to_string()));
+        .unwrap_or_else(|err| error(self.say(&err)));
         match self.read() {
             Ok(data) => Msg::Applied {
                 data: Some(Box::new(data)),
@@ -581,8 +605,9 @@ impl<'a> Engine<'a> {
             Err(err) => Msg::Applied {
                 data: None,
                 notice: error(format!(
-                    "{} Then reading the repo failed: {err}",
-                    notice.text
+                    "{} Then reading the repo failed. {}",
+                    notice.text,
+                    self.say(&err)
                 )),
             },
         }

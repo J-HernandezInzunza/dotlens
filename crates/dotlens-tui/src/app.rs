@@ -184,13 +184,6 @@ pub(crate) struct Backup {
     pub files: Vec<HomePath>,
 }
 
-impl Msg {
-    /// A plan, or why it couldn't be made.
-    pub(crate) fn planned<E: std::fmt::Display>(planned: Result<Planned, E>) -> Msg {
-        Msg::Planned(planned.map(Box::new).map_err(|err| err.to_string()))
-    }
-}
-
 /// A plan the engine made, for the screen to show.
 #[derive(Debug)]
 pub(crate) enum Planned {
@@ -402,11 +395,31 @@ impl App {
             Msg::Notice(notice) => self.notice = Some(notice),
             Msg::Backups(backups) => self.backups(backups),
         }
+        self.box_long_error();
         if self.stale && self.dialog.is_none() {
             self.stale = false;
             self.requests.push(Request::Reload);
         }
         self.settle();
+    }
+
+    /// An error that doesn't fit the notice line (a list, or a long git message) opens in a
+    /// box, over whatever was open; esc goes back to that.
+    fn box_long_error(&mut self) {
+        let Some(notice) = &self.notice else {
+            return;
+        };
+        // The line leaves a cell each side and starts with the glyph.
+        let room = self.area.width.saturating_sub(4) as usize;
+        let fits = !notice.text.contains('\n') && notice.text.chars().count() <= room;
+        if notice.kind != NoticeKind::Error || fits {
+            return;
+        }
+        let text = self.notice.take().map(|n| n.text).unwrap_or_default();
+        if let Some(under) = self.dialog.take() {
+            self.back = Some(under);
+        }
+        self.dialog = Some(Dialog::Plan(plans::error(&self.palette, &text)));
     }
 
     fn planned(&mut self, planned: Result<Box<Planned>, String>) {
