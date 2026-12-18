@@ -43,6 +43,8 @@ pub struct CapturePlan {
     left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
     ignores: Vec<IgnoreItem>,
+    /// Entries no longer tracked, with their snapshots removed in the same commit.
+    untracks: Vec<IgnoreItem>,
     /// The manifest's text with the ignores in place; `None` when they change no list.
     manifest: Option<String>,
     message: String,
@@ -65,6 +67,11 @@ impl CapturePlan {
     }
 
     /// Paths ignored from now on, in the same commit.
+    /// Entries the commit stops tracking; `removed` are their snapshots.
+    pub fn untracks(&self) -> &[IgnoreItem] {
+        &self.untracks
+    }
+
     pub fn ignores(&self) -> &[IgnoreItem] {
         &self.ignores
     }
@@ -155,7 +162,11 @@ impl Context {
             &self.status()?,
             picks,
             ignores,
-            StartFrom { text, tracks: &[] },
+            StartFrom {
+                text,
+                subjects: &[],
+                untracks: Vec::new(),
+            },
         )
     }
 
@@ -247,7 +258,7 @@ impl Context {
         // Each ignore edits the manifest as the ones before it (and the tracks) left it.
         let mut manifest = self.manifest.clone();
         let mut text = base.text;
-        let mut edited = !base.tracks.is_empty();
+        let mut edited = !base.subjects.is_empty();
         let mut planned = Vec::new();
         let mut removing: Vec<String> = Vec::new();
         for path in ignores {
@@ -270,13 +281,14 @@ impl Context {
         }
 
         let adopt = adopts(status);
-        let message = commit_message(base.tracks, &items, &planned, &self.config.machine);
+        let message = commit_message(base.subjects, &items, &planned, &self.config.machine);
         Ok(CapturePlan {
             head,
             items,
             left_out,
             adopt,
             ignores: planned,
+            untracks: base.untracks,
             manifest: edited.then_some(text),
             message,
         })
@@ -312,6 +324,7 @@ impl Context {
         let removed: Vec<&str> = plan
             .ignores
             .iter()
+            .chain(&plan.untracks)
             .flat_map(|ignore| ignore.removed.iter().map(String::as_str))
             .collect();
         let mut commit = None;
@@ -429,7 +442,7 @@ impl Context {
             .zip(contents)
             .map(|(item, content)| (item.repo_path.as_str(), Change::Snapshot(content)))
             .collect();
-        for ignore in &plan.ignores {
+        for ignore in plan.ignores.iter().chain(&plan.untracks) {
             for repo_path in &ignore.removed {
                 changes.push((repo_path.as_str(), Change::Snapshot(&absent)));
             }
@@ -479,7 +492,8 @@ const CAPTURE_ACTIONS: [Action; 4] = [
 
 /// Names every decision: the files captured and the paths ignored.
 /// Names every decision: "Track ~/a in base; capture 2 files from mini; ignore ~/b, ~/c". `tracks`
-/// are the track subjects ("Track ~/a in base").
+/// are the subjects of manifest changes made first ("Track ~/a in base", "Stop tracking ~/b
+/// in base").
 fn commit_message(
     tracks: &[String],
     items: &[CaptureItem],
@@ -521,10 +535,12 @@ fn commit_message(
     format!("{subject}\n\n{body}Machine: {machine}\n")
 }
 
-/// What a capture plan builds on: the manifest's text, and the tracks that already edited it.
+/// What a capture plan builds on: the manifest's text, the subjects of the changes that already
+/// edited it (tracks, untracks), and the entries it stops tracking.
 pub(crate) struct StartFrom<'a> {
     pub(crate) text: String,
-    pub(crate) tracks: &'a [String],
+    pub(crate) subjects: &'a [String],
+    pub(crate) untracks: Vec<IgnoreItem>,
 }
 
 fn capitalized(text: &str) -> String {

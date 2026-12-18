@@ -27,6 +27,8 @@ pub struct CaptureView {
     pub left_out: Vec<LeftOutEntry>,
     /// Paths ignored from now on, on every machine, in the same commit.
     pub ignores: Vec<IgnoreItem>,
+    /// Entries no longer tracked, in the same commit; `removed` are their snapshots.
+    pub untracks: Vec<IgnoreItem>,
     /// The change to `dotlens.toml` (ignores, `[modes]`); `None` when it doesn't change.
     pub manifest: Option<FileDiff>,
     pub message: String,
@@ -154,6 +156,7 @@ impl CaptureView {
             items,
             left_out,
             ignores: plan.ignores().to_vec(),
+            untracks: plan.untracks().to_vec(),
             manifest,
             message: plan.message().to_string(),
         })

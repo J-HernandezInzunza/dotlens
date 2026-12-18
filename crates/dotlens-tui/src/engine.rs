@@ -109,15 +109,13 @@ impl<'a> Engine<'a> {
                     .map_err(|err| err.to_string()),
                 dir,
             },
-            Request::Plan(write) => Msg::Planned(self.plan(write).map_err(|err| err.to_string())),
+            Request::Plan(write) => Msg::planned(self.plan(write)),
             Request::Merge(repo_path) => {
                 self.pending = None;
                 let merged = self.ctx.merge(&repo_path, &MergeTool::GitOnly);
                 match merged {
                     Ok(Some(merged)) => self.plan_merge(merged, false),
-                    Ok(None) => {
-                        Msg::Planned(self.ask_tool(repo_path).map_err(|err| err.to_string()))
-                    }
+                    Ok(None) => Msg::planned(self.ask_tool(repo_path)),
                     Err(err) => Msg::Planned(Err(err.to_string())),
                 }
             }
@@ -139,7 +137,7 @@ impl<'a> Engine<'a> {
             Request::Backups => Msg::Backups(self.backups().map_err(|err| err.to_string())),
             Request::PlanUndo(id) => {
                 self.pending = None;
-                Msg::Planned(self.plan_undo(id).map_err(|err| err.to_string()))
+                Msg::planned(self.plan_undo(id))
             }
             Request::Apply => self.apply(),
         }
@@ -240,7 +238,7 @@ impl<'a> Engine<'a> {
                 from_tool,
             })
         })();
-        Msg::Planned(planned.map_err(|err: dotlens_core::Error| err.to_string()))
+        Msg::planned::<dotlens_core::Error>(planned)
     }
 
     fn plan(&mut self, write: Write) -> dotlens_core::Result<Planned> {
@@ -268,9 +266,12 @@ impl<'a> Engine<'a> {
                 Ok(Planned::Capture(view, kind))
             }
             WriteKind::Choices => {
-                let planned = self
-                    .ctx
-                    .plan_choices(&write.tracks, &write.picks, &write.ignores)?;
+                let planned = self.ctx.plan_choices(
+                    &write.tracks,
+                    &write.picks,
+                    &write.ignores,
+                    &write.untracks,
+                )?;
                 self.pending = Some(Pending::Choices {
                     plan: planned.plan,
                     chosen: write.chosen,

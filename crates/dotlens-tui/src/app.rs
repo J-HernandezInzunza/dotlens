@@ -139,7 +139,7 @@ pub(crate) enum Msg {
         listing: Result<Listing, String>,
     },
     /// What a write will do, or why it can't be planned.
-    Planned(Result<Planned, String>),
+    Planned(Result<Box<Planned>, String>),
     /// A plan was applied, or failed: what happened, and everything read again (`None` when the
     /// reread failed too).
     Applied {
@@ -160,6 +160,13 @@ pub(crate) struct Backup {
     /// "today 14:32".
     pub at: String,
     pub files: Vec<HomePath>,
+}
+
+impl Msg {
+    /// A plan, or why it couldn't be made.
+    pub(crate) fn planned<E: std::fmt::Display>(planned: Result<Planned, E>) -> Msg {
+        Msg::Planned(planned.map(Box::new).map_err(|err| err.to_string()))
+    }
 }
 
 /// A plan the engine made, for the screen to show.
@@ -207,6 +214,8 @@ pub(crate) struct Write {
     pub tracks: Vec<(HomePath, ProfileName)>,
     /// Paths to ignore from now on (choices only).
     pub ignores: Vec<HomePath>,
+    /// Entries to stop tracking (choices only).
+    pub untracks: Vec<HomePath>,
     /// Files chosen to track and to ignore, for the notice (choices only).
     pub chosen: (usize, usize),
 }
@@ -334,9 +343,9 @@ impl App {
         self.settle();
     }
 
-    fn planned(&mut self, planned: Result<Planned, String>) {
+    fn planned(&mut self, planned: Result<Box<Planned>, String>) {
         let machine = self.data.overview.header.machine.to_string();
-        match planned {
+        match planned.map(|planned| *planned) {
             Ok(Planned::Capture(view, kind)) => {
                 let plan = plans::capture(&self.palette, &view, kind, &machine);
                 self.dialog = Some(Dialog::Plan(plan));
@@ -802,6 +811,7 @@ impl App {
                 picks,
                 tracks: Vec::new(),
                 ignores: Vec::new(),
+                untracks: Vec::new(),
                 chosen: (0, 0),
             }));
         }
@@ -911,6 +921,7 @@ impl App {
             picks: Vec::new(),
             tracks: Vec::new(),
             ignores: Vec::new(),
+            untracks: Vec::new(),
             chosen: (0, 0),
         };
         let choice = |path: &HomePath| self.choices.get(path).copied();
