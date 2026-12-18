@@ -168,9 +168,15 @@ pub enum Error {
     NoUpstream(String),
 
     #[error(
-        "the data repo and its remote have both moved on ({ahead} new here, {behind} new there), and only a fast-forward is pulled. In the data repo, run `git pull --rebase` and resolve any conflicts"
+        "the data repo and its remote have both moved on ({ahead} new here, {behind} new there), and a plain pull only fast-forwards. `dotlens pull --rebase` puts this machine's commits after the remote's"
     )]
     Diverged { ahead: usize, behind: usize },
+
+    #[error(
+        "both machines changed {} since they last shared, so git can't put this machine's commits after the remote's on its own; nothing changed. In the data repo, run `git pull --rebase` and resolve the conflict with git",
+        .0.join(", ")
+    )]
+    RebaseConflict(Vec<String>),
 
     #[error("the remote has commits this machine doesn't ({behind}); pull them first")]
     RemoteAhead { behind: usize },

@@ -128,8 +128,8 @@ fn a_secret_in_an_outgoing_commit_blocks_the_push_and_says_how_to_allow_it() {
 }
 
 #[test]
-fn a_push_behind_the_remote_says_to_pull_first() {
-    let (_world, mut mini, mut laptop) = one_to_push();
+fn a_push_behind_the_remote_offers_to_go_after_it_then_pushes() {
+    let (world, mut mini, mut laptop) = one_to_push();
     set_live(&laptop, ".gitconfig", "[user]\n\tname = Laptop\n");
     world::capture_all(&mut laptop);
     world::push(&laptop);
@@ -137,14 +137,26 @@ fn a_push_behind_the_remote_says_to_pull_first() {
 
     keys(&mut app, &mut engine, "P");
 
-    assert_eq!(confirm(&app), None);
     assert_eq!(app.data.upstream.map(|up| up.behind), Some(1), "fetched");
+    assert_eq!(
+        confirm(&app),
+        Some(("put mini's 1 commit after laptop's", false))
+    );
     let text = plan_text(&app);
     assert!(
-        text.contains(
-            "origin/main has 1 commit this machine doesn't. Pull it first with p, then push."
-        ),
+        text.contains("origin/main has 1 commit this machine doesn't: laptop's, coming in first."),
         "{text}"
+    );
+    assert!(text.contains("Capture 1 file from laptop"), "{text}");
+
+    // The rebase, then the push plan again, now with nothing behind.
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(plan(&app).title, "Push");
+    assert_eq!(confirm(&app), Some(("push 1 commit", false)));
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(
+        hub_subjects(&world)[..2],
+        ["Capture 1 file from mini", "Capture 1 file from laptop"]
     );
 }
 
@@ -199,8 +211,10 @@ fn p_on_a_branch_never_pushed_says_to_push_first() {
 }
 
 #[test]
-fn a_diverged_pull_explains_how_to_bring_both_together() {
-    let (_world, mut mini, _laptop) = one_to_pull();
+fn a_diverged_pull_offers_to_put_this_machines_commits_after_the_remotes() {
+    let (world, mut mini, laptop) = one_to_pull();
+    // Commit ids differ run to run (the committer date is the wall clock's).
+    let theirs = world.git_at(laptop.repo(), &["rev-parse", "--short=7", "HEAD"]);
     set_live(&mini, ".gitconfig", "[user]\n\tname = Mini Me\n");
     world::capture_all(&mut mini);
     let (mut app, mut engine) = screen(&mut mini);
@@ -208,13 +222,44 @@ fn a_diverged_pull_explains_how_to_bring_both_together() {
     keys(&mut app, &mut engine, "p");
 
     assert_eq!(plan(&app).title, "Pull");
-    assert_eq!(confirm(&app), None);
-    insta::assert_snapshot!(plan_text(&app));
+    assert_eq!(
+        confirm(&app),
+        Some(("put mini's 1 commit after laptop's", false))
+    );
+    insta::assert_snapshot!(plan_text(&app).replace(theirs.trim(), "<commit>"));
     // The pull fetched: the header counts what's on the remote now.
     let upstream = app.data.upstream.map(|up| (up.ahead, up.behind));
     assert_eq!(upstream, Some((1, 1)));
-    keys(&mut app, &mut engine, "⎋");
+
+    keys(&mut app, &mut engine, "⏎");
     assert_eq!(app.dialog, None);
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Pulled 1 commit from laptop, with mini's 1 after it. 1 file to apply.".into()
+        )
+    );
+    let upstream = app.data.upstream.map(|up| (up.ahead, up.behind));
+    assert_eq!(upstream, Some((1, 0)));
+}
+
+#[test]
+fn a_rebase_that_conflicts_changes_nothing_and_says_the_way_through() {
+    let (world, mut mini, _laptop) = one_to_pull();
+    set_live(&mini, ".zshrc", "export EDITOR=micro\n");
+    world::capture_all(&mut mini);
+    let head = world.git_at(mini.repo(), &["rev-parse", "HEAD"]);
+    let repo = mini.repo().to_path_buf();
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "p⏎");
+
+    assert_eq!(plan(&app).title, "Error");
+    let text = plan_text(&app).replace('\n', " ");
+    assert!(text.contains("Both machines changed base/.zshrc"), "{text}");
+    assert!(text.contains("nothing changed"), "{text}");
+    assert_eq!(world.git_at(&repo, &["rev-parse", "HEAD"]), head);
 }
 
 #[test]
@@ -267,5 +312,23 @@ fn a_push_with_no_remote_says_how_to_add_one() {
     assert!(
         text.contains("The data repo has no remote to push to; add one with `git -C ~/dotfiles remote add origin <url>`."),
         "{text}"
+    );
+}
+
+#[test]
+fn a_pull_that_brings_a_conflict_says_so_briefly() {
+    let (_world, mut mini, _laptop) = one_to_pull();
+    // Changed here, not captured: laptop's change to the same file makes it a conflict.
+    set_live(&mini, ".zshrc", "export EDITOR=micro\n");
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "p");
+
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Pulled 1 commit from laptop. 1 in Conflicts.".into()
+        )
     );
 }

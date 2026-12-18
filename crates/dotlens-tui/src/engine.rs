@@ -1,13 +1,13 @@
 //! The screen's only caller of the engine: answers what `App` asks for, and holds a plan from
 //! the moment it's shown until it's confirmed, so what's applied is what was shown.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use dotlens_core::{
-    BackupKind, CapturePlan, CaptureView, Context, Error, HomePath, LeftOutReason, MergePlan,
-    MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan, RestoreView,
-    UndoView,
+    BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
+    MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan,
+    RestoreView, UndoView,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -129,7 +129,11 @@ impl<'a> Engine<'a> {
                 return Ok(());
             }
             for request in requests {
-                let fetched = matches!(request, Request::PlanPush | Request::Pull);
+                let fetched = matches!(
+                    request,
+                    Request::PlanPush | Request::Pull | Request::PullRebase { .. }
+                );
+                let then_push = matches!(request, Request::PullRebase { push: true });
                 let msg = match &request {
                     Request::MergeTool { banner, .. } => {
                         handover(Handover::Suspend { banner })?;
@@ -148,6 +152,16 @@ impl<'a> Engine<'a> {
                     app.update(Msg::Reloaded(Box::new(data), Reason::Fetch));
                 }
                 app.update(msg);
+                // A rebase from the push plan shows the push again, now that it can go.
+                if then_push
+                    && app
+                        .notice
+                        .as_ref()
+                        .is_some_and(|n| n.kind == NoticeKind::Done)
+                {
+                    let msg = self.plan_push();
+                    app.update(msg);
+                }
             }
         }
     }
@@ -199,7 +213,8 @@ impl<'a> Engine<'a> {
                 self.pending = None;
                 self.plan_push()
             }
-            Request::Pull => self.pull(),
+            Request::Pull => self.pull(false),
+            Request::PullRebase { .. } => self.pull(true),
             Request::Reload => match self.read() {
                 Ok(data) => Msg::Reloaded(Box::new(data), Reason::Refresh),
                 Err(err) => Msg::Notice(error(format!(
@@ -233,16 +248,48 @@ impl<'a> Engine<'a> {
             .iter()
             .map(|commit| self.readable(commit.time))
             .collect();
+        let incoming = if view.behind > 0 {
+            match self.incoming() {
+                Ok(incoming) => incoming,
+                Err(err) => return Msg::Planned(Err(self.say(&err))),
+            }
+        } else {
+            Vec::new()
+        };
         let paths = view
             .commits
             .iter()
+            .chain(incoming.iter().map(|(commit, _)| commit))
             .flat_map(|commit| &commit.files)
             .chain(view.findings.iter().map(|found| &found.path));
-        let shown = paths
-            .filter_map(|path| Some((path.clone(), self.shown(path)?)))
-            .collect();
+        let shown = self.shown_all(paths);
         self.pending = Some(Pending::Push(plan));
-        Msg::Planned(Ok(Box::new(Planned::Push { view, times, shown })))
+        Msg::Planned(Ok(Box::new(Planned::Push {
+            view,
+            times,
+            shown,
+            incoming,
+        })))
+    }
+
+    /// The commits the remote has that this machine doesn't, with their times.
+    fn incoming(&self) -> dotlens_core::Result<Vec<(CommitInfo, String)>> {
+        Ok(self
+            .ctx
+            .incoming()?
+            .into_iter()
+            .map(|commit| {
+                let time = self.readable(commit.time);
+                (commit, time)
+            })
+            .collect())
+    }
+
+    /// Each repo path named as this machine's file, where it is one.
+    fn shown_all<'p>(&self, paths: impl Iterator<Item = &'p String>) -> BTreeMap<String, String> {
+        paths
+            .filter_map(|path| Some((path.clone(), self.shown(path)?)))
+            .collect()
     }
 
     /// A data repo path as the file it stands for, `~/.zshrc` for `base/.zshrc`; `None` for the
@@ -260,12 +307,28 @@ impl<'a> Engine<'a> {
 
     /// Fetches and fast-forwards, then reads everything again; says what came in and what now
     /// waits here.
-    fn pull(&mut self) -> Msg {
+    fn pull(&mut self, rebase: bool) -> Msg {
         self.pending = None;
-        let outcome = match self.ctx.pull() {
+        let pulled = if rebase {
+            self.ctx.pull_rebase()
+        } else {
+            self.ctx.pull()
+        };
+        let outcome = match pulled {
             Ok(outcome) => outcome,
             Err(Error::Diverged { ahead, behind }) => {
-                return Msg::Planned(Ok(Box::new(Planned::Diverged { ahead, behind })));
+                let incoming = match self.incoming() {
+                    Ok(incoming) => incoming,
+                    Err(err) => return Msg::Notice(error(self.say(&err))),
+                };
+                let paths = incoming.iter().flat_map(|(commit, _)| &commit.files);
+                let shown = self.shown_all(paths);
+                return Msg::Planned(Ok(Box::new(Planned::Diverged {
+                    ahead,
+                    behind,
+                    incoming,
+                    shown,
+                })));
             }
             Err(Error::NoUpstream(_)) => {
                 return Msg::Notice(Notice {
@@ -294,19 +357,31 @@ impl<'a> Engine<'a> {
             let machines: Vec<&str> = machines.into_iter().collect();
             text.push_str(&format!(" from {}", machines.join(", ")));
         }
-        text.push('.');
         match self.read() {
             Ok(data) => {
+                let ahead = data.upstream.map_or(0, |up| up.ahead);
+                if rebase && ahead > 0 {
+                    let machine = self.ctx.config().machine.to_string();
+                    let it = if outcome.commits.len() == 1 {
+                        "it"
+                    } else {
+                        "them"
+                    };
+                    text.push_str(&format!(", with {machine}'s {ahead} after {it}"));
+                }
+                text.push('.');
                 let (apply, conflicts) =
                     (data.overview.restore.len(), data.overview.conflicts.len());
+                // Short, to fit the notice line: "4 files to apply, 1 in Conflicts."
+                let mut waiting = Vec::new();
                 if apply > 0 {
-                    text.push_str(&format!(" {} to apply.", count(apply, "file")));
+                    waiting.push(format!("{} to apply", count(apply, "file")));
                 }
                 if conflicts > 0 {
-                    text.push_str(&format!(
-                        " {} changed on both sides; see Conflicts.",
-                        count(conflicts, "file")
-                    ));
+                    waiting.push(format!("{conflicts} in Conflicts"));
+                }
+                if !waiting.is_empty() {
+                    text.push_str(&format!(" {}.", waiting.join(", ")));
                 }
                 Msg::Applied {
                     data: Some(Box::new(data)),
@@ -320,7 +395,7 @@ impl<'a> Engine<'a> {
             Err(err) => Msg::Applied {
                 data: None,
                 notice: error(format!(
-                    "{text} Then reading the repo failed. {}",
+                    "{text}. Then reading the repo failed. {}",
                     self.say(&err)
                 )),
             },

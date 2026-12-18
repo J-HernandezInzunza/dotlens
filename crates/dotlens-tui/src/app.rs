@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
-    Action, BackupKind, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing,
-    MergeView, Overview, Pick, ProfileName, PushView, RepoState, RestoreView, Row, State, Theme,
-    TrackWarning, UndoView,
+    Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, HomePath, LeftOutEntry,
+    Listing, MergeView, Overview, Pick, ProfileName, PushView, RepoState, RestoreView, Row, State,
+    Theme, TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -219,11 +219,15 @@ pub(crate) enum Planned {
         view: PushView,
         times: Vec<String>,
         shown: BTreeMap<String, String>,
+        /// The commits it's behind, with their times: they come in first.
+        incoming: Vec<(CommitInfo, String)>,
     },
     /// A pull stopped: this machine and the remote both have commits the other doesn't.
     Diverged {
         ahead: usize,
         behind: usize,
+        incoming: Vec<(CommitInfo, String)>,
+        shown: BTreeMap<String, String>,
     },
     /// Git couldn't merge the file on its own: ask before opening the merge tool.
     AskTool {
@@ -285,6 +289,11 @@ pub(crate) enum Request {
     PlanPush,
     /// Fetch and fast-forward; nothing to confirm, since it writes only the data repo.
     Pull,
+    /// Put this machine's commits after the remote's, confirmed from the Pull dialog or the
+    /// push plan; `push` plans the push again once it's done.
+    PullRebase {
+        push: bool,
+    },
     /// Read everything again, for a change on disk.
     Reload,
     /// Carry out the plan that was just confirmed.
@@ -484,14 +493,42 @@ impl App {
                     &machine,
                 )));
             }
-            Ok(Planned::Push { view, times, shown }) => {
-                let repo = &self.data.settings.repo;
-                let plan = plans::push(&self.palette, &view, &times, &shown, repo);
+            Ok(Planned::Push {
+                view,
+                times,
+                shown,
+                incoming,
+            }) => {
+                let plan = plans::push(
+                    &self.palette,
+                    plans::Sync {
+                        incoming: &incoming,
+                        shown: &shown,
+                        machine: &machine,
+                        repo: &self.data.settings.repo,
+                    },
+                    &view,
+                    &times,
+                );
                 self.dialog = Some(Dialog::Plan(plan));
             }
-            Ok(Planned::Diverged { ahead, behind }) => {
-                let repo = &self.data.settings.repo;
-                let plan = plans::diverged(&self.palette, ahead, behind, &machine, repo);
+            Ok(Planned::Diverged {
+                ahead,
+                behind,
+                incoming,
+                shown,
+            }) => {
+                let plan = plans::diverged(
+                    &self.palette,
+                    plans::Sync {
+                        incoming: &incoming,
+                        shown: &shown,
+                        machine: &machine,
+                        repo: &self.data.settings.repo,
+                    },
+                    ahead,
+                    behind,
+                );
                 self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::AskTool {

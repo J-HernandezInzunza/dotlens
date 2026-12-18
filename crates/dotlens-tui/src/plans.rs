@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::{
-    Action, BackupKind, CaptureEntry, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry,
-    LeftOutReason, LineKind, MergeView, PushView, RestoreView, State, TrackWarning, UndoView,
-    Warning,
+    Action, BackupKind, CaptureEntry, CaptureView, CommitInfo, FileDiff, FileStatus, HomePath,
+    LeftOutEntry, LeftOutReason, LineKind, MergeView, PushView, RestoreView, State, TrackWarning,
+    UndoView, Warning,
 };
 use ratatui::text::{Line, Span};
 
@@ -752,38 +752,88 @@ fn unsaved_choices(n: usize) -> String {
     }
 }
 
-/// What a push sends: each commit with its time and files, the secret scan, and why it can't
-/// go yet (secrets, or commits on the remote to pull first). `times` are the commits' times as
-/// people read them; `shown` names repo paths as this machine's files (`~/.zshrc`).
-pub(crate) fn push(
-    p: &Palette,
-    view: &PushView,
-    times: &[String],
-    shown: &BTreeMap<String, String>,
-    repo: &str,
-) -> Plan {
+/// What push and pull plans share: commits coming in, how to name repo paths, this machine,
+/// and the data repo as the config names it.
+pub(crate) struct Sync<'a> {
+    pub incoming: &'a [(CommitInfo, String)],
+    pub shown: &'a BTreeMap<String, String>,
+    pub machine: &'a str,
+    pub repo: &'a str,
+}
+
+impl Sync<'_> {
+    fn show(&self, path: &str) -> String {
+        self.shown
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.to_string())
+    }
+
+    /// Each commit with its id, subject and time, then its files.
+    fn commits<'c>(
+        &self,
+        p: &Palette,
+        commits: impl IntoIterator<Item = (&'c CommitInfo, &'c String)>,
+    ) -> Vec<PaneLine> {
+        let mut lines = Vec::new();
+        for (commit, time) in commits {
+            lines.push(cut(Line::from(vec![
+                Span::styled(format!("  {}  ", short(&commit.id)), fg(p.hunk)),
+                Span::raw(commit.subject.clone()),
+                Span::styled(format!("  {time}"), fg(p.muted)),
+            ])));
+            for file in &commit.files {
+                lines.push(cut(Line::styled(
+                    format!("           {}", self.show(file)),
+                    fg(p.muted),
+                )));
+            }
+        }
+        lines
+    }
+
+    /// Whose the incoming commits are: "laptop's", "laptop's and work's", or `None` when
+    /// no commit names its machine.
+    fn whose(&self) -> Option<String> {
+        let mut machines: Vec<&str> = self
+            .incoming
+            .iter()
+            .filter_map(|(commit, _)| commit.machine.as_deref())
+            .collect();
+        machines.sort_unstable();
+        machines.dedup();
+        let named: Vec<String> = machines.iter().map(|m| format!("{m}'s")).collect();
+        (!named.is_empty()).then(|| named.join(" and "))
+    }
+
+    /// The rebase's confirm: "put mini's 1 commit after laptop's".
+    fn rebase(&self, ahead: usize, push: bool) -> Confirm {
+        Confirm {
+            label: format!(
+                "put {}'s {} after {}",
+                self.machine,
+                count(ahead, "commit"),
+                self.whose().unwrap_or_else(|| "the remote's".into())
+            ),
+            danger: false,
+            then: Then::Ask(Request::PullRebase { push }),
+        }
+    }
+}
+
+/// What a push sends: each commit with its time and files (as this machine's paths), the
+/// secret scan, and what has to happen first: secrets out, or the remote's commits in (the
+/// confirm puts this machine's after them, then plans the push again).
+pub(crate) fn push(p: &Palette, sync: Sync, view: &PushView, times: &[String]) -> Plan {
     let target = format!("{}/{}", view.remote, view.branch);
-    let show = |path: &str| shown.get(path).cloned().unwrap_or_else(|| path.to_string());
     let mut lines = vec![
         prose(Line::styled(
-            format!("Send {repo} to {target}:"),
+            format!("Send {} to {target}:", sync.repo),
             bold().fg(p.focus),
         )),
         blank(),
     ];
-    for (commit, time) in view.commits.iter().zip(times) {
-        lines.push(cut(Line::from(vec![
-            Span::styled(format!("  {}  ", short(&commit.id)), fg(p.hunk)),
-            Span::raw(commit.subject.clone()),
-            Span::styled(format!("  {time}"), fg(p.muted)),
-        ])));
-        for file in &commit.files {
-            lines.push(cut(Line::styled(
-                format!("           {}", show(file)),
-                fg(p.muted),
-            )));
-        }
-    }
+    lines.extend(sync.commits(p, view.commits.iter().zip(times)));
     lines.push(blank());
     if view.first {
         lines.push(prose(Line::styled(
@@ -796,16 +846,27 @@ pub(crate) fn push(
         lines.push(blank());
     }
     if view.behind > 0 {
-        let (commits, it) = if view.behind == 1 {
-            ("1 commit".to_string(), "it")
+        let commits = if view.behind == 1 {
+            "1 commit".to_string()
         } else {
-            (format!("{} commits", view.behind), "them")
+            format!("{} commits", view.behind)
+        };
+        let coming = match sync.whose() {
+            Some(whose) => format!(": {whose}, coming in first."),
+            None => ", coming in first.".into(),
         };
         lines.push(prose(Line::styled(
-            format!(
-                "{target} has {commits} this machine doesn't. Pull {it} first with p, then push."
-            ),
+            format!("{target} has {commits} this machine doesn't{coming}"),
             bold().fg(p.capture),
+        )));
+        lines.extend(sync.commits(p, sync.incoming.iter().map(|(c, t)| (c, t))));
+        lines.push(prose(Line::styled(
+            format!(
+                "Enter puts {}'s {} after them (a rebase: if both machines changed the same file, it stops and changes nothing), then shows this push again.",
+                sync.machine,
+                if view.commits.len() == 1 { "commit" } else { "commits" }
+            ),
+            fg(p.muted),
         )));
         lines.push(blank());
     }
@@ -823,7 +884,7 @@ pub(crate) fn push(
         for found in &view.findings {
             lines.push(prose(Line::from(vec![
                 Span::styled(format!("  {}  ", short(&found.commit)), fg(p.hunk)),
-                Span::styled(show(&found.path), bold()),
+                Span::styled(sync.show(&found.path), bold()),
                 Span::styled(
                     format!(", line {} ({}):", found.finding.line, found.finding.rule),
                     fg(p.gone),
@@ -851,54 +912,52 @@ pub(crate) fn push(
             }
         }
     }
-    let ready = view.findings.is_empty() && view.behind == 0;
+    let confirm = if !view.findings.is_empty() {
+        None
+    } else if view.behind > 0 {
+        Some(sync.rebase(view.commits.len(), true))
+    } else {
+        Some(Confirm::apply(
+            format!("push {}", count(view.commits.len(), "commit")),
+            false,
+        ))
+    };
     Plan {
         title: "Push".into(),
         lines,
-        confirm: ready.then(|| {
-            Confirm::apply(
-                format!("push {}", count(view.commits.len(), "commit")),
-                false,
-            )
-        }),
+        confirm,
         scroll: 0,
     }
 }
 
-/// Why a pull stopped: both sides have commits the other doesn't, and only a fast-forward is
-/// pulled.
-pub(crate) fn diverged(
-    p: &Palette,
-    ahead: usize,
-    behind: usize,
-    machine: &str,
-    repo: &str,
-) -> Plan {
+/// A pull that can't fast-forward: both sides have commits the other doesn't. Lists what's
+/// coming in; enter puts this machine's commits after them.
+pub(crate) fn diverged(p: &Palette, sync: Sync, ahead: usize, behind: usize) -> Plan {
+    let mut lines = vec![
+        prose(Line::styled(
+            format!(
+                "{} and the remote have both moved on: {} here, {behind} there.",
+                sync.machine,
+                count(ahead, "new commit"),
+            ),
+            bold().fg(p.capture),
+        )),
+        prose(Line::styled(
+            format!(
+                "Enter puts {}'s {} after the remote's, as git's rebase does: your config files aren't merged, and if both machines changed the same file it stops and changes nothing.",
+                sync.machine,
+                if ahead == 1 { "commit" } else { "commits" }
+            ),
+            fg(p.muted),
+        )),
+        blank(),
+        prose(Line::styled("Coming in:", bold())),
+    ];
+    lines.extend(sync.commits(p, sync.incoming.iter().map(|(c, t)| (c, t))));
     Plan {
         title: "Pull".into(),
-        lines: vec![
-            prose(Line::styled(
-                format!(
-                    "{machine} and the remote have both moved on: {} here, {behind} there.",
-                    count(ahead, "new commit"),
-                ),
-                bold().fg(p.capture),
-            )),
-            prose(Line::styled(
-                "dotlens only pulls what it can fast-forward, so it never makes a merge inside your config.",
-                fg(p.muted),
-            )),
-            blank(),
-            prose("To bring the two together, in a terminal:"),
-            cut(Line::styled(
-                format!("    git -C {repo} pull --rebase"),
-                fg(p.hunk),
-            )),
-            prose(
-                "Resolve any conflicts git stops on, then come back: the panels show the result.",
-            ),
-        ],
-        confirm: None,
+        lines,
+        confirm: Some(sync.rebase(ahead, false)),
         scroll: 0,
     }
 }

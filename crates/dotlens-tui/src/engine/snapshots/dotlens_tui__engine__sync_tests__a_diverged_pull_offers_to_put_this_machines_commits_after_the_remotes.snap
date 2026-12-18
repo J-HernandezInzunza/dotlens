@@ -1,0 +1,11 @@
+---
+source: crates/dotlens-tui/src/engine/sync_tests.rs
+expression: "plan_text(&app).replace(theirs.trim(), \"<commit>\")"
+---
+mini and the remote have both moved on: 1 new commit here, 1 there.
+Enter puts mini's commit after the remote's, as git's rebase does: your config files aren't
+merged, and if both machines changed the same file it stops and changes nothing.
+
+Coming in:
+  <commit>  Capture 1 file from laptop  today 05:46
+           ~/.zshrc

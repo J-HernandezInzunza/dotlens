@@ -125,8 +125,13 @@ pub enum Command {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Bring in other machines' commits; only fast-forwards
-    Pull,
+    /// Bring in other machines' commits; only fast-forwards unless --rebase
+    Pull {
+        /// When both sides moved on, put this machine's commits after the remote's (a rebase;
+        /// a conflict changes nothing)
+        #[arg(long)]
+        rebase: bool,
+    },
     /// Show what dotlens always leaves out, and the recipes; with a name, one recipe
     Rules {
         /// A recipe's name, such as `pi`
@@ -327,7 +332,7 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
             unreachable!("handled above")
         }
         Command::Push { yes } => sync::push(&ctx, term, yes),
-        Command::Pull => sync::pull(&mut ctx, term),
+        Command::Pull { rebase } => sync::pull(&mut ctx, term, rebase),
         Command::Tui { theme } => Ok(dotlens_tui::run(&mut ctx, theme.map(Into::into))?),
         Command::Status { all } => status::status(&ctx, term, all),
         Command::Track { path, profile, yes } => {

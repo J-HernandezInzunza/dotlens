@@ -151,6 +151,16 @@ impl Context {
 
     /// Fetches and fast-forwards to the upstream. Refuses a diverged history, changing nothing.
     pub fn pull(&mut self) -> Result<PullOutcome> {
+        self.pull_with(false)
+    }
+
+    /// Fetches, then puts this machine's commits the remote doesn't have after the remote's
+    /// (a fast-forward when there are none). A conflict undoes the rebase, changing nothing.
+    pub fn pull_rebase(&mut self) -> Result<PullOutcome> {
+        self.pull_with(true)
+    }
+
+    fn pull_with(&mut self, rebase: bool) -> Result<PullOutcome> {
         let state = git::repo_state(&self.env, &self.repo)?;
         if state != RepoState::Ready {
             return Err(Error::RepoBusy(state));
@@ -174,14 +184,41 @@ impl Context {
                 commits: Vec::new(),
             });
         }
-        if ahead > 0 {
+        if ahead > 0 && !rebase {
             return Err(Error::Diverged { ahead, behind });
         }
         let commits = self.commits(&["HEAD..@{u}"])?;
-        git::run(&self.env, &self.repo, &["merge", "-q", "--ff-only", "@{u}"])?;
+        if ahead == 0 {
+            git::run(&self.env, &self.repo, &["merge", "-q", "--ff-only", "@{u}"])?;
+        } else if let Err(err) = git::run(&self.env, &self.repo, &["rebase", "-q", "@{u}"]) {
+            // Stopped on a conflict: name the files, then put everything back as it was.
+            if git::repo_state(&self.env, &self.repo)? != RepoState::Rebasing {
+                return Err(err);
+            }
+            let files = git::run(
+                &self.env,
+                &self.repo,
+                &["diff", "--name-only", "--diff-filter=U"],
+            )?
+            .lines()
+            .map(String::from)
+            .collect();
+            git::run(&self.env, &self.repo, &["rebase", "--abort"])?;
+            return Err(Error::RebaseConflict(files));
+        }
         drop(lock);
         self.refresh()?;
         Ok(PullOutcome { commits })
+    }
+
+    /// Commits the upstream has that this machine doesn't, oldest first, as of the last fetch
+    /// (no network); empty with no upstream.
+    pub fn incoming(&self) -> Result<Vec<CommitInfo>> {
+        let branch = self.branch()?;
+        if self.upstream_remote(&branch)?.is_none() {
+            return Ok(Vec::new());
+        }
+        self.commits(&["HEAD..@{u}"])
     }
 
     fn branch(&self) -> Result<String> {
@@ -712,5 +749,109 @@ mod tests {
         let _held = StateLock::acquire(&fx.env, &ctx.state().repo.root_commit).unwrap();
 
         assert!(matches!(ctx.pull(), Err(Error::Locked { .. })));
+    }
+
+    #[test]
+    fn pull_rebase_puts_this_machines_commits_after_the_remotes() {
+        let (fx, hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(
+            &other,
+            "base/.zshrc",
+            "theirs\n",
+            "Capture 1 file from laptop\n\nMachine: laptop",
+        );
+        git(&other, &["push", "-q"]);
+        commit_file(
+            &fx.repo,
+            "base/.gitconfig",
+            "mine\n",
+            "Capture 1 file from mini\n\nMachine: mini",
+        );
+
+        let outcome = ctx.pull_rebase().unwrap();
+
+        assert_eq!(outcome.commits.len(), 1, "what came in");
+        assert_eq!(outcome.commits[0].machine.as_deref(), Some("laptop"));
+        let log = git(&fx.repo, &["log", "--format=%s", "-2"]);
+        assert_eq!(
+            log,
+            "Capture 1 file from mini\nCapture 1 file from laptop\n"
+        );
+        let message = git(&fx.repo, &["log", "--format=%B", "-1"]);
+        assert!(
+            message.contains("Machine: mini"),
+            "the trailer stays: {message}"
+        );
+        let counts = git(
+            &fx.repo,
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+        );
+        assert_eq!(counts.split_whitespace().collect::<Vec<_>>(), ["1", "0"]);
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
+            "theirs\n"
+        );
+    }
+
+    #[test]
+    fn pull_rebase_with_nothing_of_its_own_fast_forwards() {
+        let (fx, hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
+        git(&other, &["push", "-q"]);
+
+        let outcome = ctx.pull_rebase().unwrap();
+
+        assert_eq!(outcome.commits.len(), 1);
+        assert_eq!(
+            git(&fx.repo, &["rev-parse", "HEAD"]),
+            git(&hub, &["rev-parse", "main"])
+        );
+    }
+
+    #[test]
+    fn pull_rebase_that_conflicts_is_undone_and_names_the_files() {
+        let (fx, hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
+        git(&other, &["push", "-q"]);
+        commit_file(&fx.repo, "base/.zshrc", "mine\n", "mine");
+        let head = git(&fx.repo, &["rev-parse", "HEAD"]);
+
+        let err = ctx.pull_rebase().unwrap_err();
+
+        assert!(
+            matches!(&err, Error::RebaseConflict(files) if files == &["base/.zshrc".to_string()]),
+            "{err}"
+        );
+        assert_eq!(git(&fx.repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            git::repo_state(&fx.env, &fx.repo).unwrap(),
+            RepoState::Ready
+        );
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
+            "mine\n"
+        );
+    }
+
+    #[test]
+    fn incoming_lists_what_the_last_fetch_brought_and_never_fetches() {
+        let (fx, hub) = with_hub();
+        let ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
+        git(&other, &["push", "-q"]);
+        assert!(ctx.incoming().unwrap().is_empty(), "not fetched yet");
+
+        git(&fx.repo, &["fetch", "-q"]);
+
+        let incoming = ctx.incoming().unwrap();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].subject, "theirs");
     }
 }
