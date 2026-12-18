@@ -82,3 +82,47 @@ fn a_burst_read_at_once_refreshes_once() {
     assert!(live.due(start + ms(300)));
     assert!(!live.due(start + ms(600)), "nothing left over");
 }
+
+fn notice(kind: NoticeKind, text: &str) -> Notice {
+    Notice {
+        kind,
+        text: text.into(),
+        warning: None,
+    }
+}
+
+#[test]
+fn a_success_or_info_notice_clears_after_a_while() {
+    let start = Instant::now();
+    for kind in [NoticeKind::Done, NoticeKind::Info] {
+        let mut expiry = Expiry::default();
+        let done = notice(kind, "Captured 1 file.");
+        assert!(!expiry.due(Some(&done), start));
+        assert!(!expiry.due(Some(&done), start + NOTICE - ms(1)));
+        assert!(expiry.due(Some(&done), start + NOTICE));
+    }
+}
+
+#[test]
+fn a_new_notice_starts_its_own_time() {
+    let start = Instant::now();
+    let mut expiry = Expiry::default();
+    assert!(!expiry.due(Some(&notice(NoticeKind::Done, "one")), start));
+    let later = start + ms(5000);
+    assert!(!expiry.due(Some(&notice(NoticeKind::Done, "two")), later));
+    assert!(!expiry.due(Some(&notice(NoticeKind::Done, "two")), start + NOTICE));
+    assert!(expiry.due(Some(&notice(NoticeKind::Done, "two")), later + NOTICE));
+}
+
+#[test]
+fn an_error_stays_until_the_next_notice() {
+    let start = Instant::now();
+    let mut expiry = Expiry::default();
+    let failed = notice(
+        NoticeKind::Error,
+        "Another dotlens is working on this repo.",
+    );
+    assert!(!expiry.due(Some(&failed), start));
+    assert!(!expiry.due(Some(&failed), start + NOTICE * 10));
+    assert!(!expiry.due(None, start + NOTICE * 10));
+}

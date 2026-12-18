@@ -40,7 +40,7 @@ use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
 use app::{App, Data, Msg, Settings};
 use engine::{Engine, Handover};
-use live::Live;
+use live::{Expiry, Live};
 
 #[derive(Debug)]
 pub enum Error {
@@ -104,6 +104,7 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
             height: size.height,
         });
         let mut dirty = true;
+        let mut expiry = Expiry::default();
         while !app.quit {
             if dirty {
                 terminal.draw(|frame| ui::draw(&app, frame))?;
@@ -118,6 +119,10 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
             }
             if live.due(Instant::now()) {
                 app.update(Msg::Changed);
+                dirty = true;
+            }
+            if expiry.due(app.notice.as_ref(), Instant::now()) {
+                app.update(Msg::ClearNotice);
                 dirty = true;
             }
             engine.answer_all(&mut app, |handover| match handover {

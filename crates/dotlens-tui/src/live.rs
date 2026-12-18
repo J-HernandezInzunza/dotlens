@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use dotlens_core::WatchPlan;
 
+use crate::app::{Notice, NoticeKind};
+
 /// How long the disk stays quiet before the screen reads it again.
 pub(crate) const QUIET: Duration = Duration::from_millis(300);
 /// How often the loop looks for changes while nothing is waiting.
@@ -64,6 +66,34 @@ impl Live {
         match self.last {
             Some(last) => QUIET.saturating_sub(now.duration_since(last)),
             None => POLL,
+        }
+    }
+}
+
+/// How long a success or an info notice stays. Errors stay until the next notice.
+pub(crate) const NOTICE: Duration = Duration::from_secs(8);
+
+/// When the notice on screen came up, to clear it once it's old.
+#[derive(Default)]
+pub(crate) struct Expiry {
+    shown: Option<(Notice, Instant)>,
+}
+
+impl Expiry {
+    /// True when `notice`, the one on screen now, should be cleared.
+    pub(crate) fn due(&mut self, notice: Option<&Notice>, now: Instant) -> bool {
+        let Some(notice) = notice else {
+            self.shown = None;
+            return false;
+        };
+        match &self.shown {
+            Some((shown, since)) if shown == notice => {
+                notice.kind != NoticeKind::Error && now.duration_since(*since) >= NOTICE
+            }
+            _ => {
+                self.shown = Some((notice.clone(), now));
+                false
+            }
         }
     }
 }

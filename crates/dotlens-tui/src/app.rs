@@ -170,6 +170,8 @@ pub(crate) enum Msg {
     Changed,
     /// Something to say that changed nothing.
     Notice(Notice),
+    /// The notice has been up long enough.
+    ClearNotice,
     /// The backups an undo can put back, newest first.
     Backups(Result<Vec<Backup>, String>),
 }
@@ -393,6 +395,7 @@ impl App {
             // Never under a dialog: a plan on screen stays as it was shown.
             Msg::Changed => self.stale = true,
             Msg::Notice(notice) => self.notice = Some(notice),
+            Msg::ClearNotice => self.notice = None,
             Msg::Backups(backups) => self.backups(backups),
         }
         self.box_long_error();
