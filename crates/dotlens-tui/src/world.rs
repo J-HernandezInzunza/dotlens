@@ -29,6 +29,13 @@ impl World {
     /// mini tracks `files` (relative to home, with their contents), captures and pushes; laptop
     /// clones and restores, so both start in sync.
     pub(crate) fn new(files: &[(&str, &str)]) -> (World, Context, Context) {
+        let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+        World::tracking(files, &paths)
+    }
+
+    /// [`World::new`], with mini tracking `tracked` (files or folders, relative to home) rather
+    /// than each file.
+    pub(crate) fn tracking(files: &[(&str, &str)], tracked: &[&str]) -> (World, Context, Context) {
         let dir = TempDir::new().unwrap();
         let git = dir.path().join("isolated-git");
         fs::write(
@@ -59,8 +66,10 @@ impl World {
             profile(),
         )
         .unwrap();
-        for (path, _) in files {
-            mini.track(&home_path(path), &profile()).unwrap();
+        // As `dotlens track` does: with capture_on_track (the default), tracking captures.
+        for path in tracked {
+            let plan = mini.plan_track(&home_path(path), &profile()).unwrap();
+            mini.apply_track(plan).unwrap();
         }
         world.git_in(
             mini.repo(),
@@ -186,6 +195,15 @@ fn restore_all(ctx: &mut Context) {
         .collect();
     let plan = ctx.plan_restore(&picks).unwrap();
     ctx.apply_restore(plan).unwrap();
+}
+
+/// The machine with `capture_on_track` set as given in its config, loaded again.
+pub(crate) fn capture_on_track(ctx: Context, on: bool) -> Context {
+    let env = ctx.env().clone();
+    let mut config = dotlens_core::MachineConfig::load(&env).unwrap();
+    config.capture_on_track = on;
+    config.save(&env).unwrap();
+    Context::load(env).unwrap()
 }
 
 pub(crate) fn push(ctx: &Context) {

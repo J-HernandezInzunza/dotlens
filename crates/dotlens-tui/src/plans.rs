@@ -2,8 +2,8 @@
 //! what's left out and how to let it in, the commit, and what `enter` does.
 
 use dotlens_core::{
-    Action, BackupKind, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry, LeftOutReason,
-    MergeView, RestoreView, State, UndoView, Warning,
+    Action, BackupKind, CaptureEntry, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry,
+    LeftOutReason, MergeView, RestoreView, State, TrackWarning, UndoView, Warning,
 };
 use ratatui::text::{Line, Span};
 
@@ -75,33 +75,7 @@ pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machin
         lines.extend([prose(Line::styled(heading, bold().fg(p.capture))), blank()]);
     }
     for entry in &view.items {
-        let file = &entry.file;
-        let mut note = match (entry.action, &file.state) {
-            (Action::Track, _) => "new".to_string(),
-            (Action::CaptureDeletion, _) => "deleted here; removes it from the data repo".into(),
-            (Action::KeepLive, State::DeletedThere) => format!(
-                "deleted {}; puts {machine}'s copy back in the data repo",
-                on(file)
-            ),
-            (Action::KeepLive, State::MissingHere) => {
-                format!("new {}; removes it from the data repo", on(file))
-            }
-            (Action::KeepLive, _) => {
-                format!("keeps {machine}'s version over the change {}", on(file))
-            }
-            (_, State::ChangedHere { mode_only: true }) => "mode changed here".into(),
-            _ => "changed here".into(),
-        };
-        for warning in &entry.warnings {
-            match warning {
-                Warning::Large { bytes } => {
-                    note.push_str(&format!(", large ({} KiB)", bytes.div_ceil(1024)));
-                }
-                Warning::Binary => note.push_str(", binary"),
-            }
-        }
-        lines.push(item(p, file, note));
-        lines.extend(diff(p, &entry.diff));
+        lines.extend(capture_entry(p, entry, machine));
     }
     if let Some(manifest) = &view.manifest {
         lines.push(prose(Line::styled(
@@ -194,6 +168,141 @@ fn keep_mine_effect(view: &CaptureView, machine: &str) -> String {
         ));
     }
     text
+}
+
+/// A file a capture writes: what happens to it, then its diff.
+fn capture_entry(p: &Palette, entry: &CaptureEntry, machine: &str) -> Vec<PaneLine> {
+    let file = &entry.file;
+    let mut note = match (entry.action, &file.state) {
+        (Action::Track, _) => "new".to_string(),
+        (Action::CaptureDeletion, _) => "deleted here; removes it from the data repo".into(),
+        (Action::KeepLive, State::DeletedThere) => format!(
+            "deleted {}; puts {machine}'s copy back in the data repo",
+            on(file)
+        ),
+        (Action::KeepLive, State::MissingHere) => {
+            format!("new {}; removes it from the data repo", on(file))
+        }
+        (Action::KeepLive, _) => {
+            format!("keeps {machine}'s version over the change {}", on(file))
+        }
+        (_, State::ChangedHere { mode_only: true }) => "mode changed here".into(),
+        _ => "changed here".into(),
+    };
+    for warning in &entry.warnings {
+        match warning {
+            Warning::Large { bytes } => {
+                note.push_str(&format!(", large ({} KiB)", bytes.div_ceil(1024)));
+            }
+            Warning::Binary => note.push_str(", binary"),
+        }
+    }
+    let mut lines = vec![item(p, file, note)];
+    lines.extend(diff(p, &entry.diff));
+    lines
+}
+
+/// Undecided's choices: what's tracked, captured and ignored, the `dotlens.toml` change, and
+/// the one commit.
+pub(crate) fn choices(
+    p: &Palette,
+    view: &CaptureView,
+    tracks: &[HomePath],
+    warnings: &[TrackWarning],
+    chosen: usize,
+    capture_on_track: bool,
+    machine: &str,
+) -> Plan {
+    let mut lines = Vec::new();
+    let heading = |text: &str| prose(Line::styled(text.to_string(), bold().fg(p.capture)));
+    if !tracks.is_empty() {
+        lines.push(heading("Track:"));
+        lines.extend(tracks.iter().map(|path| cut(format!("  {path}"))));
+        if !capture_on_track {
+            lines.push(prose(Line::styled(
+                "capture_on_track = false: their files wait in Capture; capture them from there.",
+                fg(p.muted),
+            )));
+        }
+        lines.push(blank());
+    }
+    if !view.items.is_empty() {
+        lines.push(heading(if tracks.is_empty() && view.ignores.is_empty() {
+            "Capture:"
+        } else {
+            "Capture, in the same commit:"
+        }));
+        lines.push(blank());
+        for entry in &view.items {
+            lines.extend(capture_entry(p, entry, machine));
+        }
+    }
+    if !view.ignores.is_empty() {
+        lines.push(heading("Ignore on every machine:"));
+        for ignore in &view.ignores {
+            let mut spans = vec![Span::raw(format!("  {}", ignore.path))];
+            if !ignore.removed.is_empty() {
+                spans.push(Span::styled(
+                    format!(
+                        "  removes {} from the data repo",
+                        count(ignore.removed.len(), "file")
+                    ),
+                    fg(p.gone),
+                ));
+            }
+            lines.push(cut(Line::from(spans)));
+        }
+        lines.push(blank());
+    }
+    for warning in warnings {
+        lines.push(prose(Line::styled(track_warning(warning), fg(p.conflict))));
+        lines.push(blank());
+    }
+    if let Some(manifest) = &view.manifest {
+        lines.push(heading("In the data repo's dotlens.toml:"));
+        lines.extend(diff_lines(p, manifest, "    "));
+        lines.push(prose(Line::styled(
+            "    ! makes an exception · a leading / means at the folder's top",
+            fg(p.muted),
+        )));
+        lines.push(blank());
+    }
+    if !view.left_out.is_empty() {
+        lines.extend(left_out(p, "Left out:", &view.left_out));
+    }
+    lines.push(commit(p, &view.message));
+    let removes = view.ignores.iter().any(|ignore| !ignore.removed.is_empty());
+    Plan {
+        title: "Save choices".into(),
+        lines,
+        confirm: Some(Confirm::apply(
+            format!("save {}", count(chosen, "choice")),
+            removes,
+        )),
+        scroll: 0,
+    }
+}
+
+/// A track's warning, as the CLI words it.
+fn track_warning(warning: &TrackWarning) -> String {
+    match warning {
+        TrackWarning::MixedFile {
+            path,
+            holds,
+            safe_setup,
+        } => format!("{path} holds {holds}; {safe_setup}."),
+        TrackWarning::LinkOutsideHome { path, target } => format!(
+            "{path} links to {target}, outside home; it may not mean the same on another machine."
+        ),
+        TrackWarning::Scripts { path, scripts } => {
+            let names: Vec<String> = scripts.iter().map(|script| script.to_string()).collect();
+            format!(
+                "{path} holds {}: {}. Scripts sync as they are to every machine that uses this profile. Read them first.",
+                count(scripts.len(), "script"),
+                names.join(", ")
+            )
+        }
+    }
 }
 
 /// The confirm label for `n` files of which `deletes` delete: "restore 2 files", "restore 2 ·

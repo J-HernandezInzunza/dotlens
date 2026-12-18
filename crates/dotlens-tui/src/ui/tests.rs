@@ -300,3 +300,71 @@ fn the_undo_lists_hints_are_labelled_undo() {
         text_row(&terminal, 28)
     );
 }
+
+#[test]
+fn undecided_rows_show_what_is_chosen_folded_or_open() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    let key = |app: &mut App, c: char| {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ))
+    };
+    // keys.toml: track. themes/: ignore, then dawn.toml back to nothing.
+    for c in "4 jij ".chars() {
+        key(&mut app, c);
+    }
+    let terminal = screen(&app, 100, 30);
+    // The panels only: the right pane's title names a file too.
+    let rows: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y).chars().take(41).collect())
+        .collect();
+    let find = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
+            .clone()
+    };
+    assert!(find("╭ 4 Undecided").contains("· 2 chosen"), "{rows:#?}");
+    let keys = find("keys.toml");
+    assert!(
+        keys.starts_with("│+ ") && keys.contains("→ track"),
+        "{keys}"
+    );
+    let themes = find("themes/");
+    assert!(themes.starts_with("│± "), "{themes}");
+    assert!(
+        themes.contains("1 ignore"),
+        "the folder says what's chosen: {themes}"
+    );
+    let dusk = find("dusk.toml");
+    assert!(
+        dusk.starts_with("│× ") && dusk.contains("→ ignore"),
+        "{dusk}"
+    );
+    assert!(find("dawn.toml").contains(" new "), "dawn has no choice");
+    let x = keys.chars().position(|c| c == '+').unwrap() as u16;
+    let y = rows.iter().position(|r| r.contains("keys.toml")).unwrap() as u16;
+    assert_eq!(terminal.backend().buffer()[(x, y)].fg, app.palette.fresh);
+}
+
+#[test]
+fn a_tight_undecided_title_keeps_its_choices_and_drops_the_count() {
+    use dotlens_core::view::Choice;
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    for path in [
+        "~/.config/herdr/keys.toml",
+        "~/.config/herdr/themes/dawn.toml",
+    ] {
+        app.choices.insert(fixture::path(path), Choice::Track);
+    }
+    let terminal = screen(&app, 100, 30);
+    let title = (0..30)
+        .map(|y| text_row(&terminal, y))
+        .find(|r| r.contains("4 Undecided"))
+        .unwrap();
+    assert!(title.starts_with("╭ 4 Undecided · 2 chosen ─"), "{title}");
+}

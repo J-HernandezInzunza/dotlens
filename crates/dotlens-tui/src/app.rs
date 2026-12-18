@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotlens_core::view::{Suggested, Upstream};
+use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
     Action, BackupKind, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing,
-    MergeView, Overview, Pick, RepoState, RestoreView, Row, State, Theme, UndoView,
+    MergeView, Overview, Pick, ProfileName, RepoState, RestoreView, Row, State, Theme,
+    TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -173,6 +174,16 @@ pub(crate) enum Planned {
         /// The result came from the merge tool, just closed.
         from_tool: bool,
     },
+    /// Undecided's choices, planned as one commit.
+    Choices {
+        view: CaptureView,
+        /// The paths tracked, folders or files.
+        tracks: Vec<HomePath>,
+        warnings: Vec<TrackWarning>,
+        /// Files chosen, to track or to ignore.
+        chosen: usize,
+        capture_on_track: bool,
+    },
     /// What undoing a backup puts back; `at` is when it was made, as people read it.
     Undo {
         view: UndoView,
@@ -192,6 +203,12 @@ pub(crate) enum Planned {
 pub(crate) struct Write {
     pub kind: WriteKind,
     pub picks: Vec<Pick>,
+    /// Paths to track, each in its profile (choices only).
+    pub tracks: Vec<(HomePath, ProfileName)>,
+    /// Paths to ignore from now on (choices only).
+    pub ignores: Vec<HomePath>,
+    /// Files chosen to track and to ignore, for the notice (choices only).
+    pub chosen: (usize, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +217,8 @@ pub(crate) enum WriteKind {
     Restore,
     /// This machine's version over an incoming change: a capture.
     KeepMine,
+    /// Undecided's choices: tracks, captures and ignores in one commit.
+    Choices,
 }
 
 /// Engine work the screen needs; `run` does it and answers with a message.
@@ -241,6 +260,8 @@ pub(crate) struct App {
     pub offset: [usize; 4],
     /// Rows marked for the panel's action, by `Panel::index`: Capture and Restore only.
     pub marked: [BTreeSet<HomePath>; 4],
+    /// Undecided's choices per file, until saved.
+    pub choices: Choices,
     /// The pane's first line.
     pub diff_scroll: usize,
     /// The screen's size, for scrolling and hit testing.
@@ -267,6 +288,7 @@ impl App {
             selected: [0; 4],
             offset: [0; 4],
             marked: Default::default(),
+            choices: Choices::new(),
             diff_scroll: 0,
             area: Rect::new(0, 0, 100, 30),
             folded,
@@ -336,6 +358,24 @@ impl App {
                         warning: None,
                     });
                 }
+            }
+            Ok(Planned::Choices {
+                view,
+                tracks,
+                warnings,
+                chosen,
+                capture_on_track,
+            }) => {
+                let plan = plans::choices(
+                    &self.palette,
+                    &view,
+                    &tracks,
+                    &warnings,
+                    chosen,
+                    capture_on_track,
+                    &machine,
+                );
+                self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::Undo { view, at }) => {
                 self.dialog = Some(Dialog::Plan(plans::undo(
@@ -415,6 +455,9 @@ impl App {
                 .collect();
             self.marked[panel.index()].retain(|path| paths.contains(path));
         }
+        // Choices stay on files still waiting for one.
+        let waiting: BTreeSet<HomePath> = self.undecided_files().into_iter().collect();
+        self.choices.retain(|path, _| waiting.contains(path));
         self.off_deletions(self.focus);
         if !self.diff
             && self.len(self.focus) == 0
@@ -647,6 +690,20 @@ impl App {
             KeyCode::Char('K') => self.scroll_diff(-1),
             KeyCode::Esc if self.diff => self.diff = false,
             KeyCode::Esc => self.marked[self.focus.index()].clear(),
+            KeyCode::Char(' ') if !self.diff && self.focus == Panel::Undecided => {
+                self.cycle_choice()
+            }
+            KeyCode::Char('t') if !self.diff && self.focus == Panel::Undecided => {
+                self.choose(Some(Choice::Track))
+            }
+            KeyCode::Char('i') if !self.diff && self.focus == Panel::Undecided => {
+                self.choose(Some(Choice::Ignore))
+            }
+            KeyCode::Char('a') if !self.diff && self.focus == Panel::Undecided => self.choose_all(),
+            KeyCode::Char('s') if !self.diff && self.focus == Panel::Undecided => self.save(),
+            KeyCode::Char('c') if !self.diff && self.focus == Panel::Undecided => {
+                self.info("Choices here are saved with s.")
+            }
             KeyCode::Char(' ') if !self.diff => self.toggle_mark(),
             KeyCode::Char('a') if !self.diff => self.mark_all(),
             KeyCode::Char('c') if !self.diff && self.focus == Panel::Capture => {
@@ -730,6 +787,8 @@ impl App {
                     // A conflict has no restore default: restoring it takes the other version.
                     WriteKind::Restore => row.restore.or(Some(Action::TakeSnapshot)),
                     WriteKind::KeepMine => Some(Action::KeepLive),
+                    // Choices are saved with s, not picked from rows.
+                    WriteKind::Choices => None,
                 }?;
                 row.actions.contains(&action).then(|| Pick {
                     repo_path: row.file.repo_path.clone(),
@@ -738,8 +797,169 @@ impl App {
             })
             .collect();
         if !picks.is_empty() {
-            self.requests.push(Request::Plan(Write { kind, picks }));
+            self.requests.push(Request::Plan(Write {
+                kind,
+                picks,
+                tracks: Vec::new(),
+                ignores: Vec::new(),
+                chosen: (0, 0),
+            }));
         }
+    }
+
+    fn info(&mut self, text: &str) {
+        self.notice = Some(Notice {
+            kind: NoticeKind::Info,
+            text: text.into(),
+            warning: None,
+        });
+    }
+
+    /// The files an Undecided row stands for: itself, or every file in its folder.
+    fn row_files(&self, row: &UndecidedRow) -> Vec<HomePath> {
+        match *row {
+            UndecidedRow::File { row, .. } => vec![row.file.path.clone()],
+            UndecidedRow::Folder { group, .. } => self.data.overview.undecided[group]
+                .files
+                .iter()
+                .map(|row| row.file.path.clone())
+                .collect(),
+            UndecidedRow::Suggested { index, .. } => self.data.suggested[index].files.clone(),
+            UndecidedRow::SuggestedFile { path } => vec![path.clone()],
+        }
+    }
+
+    /// Every file waiting in Undecided: new ones, then suggested folders' files.
+    fn undecided_files(&self) -> Vec<HomePath> {
+        let new = self
+            .data
+            .overview
+            .undecided
+            .iter()
+            .flat_map(|group| &group.files);
+        new.map(|row| row.file.path.clone())
+            .chain(self.data.suggested.iter().flat_map(|s| s.files.clone()))
+            .collect()
+    }
+
+    /// The selected Undecided row's files.
+    fn selected_files(&self) -> Vec<HomePath> {
+        self.undecided_rows()
+            .get(self.selected[Panel::Undecided.index()])
+            .map_or(Vec::new(), |row| self.row_files(row))
+    }
+
+    /// Sets (or clears) the choice for every file of the selected row. The cursor stays.
+    fn choose(&mut self, choice: Option<Choice>) {
+        for path in self.selected_files() {
+            match choice {
+                Some(choice) => self.choices.insert(path, choice),
+                None => self.choices.remove(&path),
+            };
+        }
+    }
+
+    /// Track, then ignore, then nothing; a row with mixed choices starts over at track.
+    fn cycle_choice(&mut self) {
+        let files = self.selected_files();
+        let next = match ChoiceSummary::of(&files, &self.choices).mark() {
+            Mark::Track => Some(Choice::Ignore),
+            Mark::Ignore => None,
+            Mark::None | Mark::Mixed => Some(Choice::Track),
+        };
+        self.choose(next);
+    }
+
+    /// Every new file to track, or, when they all are already, no choices on them.
+    fn choose_all(&mut self) {
+        let new: Vec<HomePath> = self
+            .data
+            .overview
+            .undecided
+            .iter()
+            .flat_map(|group| &group.files)
+            .map(|row| row.file.path.clone())
+            .collect();
+        let all = new
+            .iter()
+            .all(|path| self.choices.get(path) == Some(&Choice::Track));
+        for path in &new {
+            if all {
+                self.choices.remove(path);
+            } else {
+                self.choices.insert(path.clone(), Choice::Track);
+            }
+        }
+        if all {
+            self.info("Cleared the choices on new files.");
+        } else {
+            let n = plans::count(new.len(), "new file");
+            self.info(&format!("Chose track for {n}."));
+        }
+    }
+
+    /// Asks for one plan for every choice: new files tracked are captured, folders whose files
+    /// are all ignored are ignored whole, suggested folders whose files are all tracked are
+    /// tracked whole (else file by file).
+    fn save(&mut self) {
+        if self.choices.is_empty() {
+            self.info("Nothing chosen yet: space chooses track or ignore.");
+            return;
+        }
+        let mut write = Write {
+            kind: WriteKind::Choices,
+            picks: Vec::new(),
+            tracks: Vec::new(),
+            ignores: Vec::new(),
+            chosen: (0, 0),
+        };
+        let choice = |path: &HomePath| self.choices.get(path).copied();
+        for group in &self.data.overview.undecided {
+            let paths: Vec<&HomePath> = group.files.iter().map(|row| &row.file.path).collect();
+            let summary = ChoiceSummary::of(paths.iter().copied(), &self.choices);
+            if let (Some(folder), Mark::Ignore) = (&group.folder, summary.mark()) {
+                write.ignores.push(folder.clone());
+                continue;
+            }
+            for row in &group.files {
+                match choice(&row.file.path) {
+                    Some(Choice::Track) => write.picks.push(Pick {
+                        repo_path: row.file.repo_path.clone(),
+                        action: Action::Track,
+                    }),
+                    Some(Choice::Ignore) => write.ignores.push(row.file.path.clone()),
+                    None => {}
+                }
+            }
+        }
+        for suggested in &self.data.suggested {
+            let profile = &suggested.profile;
+            match suggested.summary(&self.choices).mark() {
+                Mark::None => {}
+                Mark::Track => write
+                    .tracks
+                    .push((suggested.folder.clone(), profile.clone())),
+                Mark::Ignore => write.ignores.push(suggested.folder.clone()),
+                Mark::Mixed => {
+                    for path in &suggested.files {
+                        match choice(path) {
+                            Some(Choice::Track) => {
+                                write.tracks.push((path.clone(), profile.clone()))
+                            }
+                            Some(Choice::Ignore) => write.ignores.push(path.clone()),
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+        let tracked = self
+            .choices
+            .values()
+            .filter(|c| **c == Choice::Track)
+            .count();
+        write.chosen = (tracked, self.choices.len() - tracked);
+        self.requests.push(Request::Plan(write));
     }
 
     /// Asks git to merge the selected conflict, when its two sides can be merged.
@@ -1054,6 +1274,16 @@ impl App {
             .map(|(key, what)| (key, what.to_string()))
             .collect();
         let panel_keys = self.dialog.is_none() && self.tree.is_none() && !self.diff;
+        if panel_keys && self.focus == Panel::Undecided && self.len(Panel::Undecided) > 0 {
+            let choose = [
+                ("space", "choose"),
+                ("s", "review and save"),
+                ("a", "choose all"),
+                ("t", "track"),
+                ("i", "ignore"),
+            ];
+            hints.splice(0..0, choose.map(|(key, what)| (key, what.to_string())));
+        }
         if panel_keys && self.focus == Panel::Conflicts {
             let selected = self.selected[Panel::Conflicts.index()];
             if let Some(row) = self.rows(Panel::Conflicts).get(selected) {

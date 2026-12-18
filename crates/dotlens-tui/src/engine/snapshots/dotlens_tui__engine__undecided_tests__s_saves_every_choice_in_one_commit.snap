@@ -1,0 +1,44 @@
+---
+source: crates/dotlens-tui/src/engine/undecided_tests.rs
+expression: plan_text(&app)
+---
+Track:
+  ~/.claude/commands
+
+Capture, in the same commit:
+
+  ~/.claude/commands/review.md  new
+    @@ -0,0 +1 @@
+    +Review the diff.
+
+  ~/.claude/commands/ship.md  new
+    @@ -0,0 +1 @@
+    +Ship it.
+
+  ~/.config/herdr/keys.toml  new
+    @@ -0,0 +1 @@
+    +[keys]
+
+Ignore on every machine:
+  ~/.config/herdr/themes
+
+In the data repo's dotlens.toml:
+    @@ -6,12 +6,12 @@
+     profile = "base"
+     target = "~/.config/herdr"
+     include = [] # empty: everything in the folder
+    -ignore = []
+    +ignore = ["/themes/"]
+
+     [[entry]]
+     profile = "base"
+     target = "~/.claude"
+     recipe = { name = "claude", version = 1 } # lists from the claude recipe; see it with `dotlens rules claude`
+     include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
+    -added = []
+    +added = ["commands/"]
+     ignore = ["skills/synced/"]
+    ! makes an exception · a leading / means at the folder's top
+
+One commit: Track ~/.claude/commands in base; capture 3 files from mini; ignore
+~/.config/herdr/themes

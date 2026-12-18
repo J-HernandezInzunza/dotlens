@@ -55,6 +55,12 @@ enum Pending {
         kind: BackupKind,
         at: String,
     },
+    Choices {
+        plan: CapturePlan,
+        /// Files chosen to track and to ignore.
+        chosen: (usize, usize),
+        left_out: Option<String>,
+    },
 }
 
 impl<'a> Engine<'a> {
@@ -261,6 +267,23 @@ impl<'a> Engine<'a> {
                 });
                 Ok(Planned::Capture(view, kind))
             }
+            WriteKind::Choices => {
+                let planned = self
+                    .ctx
+                    .plan_choices(&write.tracks, &write.picks, &write.ignores)?;
+                self.pending = Some(Pending::Choices {
+                    plan: planned.plan,
+                    chosen: write.chosen,
+                    left_out: left_out(&planned.view),
+                });
+                Ok(Planned::Choices {
+                    view: planned.view,
+                    tracks: write.tracks.into_iter().map(|(path, _)| path).collect(),
+                    warnings: planned.warnings,
+                    chosen: write.chosen.0 + write.chosen.1,
+                    capture_on_track: self.ctx.config().capture_on_track,
+                })
+            }
             WriteKind::Restore => {
                 let plan = self.ctx.plan_restore(&write.picks)?;
                 let view = RestoreView::new(self.ctx, &plan, &status)?;
@@ -329,6 +352,15 @@ impl<'a> Engine<'a> {
                     warning: None,
                 }
             }),
+            Pending::Choices {
+                plan,
+                chosen: (tracked, ignored),
+                left_out,
+            } => self.ctx.apply_capture(plan).map(|outcome| Notice {
+                kind: NoticeKind::Done,
+                text: saved(tracked, ignored, outcome.captured.len()),
+                warning: left_out,
+            }),
             Pending::Undo { id, kind, at } => self.ctx.undo_restore(&id).map(|undone| Notice {
                 kind: NoticeKind::Done,
                 text: format!(
@@ -356,6 +388,31 @@ impl<'a> Engine<'a> {
             },
         }
     }
+}
+
+/// What saving choices did: "Tracked and captured 3 files, ignoring 2 on every machine.",
+/// "Tracked 2 files; they wait in Capture."
+fn saved(tracked: usize, ignored: usize, captured: usize) -> String {
+    let mut parts = Vec::new();
+    if tracked > 0 {
+        let files = count(tracked, "file");
+        parts.push(if captured >= tracked {
+            format!("Tracked and captured {files}")
+        } else if captured == 0 {
+            format!("Tracked {files}; they wait in Capture")
+        } else {
+            format!("Tracked {files} and captured {captured}; the rest wait in Capture")
+        });
+    }
+    if ignored > 0 {
+        let lead = if parts.is_empty() {
+            "Ignoring"
+        } else {
+            "ignoring"
+        };
+        parts.push(format!("{lead} {ignored} on every machine"));
+    }
+    format!("{}.", parts.join(", "))
 }
 
 fn error(text: String) -> Notice {
@@ -390,3 +447,5 @@ fn left_out(view: &CaptureView) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod undecided_tests;

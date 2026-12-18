@@ -322,9 +322,19 @@ fn hints_name_only_keys_that_work_here() {
         ]
     );
     press(&mut app, "4j");
-    assert_eq!(hints(&app), [("enter", "hide files")]);
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("s", "review and save"),
+            ("a", "choose all"),
+            ("t", "track"),
+            ("i", "ignore"),
+            ("enter", "hide files")
+        ]
+    );
     app.update(key(KeyCode::Enter));
-    assert_eq!(hints(&app), [("enter", "show files")]);
+    assert_eq!(hints(&app).last(), Some(&("enter", "show files")));
     press(&mut app, "0");
     assert_eq!(
         hints(&app),

@@ -2,6 +2,7 @@
 //! two rows of key hints. Reads the state; never changes it.
 
 use dotlens_core::view::Upstream;
+use dotlens_core::view::{Choice, ChoiceSummary, Mark};
 use dotlens_core::{Row, State};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -178,15 +179,29 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             }
             _ => app.len(panel).to_string(),
         };
-        let marked = match app.marked[panel.index()].len() {
-            0 => String::new(),
-            n => format!(" · {n} marked"),
+        let marked = match (panel, app.marked[panel.index()].len(), app.choices.len()) {
+            (Panel::Undecided, _, 0) => String::new(),
+            (Panel::Undecided, _, n) => format!(" · {n} chosen"),
+            (_, 0, _) => String::new(),
+            (_, n, _) => format!(" · {n} marked"),
         };
-        let title = format!(
-            " {} {} ({count}){marked} ",
-            panel.index() + 1,
-            panel.title()
-        );
+        let title = |count: &str| {
+            format!(
+                " {} {} ({count}){marked} ",
+                panel.index() + 1,
+                panel.title()
+            )
+        };
+        let mut title = title(&count);
+        // Tight with choices made: Undecided's count loses its detail so "· N chosen" shows.
+        // Without choices the detail stays (a bare count read as unclear), cut if need be.
+        if panel == Panel::Undecided
+            && !marked.is_empty()
+            && title.chars().count() + 2 > rect.width as usize
+        {
+            // "(3)" beside "4 chosen" would mix rows with files.
+            title = format!(" {} {}{marked} ", panel.index() + 1, panel.title());
+        }
         let len = app.len(panel);
         let inner = layout::inner(rect);
         let visible = inner.height as usize;
@@ -342,54 +357,109 @@ fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
         path.rsplit('/').next().unwrap_or(&path).to_string()
     };
     const INSIDE: &str = "    ";
-    let (prefix, label, note, short, note_color) = match *row {
-        UndecidedRow::File { row, inside: true } => (
-            INSIDE,
-            name(&row.file.path),
-            "new".into(),
-            "new".into(),
-            p.muted,
-        ),
-        UndecidedRow::File { row, inside: false } => (
-            "",
-            row.file.path.to_string(),
-            "new".into(),
-            "new".into(),
-            p.muted,
+    // A file's choice, as its note.
+    let file_note = |path: &dotlens_core::HomePath, otherwise: &str, color: Color| match app
+        .choices
+        .get(path)
+    {
+        Some(Choice::Track) => ("→ track".to_string(), p.mark),
+        Some(Choice::Ignore) => ("→ ignore".to_string(), p.mark),
+        None => (otherwise.to_string(), color),
+    };
+    // A folder's choices, so they show folded too: "1 track · 1 ignore · 2 new".
+    let folder_note = |summary: ChoiceSummary, open_word: &str, unchosen: (String, Color)| {
+        if summary.mark() == Mark::None {
+            return unchosen;
+        }
+        let parts: Vec<String> = [
+            (summary.track, "track"),
+            (summary.ignore, "ignore"),
+            (summary.open, open_word),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        let color = match summary.mark() {
+            Mark::Track => p.fresh,
+            Mark::Ignore => p.gone,
+            _ => p.mark,
+        };
+        (parts.join(" · "), color)
+    };
+    let files = |paths: Vec<&dotlens_core::HomePath>| ChoiceSummary::of(paths, &app.choices);
+    let (prefix, label, (note, note_color), summary) = match *row {
+        UndecidedRow::File { row, inside } => (
+            if inside { INSIDE } else { "" },
+            if inside {
+                name(&row.file.path)
+            } else {
+                row.file.path.to_string()
+            },
+            file_note(&row.file.path, "new", p.muted),
+            files(vec![&row.file.path]),
         ),
         UndecidedRow::Folder { group, open } => {
             let group = &app.data.overview.undecided[group];
             let folder = group.folder.as_ref().expect("a folder group");
-            let note = format!("{} new", group.files.len());
+            let summary = files(group.files.iter().map(|row| &row.file.path).collect());
             (
                 fold(open),
                 format!("{folder}/"),
-                note.clone(),
-                note,
-                p.fresh,
+                folder_note(
+                    summary,
+                    "new",
+                    (format!("{} new", group.files.len()), p.fresh),
+                ),
+                summary,
             )
         }
         UndecidedRow::Suggested { index, open } => {
             let suggested = &app.data.suggested[index];
+            let summary = files(suggested.files.iter().collect());
             (
                 fold(open),
                 format!("{}/", suggested.folder),
-                format!("{} files · suggested", suggested.files.len()),
-                "suggested".into(),
-                p.muted,
+                folder_note(
+                    summary,
+                    "suggested",
+                    (
+                        format!("{} files · suggested", suggested.files.len()),
+                        p.muted,
+                    ),
+                ),
+                summary,
             )
         }
         UndecidedRow::SuggestedFile { path } => (
             INSIDE,
             name(path),
-            "suggested".into(),
-            "suggested".into(),
-            p.muted,
+            file_note(path, "suggested", p.muted),
+            files(vec![path]),
         ),
     };
+    // + all chosen to track, × all to ignore, ± a mix.
+    let (lead, lead_color) = match summary.mark() {
+        Mark::None => ("  ", p.mark),
+        Mark::Track => ("+ ", p.fresh),
+        Mark::Ignore => ("× ", p.gone),
+        Mark::Mixed => ("± ", p.mark),
+    };
+    // Tight: a file keeps its choice; a folder keeps what's chosen and drops what isn't.
+    let short = match summary.mark() {
+        Mark::Track => "→ track".to_string(),
+        Mark::Ignore => "→ ignore".to_string(),
+        Mark::Mixed => [(summary.track, "track"), (summary.ignore, "ignore")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        Mark::None => note.split(" · ").last().unwrap_or(&note).to_string(),
+    };
     RowText {
-        lead: "  ",
-        lead_color: p.mark,
+        lead,
+        lead_color,
         prefix,
         label,
         note,

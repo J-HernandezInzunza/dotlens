@@ -30,7 +30,7 @@ fn scenario() -> (World, Context, Context) {
     (world, mini, laptop)
 }
 
-fn plan(app: &App) -> &dialog::Plan {
+pub(super) fn plan(app: &App) -> &dialog::Plan {
     match &app.dialog {
         Some(Dialog::Plan(plan)) => plan,
         other => panic!("no plan open: {other:?}"),
@@ -38,7 +38,7 @@ fn plan(app: &App) -> &dialog::Plan {
 }
 
 /// The plan's text at the width a 100-column screen gives it.
-fn plan_text(app: &App) -> String {
+pub(super) fn plan_text(app: &App) -> String {
     let place = dialog::place(app, app.area).unwrap();
     dialog::lines(app, place.body.width)
         .iter()
@@ -47,7 +47,7 @@ fn plan_text(app: &App) -> String {
         .join("\n")
 }
 
-fn confirm(app: &App) -> Option<(&str, bool)> {
+pub(super) fn confirm(app: &App) -> Option<(&str, bool)> {
     plan(app)
         .confirm
         .as_ref()
@@ -61,7 +61,7 @@ fn paths(app: &App, panel: Panel) -> Vec<String> {
         .collect()
 }
 
-fn notice(app: &App) -> (NoticeKind, String) {
+pub(super) fn notice(app: &App) -> (NoticeKind, String) {
     let notice = app.notice.as_ref().expect("a notice");
     (notice.kind, notice.text.clone())
 }

@@ -276,10 +276,22 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         ),
         (
             "Undecided",
-            vec![(
-                "enter on a folder",
-                "show or hide its files (suggested folders too)",
-            )],
+            vec![
+                (
+                    "space",
+                    "choose: track, then ignore, then nothing; on a folder, every file in it",
+                ),
+                ("t / i", "choose track / ignore"),
+                ("a", "choose track for every new file; again to clear"),
+                (
+                    "s",
+                    "review and save every choice, in one commit (with capture_on_track, tracked files are captured in it)",
+                ),
+                (
+                    "enter on a folder",
+                    "show or hide its files (suggested folders too)",
+                ),
+            ],
         ),
         (
             "Track more (+)",
@@ -312,6 +324,14 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("click", "select a row and focus its panel"),
                 ("click a folder again", "show or hide its files"),
                 ("wheel", "scroll what's under the pointer"),
+            ],
+        ),
+        (
+            "Marks",
+            vec![
+                ("●", "marked for the panel's action"),
+                ("+  ×", "chosen to track / to ignore"),
+                ("±", "a mix of choices inside this folder"),
             ],
         ),
         ("App", vec![("?", "this list"), ("q", "quit")]),
