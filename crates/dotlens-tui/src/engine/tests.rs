@@ -347,7 +347,7 @@ fn conflict_hints_name_both_machines() {
     assert_eq!(
         crate::app::tests::hints(&app),
         [
-            ("c", "capture mini's"),
+            ("c", "keep mini's"),
             ("a", "apply laptop's"),
             ("m", "merge both"),
             ("enter", "view diff")

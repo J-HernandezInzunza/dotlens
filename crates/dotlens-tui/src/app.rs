@@ -1722,7 +1722,7 @@ impl App {
                     .as_deref()
                     .map_or("the repo's".to_string(), |m| format!("{m}'s"));
                 let mut actions = vec![
-                    ("c", format!("capture {machine}'s")),
+                    ("c", format!("keep {machine}'s")),
                     ("a", format!("apply {other}")),
                 ];
                 if row.actions.contains(&Action::Merge) {

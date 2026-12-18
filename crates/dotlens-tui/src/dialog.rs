@@ -284,7 +284,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         (
             "Conflicts",
             vec![
-                ("c", "capture this machine's version"),
+                ("c", "keep this machine's version"),
                 ("a", "apply the other machine's version"),
                 (
                     "m",
