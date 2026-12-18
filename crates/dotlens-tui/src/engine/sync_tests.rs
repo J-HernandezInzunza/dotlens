@@ -61,7 +61,7 @@ fn shift_p_shows_what_a_push_sends_then_pushes_it() {
     );
     assert_eq!(app.dialog, None);
     assert_eq!(app.data.upstream.map(|up| up.ahead), Some(0));
-    assert_eq!(hub_subjects(&world)[0], "Capture 1 file from mini");
+    assert_eq!(hub_subjects(&world)[0], "Capture `~/.zshrc` from mini");
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn a_push_behind_the_remote_offers_to_go_after_it_then_pushes() {
         text.contains("origin/main has 1 commit this machine doesn't: laptop's, coming in first."),
         "{text}"
     );
-    assert!(text.contains("Capture 1 file from laptop"), "{text}");
+    assert!(text.contains("Capture `~/.gitconfig` from laptop"), "{text}");
 
     // The rebase, then the push plan again, now with nothing behind.
     keys(&mut app, &mut engine, "⏎");
@@ -156,7 +156,7 @@ fn a_push_behind_the_remote_offers_to_go_after_it_then_pushes() {
     keys(&mut app, &mut engine, "⏎");
     assert_eq!(
         hub_subjects(&world)[..2],
-        ["Capture 1 file from mini", "Capture 1 file from laptop"]
+        ["Capture `~/.zshrc` from mini", "Capture `~/.gitconfig` from laptop"]
     );
 }
 

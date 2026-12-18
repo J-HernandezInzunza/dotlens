@@ -99,5 +99,5 @@ expression: "CaptureView::new(&ctx, &plan, &status).unwrap()"
   "ignores": [],
   "untracks": [],
   "manifest": null,
-  "message": "Capture 1 file from test-mac\n\n- base/.config/app/rc\n\nMachine: test-mac\n"
+  "message": "Capture `~/.config/app/rc` from test-mac\n\n- base/.config/app/rc\n\nMachine: test-mac\n"
 }

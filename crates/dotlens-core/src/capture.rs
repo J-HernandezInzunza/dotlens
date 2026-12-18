@@ -495,9 +495,8 @@ const CAPTURE_ACTIONS: [Action; 4] = [
     Action::KeepLive,
 ];
 
-/// Names every decision: the files captured and the paths ignored.
 /// Names every decision: "Track ~/a in base; capture 2 files from mini; keep mini's version of
-/// ~/d; ignore ~/b, ~/c". `tracks`
+/// `~/d`; ignore ~/b, ~/c". `tracks`
 /// are the subjects of manifest changes made first ("Track ~/a in base", "Stop tracking ~/b
 /// in base").
 fn commit_message(
@@ -511,15 +510,15 @@ fn commit_message(
     let (kept, captured): (Vec<&CaptureItem>, Vec<&CaptureItem>) = items
         .iter()
         .partition(|item| item.action == Action::KeepLive);
-    if !captured.is_empty() {
-        parts.push(format!(
-            "capture {} from {machine}",
-            file_count(captured.len())
-        ));
+    // One file is named, in backticks; more are counted (the body lists them).
+    match captured.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("capture `{}` from {machine}", one.path)),
+        all => parts.push(format!("capture {} from {machine}", file_count(all.len()))),
     }
     match kept.as_slice() {
         [] => {}
-        [one] => parts.push(format!("keep {machine}'s version of {}", one.path)),
+        [one] => parts.push(format!("keep {machine}'s version of `{}`", one.path)),
         all => parts.push(format!(
             "keep {machine}'s version of {}",
             file_count(all.len())
@@ -738,7 +737,7 @@ target = "~/.config/app"
         );
         assert_eq!(
             git(&f.repo, &["log", "-1", "--format=%B"]),
-            "Capture 1 file from test-mac; ignore ~/.config/app/new, ~/.config/app/scratch.toml\n\n- base/.config/app/a\n\nMachine: test-mac\n\n"
+            "Capture `~/.config/app/a` from test-mac; ignore ~/.config/app/new, ~/.config/app/scratch.toml\n\n- base/.config/app/a\n\nMachine: test-mac\n\n"
         );
         let entry = crate::Manifest::load(&f.repo).unwrap().entries.remove(0);
         assert_eq!(entry.ignore, ["/new/", "/scratch.toml"]);
@@ -816,6 +815,19 @@ target = "~/.config/app"
     }
 
     #[test]
+    fn a_commit_of_one_file_names_it_in_backticks() {
+        let f = setup();
+        f.live(".config/app/a", "a");
+
+        let plan = ctx(&f).plan_capture(&[pick("a", Action::Track)]).unwrap();
+
+        assert_eq!(
+            plan.message,
+            "Capture `~/.config/app/a` from test-mac\n\n- base/.config/app/a\n\nMachine: test-mac\n"
+        );
+    }
+
+    #[test]
     fn a_captured_deletion_removes_the_snapshot() {
         let f = setup();
         f.live(".config/app/a", "one");
@@ -875,7 +887,7 @@ target = "~/.config/app"
         f.base("base/.config/app/a", Some("mine"))
             .live(".config/app/a", "mine");
         capture(&f, &[pick("a", Action::KeepLive)]);
-        assert_eq!(subject(&f), "Keep test-mac's version of ~/.config/app/a");
+        assert_eq!(subject(&f), "Keep test-mac's version of `~/.config/app/a`");
 
         let f = setup();
         commit_snapshot(&f, "a", "theirs");
@@ -895,7 +907,7 @@ target = "~/.config/app"
         );
         assert_eq!(
             subject(&f),
-            "Capture 1 file from test-mac; keep test-mac's version of 2 files"
+            "Capture `~/.config/app/c` from test-mac; keep test-mac's version of 2 files"
         );
     }
 

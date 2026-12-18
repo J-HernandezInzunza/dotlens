@@ -83,7 +83,7 @@ fn c_captures_the_selected_file_after_showing_the_plan() {
         snapshot(&mini, ".gitconfig").as_deref(),
         Some("[user]\n\tname = Mini Me\n")
     );
-    assert_eq!(world.subjects(&mini)[0], "Capture 1 file from mini");
+    assert_eq!(world.subjects(&mini)[0], "Capture `~/.gitconfig` from mini");
     assert_eq!(notice(&app), (NoticeKind::Done, "Captured 1 file.".into()));
     assert!(paths(&app, Panel::Capture).is_empty());
     assert_eq!(
@@ -207,7 +207,7 @@ fn c_in_apply_keeps_this_machines_version() {
     drop(engine);
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
     assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
-    assert_eq!(world.subjects(&mini)[0], "Keep mini's version of ~/.zshrc");
+    assert_eq!(world.subjects(&mini)[0], "Keep mini's version of `~/.zshrc`");
     assert_eq!(
         notice(&app),
         (NoticeKind::Done, "Kept mini's version of ~/.zshrc.".into())

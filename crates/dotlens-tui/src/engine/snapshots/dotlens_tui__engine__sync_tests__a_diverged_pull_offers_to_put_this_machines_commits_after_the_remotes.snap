@@ -7,5 +7,5 @@ Enter puts mini's commit after the remote's, as git's rebase does: your config f
 merged, and if both machines changed the same file it stops and changes nothing.
 
 Coming in:
-  <commit>  Capture 1 file from laptop  today 05:46
+  <commit>  Capture `~/.zshrc` from laptop  today 05:46
            ~/.zshrc

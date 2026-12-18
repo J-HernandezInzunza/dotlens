@@ -3,7 +3,7 @@ source: crates/dotlens/tests/sync.rs
 expression: out
 ---
 Pulled 1 commit:
-  b00762c  Capture 1 file from laptop
+  33cafe4  Capture `~/.zshrc` from laptop
 This machine's commit now comes after them; share with `dotlens push`.
 
 Data repo ~/dotfiles · machine mini · profiles base
