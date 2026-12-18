@@ -1,0 +1,31 @@
+# Demos
+
+Short recordings of dotlens, made with [VHS](https://github.com/charmbracelet/vhs). Each one runs
+in a fresh world of two throwaway machines, `mini` and `laptop`, in sync through a local repo
+that stands in for the remote. Nothing touches your own config.
+
+```sh
+brew install vhs
+sh demos/record.sh                   # every demo, into target/demos/
+sh demos/record.sh intro             # one
+sh demos/record.sh -o assets intro tour   # the README's copies
+```
+
+| Demo | Shows |
+| --- | --- |
+| `intro` | A change captured and pushed on mini, then pulled and applied on laptop |
+| `daily` | laptop brings in mini's change and shares its own |
+| `conflict` | A file changed on both machines, merged in one step |
+| `live` | The view refreshing while an app rewrites its config |
+| `secret` | A token held back from the data repo, with how to allow it |
+| `tour` | The whole loop on one machine: capture, push past the other machine's commit, apply, merge |
+
+## Adding one
+
+Make a folder with two files:
+
+- `setup.sh`: what's changed where, on top of the shared world (`lib.sh`). `put <machine> <path>
+  <contents>` writes a file in a machine's home; `mini …` and `laptop …` run dotlens there.
+- `demo.tape`: the keys, in VHS's tape language. It starts hidden: type `on mini` (or `on
+  laptop`), press `Enter`, then `Show`. Switch machines the same way, inside `Hide` and `Show`.
+  `@SANDBOX@` stands for the world's folder. The window, theme and pace are in `settings.tape`.

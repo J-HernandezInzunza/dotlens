@@ -11,6 +11,8 @@ dotlens keeps config files in sync across your machines through a git repo you o
 files, it doesn't link them, and it shows you every change as a diff before it writes anything,
 on this machine or in the repo.
 
+![A change to ~/.gitconfig captured and pushed on mini, then pulled and applied on laptop](assets/intro.gif)
+
 ```
 $ dotlens status
 Data repo ~/dotfiles · machine mini · profiles base
@@ -73,6 +75,8 @@ dotlens apply                # shows what lands here, backs up, writes
 ```
 
 ## The full-screen view
+
+![Capture a change, push it past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
 
 Run `dotlens` with no arguments, on a machine that's set up, to open it. Four panels hold what
 needs you, and the selected file's diff sits beside them:
