@@ -7,7 +7,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::capture::{CaptureItem, CapturePlan, Pick, file_count, file_lines, record_adopts};
+use crate::capture::{
+    CaptureItem, CapturePlan, Pick, StartFrom, file_count, file_lines, record_adopts,
+};
 use crate::commit::Change;
 use crate::compare::{Action, State};
 use crate::content::{Content, read_live};
@@ -92,6 +94,19 @@ impl TrackPlan {
     pub fn capture(&self) -> Option<&CaptureView> {
         self.capture.as_ref().map(|(_, view)| view)
     }
+}
+
+/// Several track, capture and ignore choices planned as one commit; see
+/// [`Context::plan_choices`].
+#[derive(Debug, Clone)]
+pub struct ChoicesPlan {
+    /// Applied with [`Context::apply_capture`].
+    pub plan: CapturePlan,
+    /// The files, diffs, ignores, `dotlens.toml` change and message, against the manifest as it
+    /// will be.
+    pub view: CaptureView,
+    /// What the tracked paths hold that's worth knowing first: scripts, mixed files.
+    pub warnings: Vec<TrackWarning>,
 }
 
 /// What untracking an entry will do, for the frontend to show before applying. Read-only
@@ -245,6 +260,71 @@ impl Context {
             capture,
             manifest,
         })
+    }
+
+    /// Several choices in one commit: tracks each of `tracks` as [`Context::track`] would (each
+    /// building on the ones before), captures `picks` and, with `capture_on_track`, the new
+    /// files the tracks add, and ignores `ignores` from now on. Reads only; apply the plan with
+    /// [`Context::apply_capture`].
+    pub fn plan_choices(
+        &self,
+        tracks: &[(HomePath, ProfileName)],
+        picks: &[Pick],
+        ignores: &[HomePath],
+    ) -> Result<ChoicesPlan> {
+        let mut text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let mut after = self.with_manifest(self.manifest.clone());
+        let mut subjects = Vec::new();
+        let mut warnings = Vec::new();
+        for (target, profile) in tracks {
+            let change = after.change_for(&text, target, profile)?;
+            text = change.text;
+            after.manifest = change.manifest;
+            subjects.push(change.subject);
+            warnings.extend(change.warnings);
+        }
+        let status = after.status()?;
+        let mut all = picks.to_vec();
+        if self.config.capture_on_track {
+            let added = status
+                .files
+                .iter()
+                .filter(|file| file.state == State::Untracked)
+                .filter(|file| {
+                    tracks
+                        .iter()
+                        .any(|(target, _)| *target == file.path || target.contains(&file.path))
+                })
+                .filter(|file| !picks.iter().any(|pick| pick.repo_path == file.repo_path))
+                .map(|file| Pick {
+                    repo_path: file.repo_path.clone(),
+                    action: Action::Track,
+                });
+            all.extend(added.collect::<Vec<_>>());
+        }
+        let base = StartFrom {
+            text,
+            tracks: &subjects,
+        };
+        let plan = after.plan_capture_on(&status, &all, ignores, base)?;
+        let view = CaptureView::new(&after, &plan, &status)?;
+        Ok(ChoicesPlan {
+            plan,
+            view,
+            warnings,
+        })
+    }
+
+    /// This machine's context with `manifest` in place of the repo's, for planning against a
+    /// manifest not written yet.
+    fn with_manifest(&self, manifest: Manifest) -> Context {
+        Context {
+            env: self.env.clone(),
+            config: self.config.clone(),
+            manifest,
+            repo: self.repo.clone(),
+            state: self.state.clone(),
+        }
     }
 
     /// `dotlens.toml` as tracking commits it: the change, and the captured files' `[modes]`
@@ -1583,6 +1663,135 @@ include = ["settings.json", "old.json"]
         let app = entry_text(&f, "~/.config/app");
         assert!(app.contains("include = [] # empty"), "{app}");
         assert!(app.contains("ignore = [\"/b.toml\"]"), "{app}");
+    }
+
+    fn pick_track(repo_path: &str) -> Pick {
+        Pick {
+            repo_path: repo_path.to_string(),
+            action: Action::Track,
+        }
+    }
+
+    #[test]
+    fn choices_track_capture_and_ignore_in_one_commit() {
+        let f = pi_tracked();
+        f.live(".config/app/new.conf", "new")
+            .live(".config/app/skip.conf", "skip");
+        let commits = git(&f.repo, &["rev-list", "--count", "HEAD"]);
+        let mut ctx = ctx(&f);
+
+        let planned = ctx
+            .plan_choices(
+                &[(home("~/.pi/agent/themes"), profile("base"))],
+                &[pick_track("base/.config/app/new.conf")],
+                &[home("~/.config/app/skip.conf")],
+            )
+            .unwrap();
+        let paths: Vec<&str> = planned
+            .view
+            .items
+            .iter()
+            .map(|item| item.file.repo_path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "base/.config/app/new.conf",
+                "base/.pi/agent/themes/dark.json"
+            ]
+        );
+        assert!(
+            planned.view.manifest.is_some(),
+            "the plan shows dotlens.toml"
+        );
+        ctx.apply_capture(planned.plan).unwrap();
+
+        let count = |c: &str| c.trim().parse::<usize>().unwrap();
+        assert_eq!(
+            count(&git(&f.repo, &["rev-list", "--count", "HEAD"])),
+            count(&commits) + 1,
+            "one commit"
+        );
+        let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            subject.trim(),
+            "Track ~/.pi/agent/themes in base; capture 2 files from test-mac; ignore ~/.config/app/skip.conf"
+        );
+        let manifest = Manifest::load(&f.repo).unwrap();
+        let pi = manifest
+            .entries
+            .iter()
+            .find(|e| e.recipe.is_some())
+            .unwrap();
+        assert_eq!(pi.added, ["themes/"]);
+        let app = &manifest.entries[0];
+        assert_eq!(app.ignore, ["/skip.conf"]);
+        let status = f.status();
+        assert!(matches!(
+            status[".config/app/new.conf"],
+            State::Clean { .. }
+        ));
+        assert!(matches!(
+            status[".pi/agent/themes/dark.json"],
+            State::Clean { .. }
+        ));
+        assert!(!status.contains_key(".config/app/skip.conf"));
+    }
+
+    #[test]
+    fn choices_chain_one_track_on_another() {
+        let f = pi_tracked();
+        let mut ctx = ctx(&f);
+
+        let planned = ctx
+            .plan_choices(
+                &[
+                    (home("~/.pi/agent/themes"), profile("base")),
+                    (home("~/.pi/agent/skills"), profile("base")),
+                ],
+                &[],
+                &[],
+            )
+            .unwrap();
+        ctx.apply_capture(planned.plan).unwrap();
+
+        let manifest = Manifest::load(&f.repo).unwrap();
+        let pi = manifest
+            .entries
+            .iter()
+            .find(|e| e.recipe.is_some())
+            .unwrap();
+        assert_eq!(pi.added, ["themes/", "skills/"]);
+    }
+
+    #[test]
+    fn choices_with_capture_on_track_off_capture_only_the_picks() {
+        let f = pi_tracked();
+        f.live(".config/app/new.conf", "new");
+        let mut ctx = ctx(&f);
+        ctx.config.capture_on_track = false;
+
+        let planned = ctx
+            .plan_choices(
+                &[(home("~/.pi/agent/themes"), profile("base"))],
+                &[pick_track("base/.config/app/new.conf")],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(planned.view.items.len(), 1);
+        ctx.apply_capture(planned.plan).unwrap();
+
+        let status = f.status();
+        assert!(matches!(
+            status[".config/app/new.conf"],
+            State::Clean { .. }
+        ));
+        assert_eq!(status[".pi/agent/themes/dark.json"], State::Untracked);
+        let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            subject.trim(),
+            "Track ~/.pi/agent/themes in base; capture 1 file from test-mac"
+        );
     }
 
     #[test]

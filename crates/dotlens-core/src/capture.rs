@@ -150,9 +150,27 @@ impl Context {
         picks: &[Pick],
         ignores: &[HomePath],
     ) -> Result<CapturePlan> {
+        let text = fs_util::read(&Manifest::path(&self.repo))?;
+        self.plan_capture_on(
+            &self.status()?,
+            picks,
+            ignores,
+            StartFrom { text, tracks: &[] },
+        )
+    }
+
+    /// [`Context::plan_capture_and_ignore`] against `status`, starting from `base`: the manifest
+    /// text as `self.manifest` stands, and the tracks that already edited it, named in the
+    /// commit message.
+    pub(crate) fn plan_capture_on(
+        &self,
+        status: &Status,
+        picks: &[Pick],
+        ignores: &[HomePath],
+        base: StartFrom,
+    ) -> Result<CapturePlan> {
         let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
         self.check_repo_ready(&picked)?;
-        let status = self.status()?;
         let head = self.head()?;
         let limit = self.capture_limit();
 
@@ -226,10 +244,10 @@ impl Context {
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
-        // Each ignore edits the manifest as the ones before it left it.
+        // Each ignore edits the manifest as the ones before it (and the tracks) left it.
         let mut manifest = self.manifest.clone();
-        let mut text = fs_util::read(&Manifest::path(&self.repo))?;
-        let mut edited = false;
+        let mut text = base.text;
+        let mut edited = !base.tracks.is_empty();
         let mut planned = Vec::new();
         let mut removing: Vec<String> = Vec::new();
         for path in ignores {
@@ -251,8 +269,8 @@ impl Context {
             });
         }
 
-        let adopt = adopts(&status);
-        let message = commit_message(&items, &planned, &self.config.machine);
+        let adopt = adopts(status);
+        let message = commit_message(base.tracks, &items, &planned, &self.config.machine);
         Ok(CapturePlan {
             head,
             items,
@@ -460,23 +478,67 @@ const CAPTURE_ACTIONS: [Action; 4] = [
 ];
 
 /// Names every decision: the files captured and the paths ignored.
-fn commit_message(items: &[CaptureItem], ignores: &[IgnoreItem], machine: &str) -> String {
-    let ignored: Vec<String> = ignores
-        .iter()
-        .map(|ignore| ignore.path.to_string())
-        .collect();
-    let ignored = ignored.join(", ");
-    if items.is_empty() && !ignores.is_empty() {
-        return format!("Ignore {ignored}\n\nMachine: {machine}\n");
+/// Names every decision: "Track ~/a in base; capture 2 files from mini; ignore ~/b, ~/c". `tracks`
+/// are the track subjects ("Track ~/a in base").
+fn commit_message(
+    tracks: &[String],
+    items: &[CaptureItem],
+    ignores: &[IgnoreItem],
+    machine: &str,
+) -> String {
+    let mut parts: Vec<String> = tracks.to_vec();
+    if !items.is_empty() {
+        parts.push(format!(
+            "capture {} from {machine}",
+            file_count(items.len())
+        ));
     }
-    let count = file_count(items.len());
+    if !ignores.is_empty() {
+        let ignored: Vec<String> = ignores
+            .iter()
+            .map(|ignore| ignore.path.to_string())
+            .collect();
+        parts.push(format!("ignore {}", ignored.join(", ")));
+    }
+    let subject = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                capitalized(part)
+            } else {
+                lowercased(part)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let lines = file_lines(items);
-    let also = if ignores.is_empty() {
+    let body = if lines.is_empty() {
         String::new()
     } else {
-        format!("; ignore {ignored}")
+        format!("{lines}\n")
     };
-    format!("Capture {count} from {machine}{also}\n\n{lines}\nMachine: {machine}\n")
+    format!("{subject}\n\n{body}Machine: {machine}\n")
+}
+
+/// What a capture plan builds on: the manifest's text, and the tracks that already edited it.
+pub(crate) struct StartFrom<'a> {
+    pub(crate) text: String,
+    pub(crate) tracks: &'a [String],
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn lowercased(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
 }
 
 /// "1 file", "3 files".
