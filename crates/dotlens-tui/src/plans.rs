@@ -2,8 +2,8 @@
 //! what's left out and how to let it in, the commit, and what `enter` does.
 
 use dotlens_core::{
-    Action, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry, LeftOutReason, MergeView,
-    RestoreView, State, Warning,
+    Action, BackupKind, CaptureView, FileDiff, FileStatus, HomePath, LeftOutEntry, LeftOutReason,
+    MergeView, RestoreView, State, UndoView, Warning,
 };
 use ratatui::text::{Line, Span};
 
@@ -446,6 +446,86 @@ pub(crate) fn ask_tool(
             label: "open the merge tool".into(),
             danger: false,
             request: Request::MergeTool { repo_path, banner },
+        }),
+        scroll: 0,
+    }
+}
+
+/// "restore" or "merge".
+pub(crate) fn kind_word(kind: BackupKind) -> &'static str {
+    match kind {
+        BackupKind::Restore => "restore",
+        BackupKind::Merge => "merge",
+    }
+}
+
+/// What undoing a backup puts back, and where the data repo moved on since.
+pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Plan {
+    let what = kind_word(view.kind);
+    let mut lines = Vec::new();
+    if view.items.is_empty() {
+        lines.push(prose(Line::styled(
+            format!("Nothing to undo: what the {what} at {at} wrote is already gone."),
+            fg(p.muted),
+        )));
+    } else {
+        lines.extend([
+            prose(Line::styled(
+                format!("Put back what the {what} at {at} replaced here:"),
+                bold().fg(p.restore),
+            )),
+            blank(),
+        ]);
+    }
+    for entry in &view.items {
+        let note = if entry.deletes {
+            format!("didn't exist before the {what}; removes it")
+        } else {
+            format!("the version from before the {what}")
+        };
+        lines.push(cut(Line::from(vec![
+            Span::styled(format!("  {}", entry.path), bold()),
+            Span::styled(format!("  {note}"), fg(p.muted)),
+        ])));
+        lines.extend(diff_lines(p, &entry.diff, "    "));
+        if let Some(since) = &entry.since {
+            let who = match since.machine.as_deref() {
+                Some(m) if m == machine => "captured here".to_string(),
+                Some(m) => format!("from {m}"),
+                None => format!("commit {}", &since.commit[..since.commit.len().min(7)]),
+            };
+            let pushed = if since.pushed {
+                "pushed"
+            } else {
+                "not pushed yet"
+            };
+            lines.push(prose(Line::styled(
+                format!(
+                    "    The data repo has a newer version since the {what} ({who}, {pushed}); after this, this machine differs from it."
+                ),
+                bold().fg(p.capture),
+            )));
+        }
+        lines.push(blank());
+    }
+    while lines.last() == Some(&blank()) {
+        lines.pop();
+    }
+    let n = view.items.len();
+    let deletes = view.items.iter().filter(|entry| entry.deletes).count();
+    Plan {
+        title: format!("Undo a {what}"),
+        lines,
+        confirm: (n > 0).then(|| {
+            Confirm::apply(
+                labels(n, deletes, "put back", "", || {
+                    view.items
+                        .iter()
+                        .find(|entry| entry.deletes)
+                        .map(|entry| entry.path.to_string())
+                }),
+                deletes > 0,
+            )
         }),
         scroll: 0,
     }

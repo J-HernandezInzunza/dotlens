@@ -149,7 +149,10 @@ fn r_restores_the_marked_files_and_a_deletion_says_so_in_red() {
     assert_eq!(live(&mini, ".npmrc"), None);
     assert_eq!(
         notice(&app),
-        (NoticeKind::Done, "Restored 3 files, after a backup.".into())
+        (
+            NoticeKind::Done,
+            "Restored 3 files. Backup from today 05:46; u to undo.".into()
+        )
     );
     assert!(paths(&app, Panel::Restore).is_empty());
     assert!(app.marked[Panel::Restore.index()].is_empty());
@@ -389,7 +392,7 @@ fn m_on_a_merge_git_can_do_shows_the_merge_plan_straight_away() {
         notice(&app),
         (
             NoticeKind::Done,
-            "Merged ~/.zshrc and captured it, after a backup.".into()
+            "Merged ~/.zshrc and captured it. Backup from today 05:46; u to undo.".into()
         )
     );
     assert!(paths(&app, Panel::Conflicts).is_empty());
@@ -450,4 +453,97 @@ fn esc_on_the_ask_opens_no_tool() {
     keys(&mut app, &mut engine, "m⎋");
     assert!(app.dialog.is_none());
     assert!(!trace.exists());
+}
+
+/// The undo list's text, as the dialog shows it.
+fn undo_list(app: &App) -> String {
+    assert!(
+        matches!(app.dialog, Some(Dialog::Undo { .. })),
+        "{:?}",
+        app.dialog
+    );
+    plan_text(app)
+}
+
+#[test]
+fn u_with_no_backups_says_so() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "u");
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Info,
+            "No backups yet: a restore or a merge makes one.".into()
+        )
+    );
+}
+
+#[test]
+fn u_lists_backups_newest_first_then_puts_one_back() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    // Restore ~/.aliases, then ~/.zshrc (the cursor skips the deletion between them).
+    keys(&mut app, &mut engine, "2r⏎r⏎");
+    assert_eq!(paths(&app, Panel::Restore), ["~/.npmrc"]);
+
+    keys(&mut app, &mut engine, "u");
+    insta::assert_snapshot!(undo_list(&app));
+
+    keys(&mut app, &mut engine, "j⏎");
+    assert_eq!(plan(&app).title, "Undo a restore");
+    assert_eq!(confirm(&app), Some(("put back 1 file", false)));
+    insta::assert_snapshot!(plan_text(&app));
+
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(live(&mini, ".aliases").as_deref(), Some("alias g=git\n"));
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Put back 1 file from the restore at today 05:46.".into()
+        )
+    );
+    assert_eq!(
+        paths(&app, Panel::Restore),
+        ["~/.aliases", "~/.npmrc"],
+        "the row returns to its place"
+    );
+}
+
+#[test]
+fn esc_closes_the_undo_list_and_writes_nothing() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2r⏎u⎋");
+    assert!(app.dialog.is_none());
+    drop(engine);
+    assert_eq!(
+        live(&mini, ".aliases").as_deref(),
+        Some("alias g='git status'\n")
+    );
+}
+
+#[test]
+fn undoing_a_merge_says_this_machine_will_differ_from_the_repo() {
+    let (_world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "m⏎u");
+    assert!(undo_list(&app).contains("merge"), "{}", undo_list(&app));
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(plan(&app).title, "Undo a merge");
+    // The warning wraps; compare its words.
+    let text = plan_text(&app)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        text.contains("The data repo has a newer version since the merge (captured here, not pushed yet); after this, this machine differs from it."),
+        "{text}"
+    );
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some(CLEAN_MINI));
 }

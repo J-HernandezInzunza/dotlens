@@ -4,13 +4,16 @@
 use std::io;
 
 use dotlens_core::{
-    CapturePlan, CaptureView, Context, HomePath, LeftOutReason, MergePlan, MergeTool, MergeView,
-    Merged, RestorePlan, RestoreView,
+    BackupKind, CapturePlan, CaptureView, Context, HomePath, LeftOutReason, MergePlan, MergeTool,
+    MergeView, Merged, RestorePlan, RestoreView, UndoView,
 };
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
-use crate::app::{App, Msg, Notice, NoticeKind, Planned, Request, Write, WriteKind};
+use crate::app::{App, Backup, Msg, Notice, NoticeKind, Planned, Request, Write, WriteKind};
 use crate::load;
-use crate::plans::{CaptureKind, count};
+use crate::plans::{CaptureKind, count, kind_word};
+use crate::time::readable;
 
 pub(crate) struct Engine<'a> {
     ctx: &'a mut Context,
@@ -19,6 +22,8 @@ pub(crate) struct Engine<'a> {
     /// The merge tool opened when git can't merge on its own: the user's own, or a script in
     /// tests.
     pub tool: MergeTool,
+    /// Where backup times are read: the system's timezone, or UTC in tests.
+    pub tz: TimeZone,
 }
 
 /// The merge tool needs the terminal: `run` gives it up before the tool and takes it back
@@ -45,6 +50,11 @@ enum Pending {
         plan: MergePlan,
         paths: Vec<HomePath>,
     },
+    Undo {
+        id: String,
+        kind: BackupKind,
+        at: String,
+    },
 }
 
 impl<'a> Engine<'a> {
@@ -53,6 +63,7 @@ impl<'a> Engine<'a> {
             ctx,
             pending: None,
             tool: MergeTool::Configured,
+            tz: TimeZone::system(),
         }
     }
 
@@ -119,7 +130,59 @@ impl<'a> Engine<'a> {
                     Err(err) => Msg::Planned(Err(err.to_string())),
                 }
             }
+            Request::Backups => Msg::Backups(self.backups().map_err(|err| err.to_string())),
+            Request::PlanUndo(id) => {
+                self.pending = None;
+                Msg::Planned(self.plan_undo(id).map_err(|err| err.to_string()))
+            }
             Request::Apply => self.apply(),
+        }
+    }
+
+    /// A time as this machine's user reads it, against the engine's clock.
+    fn readable(&self, at: Timestamp) -> String {
+        let now = Timestamp::try_from(self.ctx.env().clock.now()).unwrap_or(at);
+        readable(at, now, &self.tz)
+    }
+
+    /// Backups, newest first, with what each wrote.
+    fn backups(&self) -> dotlens_core::Result<Vec<Backup>> {
+        Ok(self
+            .ctx
+            .backups()?
+            .into_iter()
+            .map(|backup| Backup {
+                at: self.readable(backup.at),
+                files: backup.entries.into_iter().map(|entry| entry.path).collect(),
+                id: backup.id,
+                kind: backup.kind,
+            })
+            .collect())
+    }
+
+    fn plan_undo(&mut self, id: String) -> dotlens_core::Result<Planned> {
+        let plan = self.ctx.plan_undo(&id)?;
+        let view = UndoView::new(self.ctx, &plan)?;
+        let at = self.readable(plan.at);
+        self.pending = Some(Pending::Undo {
+            id,
+            kind: plan.kind,
+            at: at.clone(),
+        });
+        Ok(Planned::Undo { view, at })
+    }
+
+    /// "Backup from today 14:32; u to undo.", for the notice after a write that made one.
+    fn backup_note(&self, id: &str) -> String {
+        let at = self
+            .ctx
+            .backups()
+            .ok()
+            .and_then(|backups| backups.into_iter().find(|backup| backup.id == id))
+            .map(|backup| self.readable(backup.at));
+        match at {
+            Some(at) => format!("Backup from {at}; u to undo."),
+            None => format!("Backup {id}; u to undo."),
         }
     }
 
@@ -245,11 +308,12 @@ impl<'a> Engine<'a> {
                     all => count(all.len(), "file"),
                 };
                 let it = if paths.len() == 1 { "it" } else { "them" };
+                let backup = self.backup_note(&outcome.backup);
                 Notice {
                     kind: NoticeKind::Done,
                     text: match outcome.commit {
-                        Some(_) => format!("Merged {what} and captured {it}, after a backup."),
-                        None => format!("Merged {what}, after a backup."),
+                        Some(_) => format!("Merged {what} and captured {it}. {backup}"),
+                        None => format!("Merged {what}. {backup}"),
                     },
                     warning: None,
                 }
@@ -259,11 +323,20 @@ impl<'a> Engine<'a> {
                 Notice {
                     kind: NoticeKind::Done,
                     text: match outcome.backup {
-                        Some(_) => format!("Restored {n}, after a backup."),
+                        Some(id) => format!("Restored {n}. {}", self.backup_note(&id)),
                         None => format!("Restored {n}."),
                     },
                     warning: None,
                 }
+            }),
+            Pending::Undo { id, kind, at } => self.ctx.undo_restore(&id).map(|undone| Notice {
+                kind: NoticeKind::Done,
+                text: format!(
+                    "Put back {} from the {} at {at}.",
+                    count(undone.len(), "file"),
+                    kind_word(kind)
+                ),
+                warning: None,
             }),
         }
         .unwrap_or_else(|err| error(err.to_string()));

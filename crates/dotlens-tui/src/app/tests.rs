@@ -345,6 +345,7 @@ fn hints_name_only_keys_that_work_here() {
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
+            ("u", "undo"),
             ("+", "track more")
         ]
     );

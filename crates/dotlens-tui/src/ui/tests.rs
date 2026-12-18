@@ -279,3 +279,24 @@ fn a_tall_dialog_leaves_the_header_and_notice_line_showing() {
         " ↻ Back from the merge tool: review the result, then confirm."
     );
 }
+
+#[test]
+fn the_undo_lists_hints_are_labelled_undo() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.dialog = Some(crate::dialog::Dialog::Undo {
+        backups: vec![crate::app::Backup {
+            id: "20261218T143200Z".into(),
+            kind: dotlens_core::BackupKind::Restore,
+            at: "today 14:32".into(),
+            files: vec![fixture::path("~/.zshrc")],
+        }],
+        selected: 0,
+        scroll: 0,
+    });
+    let terminal = screen(&app, 100, 30);
+    assert!(
+        text_row(&terminal, 28).starts_with(" Undo:      j/k choose"),
+        "{}",
+        text_row(&terminal, 28)
+    );
+}

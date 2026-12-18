@@ -1,0 +1,8 @@
+---
+source: crates/dotlens-tui/src/engine/tests.rs
+expression: undo_list(&app)
+---
+Put back what a restore or merge replaced here:
+
+  today 05:46  restore  1 file: ~/.zshrc
+  today 05:46  restore  1 file: ~/.aliases

@@ -552,6 +552,8 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
     let here = if let Some(Dialog::Plan(plan)) = &app.dialog {
         plan.title.as_str()
+    } else if let Some(Dialog::Undo { .. }) = &app.dialog {
+        "Undo"
     } else if app.dialog.is_some() {
         "Keys"
     } else if app.tree.is_some() {

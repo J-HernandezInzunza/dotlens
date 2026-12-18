@@ -204,7 +204,9 @@ pub(crate) fn screen(ctx: &mut Context) -> (App, Engine<'_>) {
         width: 100,
         height: 30,
     });
-    (app, Engine::new(ctx))
+    let mut engine = Engine::new(ctx);
+    engine.tz = jiff::tz::TimeZone::UTC;
+    (app, engine)
 }
 
 /// Presses keys one by one, answering what each asks of the engine before the next, as `run`

@@ -13,6 +13,7 @@ mod layout;
 mod pane;
 mod plans;
 mod theme;
+mod time;
 mod tree;
 mod ui;
 #[cfg(test)]

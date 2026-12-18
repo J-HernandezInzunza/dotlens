@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Suggested, Upstream};
 use dotlens_core::{
-    Action, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing, MergeView,
-    Overview, Pick, RepoState, RestoreView, Row, State, Theme,
+    Action, BackupKind, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing,
+    MergeView, Overview, Pick, RepoState, RestoreView, Row, State, Theme, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -147,6 +147,18 @@ pub(crate) enum Msg {
     },
     /// Something to say that changed nothing.
     Notice(Notice),
+    /// The backups an undo can put back, newest first.
+    Backups(Result<Vec<Backup>, String>),
+}
+
+/// A restore's or merge's backup, as the undo list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Backup {
+    pub id: String,
+    pub kind: BackupKind,
+    /// "today 14:32".
+    pub at: String,
+    pub files: Vec<HomePath>,
 }
 
 /// A plan the engine made, for the screen to show.
@@ -160,6 +172,11 @@ pub(crate) enum Planned {
         lost_base: bool,
         /// The result came from the merge tool, just closed.
         from_tool: bool,
+    },
+    /// What undoing a backup puts back; `at` is when it was made, as people read it.
+    Undo {
+        view: UndoView,
+        at: String,
     },
     /// Git couldn't merge the file on its own: ask before opening the merge tool.
     AskTool {
@@ -198,6 +215,10 @@ pub(crate) enum Request {
         repo_path: String,
         banner: String,
     },
+    /// The backups an undo can put back.
+    Backups,
+    /// What undoing this backup puts back.
+    PlanUndo(String),
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -286,6 +307,7 @@ impl App {
             Msg::Planned(planned) => self.planned(planned),
             Msg::Applied { data, notice } => self.applied(data, notice),
             Msg::Notice(notice) => self.notice = Some(notice),
+            Msg::Backups(backups) => self.backups(backups),
         }
         self.settle();
     }
@@ -315,6 +337,14 @@ impl App {
                     });
                 }
             }
+            Ok(Planned::Undo { view, at }) => {
+                self.dialog = Some(Dialog::Plan(plans::undo(
+                    &self.palette,
+                    &view,
+                    &at,
+                    &machine,
+                )));
+            }
             Ok(Planned::AskTool {
                 path,
                 repo_path,
@@ -332,6 +362,32 @@ impl App {
                 let plan =
                     plans::ask_tool(&self.palette, &path, tool.as_deref(), repo_path, banner);
                 self.dialog = Some(Dialog::Plan(plan));
+            }
+            Err(err) => {
+                self.notice = Some(Notice {
+                    kind: NoticeKind::Error,
+                    text: err,
+                    warning: None,
+                });
+            }
+        }
+    }
+
+    fn backups(&mut self, backups: Result<Vec<Backup>, String>) {
+        match backups {
+            Ok(backups) if backups.is_empty() => {
+                self.notice = Some(Notice {
+                    kind: NoticeKind::Info,
+                    text: "No backups yet: a restore or a merge makes one.".into(),
+                    warning: None,
+                });
+            }
+            Ok(backups) => {
+                self.dialog = Some(Dialog::Undo {
+                    backups,
+                    selected: 0,
+                    scroll: 0,
+                });
             }
             Err(err) => {
                 self.notice = Some(Notice {
@@ -431,6 +487,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
+            KeyCode::Char('u') => self.requests.push(Request::Backups),
             KeyCode::Esc => self.tree = None,
             KeyCode::Char('j') | KeyCode::Down => tree.selected += 1,
             KeyCode::Char('k') | KeyCode::Up => tree.selected = tree.selected.saturating_sub(1),
@@ -523,11 +580,32 @@ impl App {
             self.tree_key(key);
             return;
         }
+        if let Some(Dialog::Undo {
+            backups, selected, ..
+        }) = &mut self.dialog
+        {
+            match key.code {
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Esc => self.dialog = None,
+                KeyCode::Char('j') | KeyCode::Down => *selected += 1,
+                KeyCode::Char('k') | KeyCode::Up => *selected = selected.saturating_sub(1),
+                KeyCode::Char('g') => *selected = 0,
+                KeyCode::Char('G') => *selected = usize::MAX,
+                KeyCode::Enter => {
+                    if let Some(backup) = backups.get(*selected) {
+                        self.requests.push(Request::PlanUndo(backup.id.clone()));
+                    }
+                    self.dialog = None;
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(dialog) = &mut self.dialog {
             let keys = matches!(dialog, Dialog::Keys { .. });
             let confirm = match dialog {
                 Dialog::Plan(plan) => plan.confirm.as_ref().map(|c| c.request.clone()),
-                Dialog::Keys { .. } => None,
+                Dialog::Keys { .. } | Dialog::Undo { .. } => None,
             };
             let scroll = dialog.scroll_mut();
             match key.code {
@@ -552,6 +630,7 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('+') => self.open_tree(),
+            KeyCode::Char('u') if !ctrl => self.requests.push(Request::Backups),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
             KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
@@ -756,6 +835,8 @@ impl App {
         if self.dialog.is_some() {
             if !self.in_dialog(column, row) {
                 self.dialog = None;
+            } else {
+                self.undo_click(row);
             }
             return;
         }
@@ -779,6 +860,26 @@ impl App {
         }
     }
 
+    /// A click on a backup in the undo list selects it.
+    fn undo_click(&mut self, row: u16) {
+        let Some(place) = dialog::place(self, self.area) else {
+            return;
+        };
+        if let Some(Dialog::Undo {
+            backups,
+            selected,
+            scroll,
+        }) = &mut self.dialog
+        {
+            let line = row.saturating_sub(place.body.y) as usize + *scroll;
+            if let Some(index) = line.checked_sub(dialog::UNDO_FIRST)
+                && index < backups.len()
+            {
+                *selected = index;
+            }
+        }
+    }
+
     fn in_dialog(&self, column: u16, row: u16) -> bool {
         dialog::place(self, self.area)
             .is_some_and(|place| place.frame.contains(Position::new(column, row)))
@@ -786,6 +887,10 @@ impl App {
 
     fn wheel(&mut self, column: u16, row: u16, down: bool) {
         let step = if down { 1 } else { -1 };
+        if let Some(Dialog::Undo { selected, .. }) = &mut self.dialog {
+            *selected = selected.saturating_add_signed(step);
+            return;
+        }
         if let Some(dialog) = &mut self.dialog {
             let scroll = dialog.scroll_mut();
             if down {
@@ -842,9 +947,25 @@ impl App {
         }
         if let Some(place) = dialog::place(self, self.area) {
             let lines = dialog::lines(self, place.body.width).len();
+            let visible = place.body.height as usize;
+            if let Some(Dialog::Undo {
+                backups,
+                selected,
+                scroll,
+            }) = &mut self.dialog
+            {
+                // The selected backup stays in view.
+                *selected = (*selected).min(backups.len().saturating_sub(1));
+                let line = dialog::UNDO_FIRST + *selected;
+                if line < *scroll {
+                    *scroll = line;
+                } else if line >= *scroll + visible {
+                    *scroll = line + 1 - visible;
+                }
+            }
             if let Some(dialog) = &mut self.dialog {
                 let scroll = dialog.scroll_mut();
-                *scroll = (*scroll).min(lines.saturating_sub(place.body.height as usize));
+                *scroll = (*scroll).min(lines.saturating_sub(visible));
             }
         }
     }
@@ -972,6 +1093,13 @@ impl App {
     fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
         match &self.dialog {
             Some(Dialog::Keys { .. }) => return vec![("j/k", "scroll"), ("esc", "close")],
+            Some(Dialog::Undo { .. }) => {
+                return vec![
+                    ("j/k", "choose"),
+                    ("enter", "see what goes back"),
+                    ("esc", "close"),
+                ];
+            }
             Some(Dialog::Plan(_)) => return vec![("esc", "close"), ("j/k", "scroll")],
             None => {}
         }
@@ -1029,7 +1157,8 @@ impl App {
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
-            // Last, so a narrow row drops it before help and quit; ? lists it.
+            // Last, so a narrow row drops them before help and quit; ? lists them.
+            ("u", "undo"),
             ("+", "track more"),
         ]
     }

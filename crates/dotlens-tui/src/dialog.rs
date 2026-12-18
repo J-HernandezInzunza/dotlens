@@ -4,27 +4,43 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
-use crate::app::{App, Request};
+use crate::app::{App, Backup, Request};
 use crate::pane::{PaneLine, flow, wrap};
+use crate::plans::{count, kind_word};
 use crate::ui::{bold, fg};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
-    Keys { scroll: usize },
+    Keys {
+        scroll: usize,
+    },
     Plan(Plan),
+    /// "Undo a restore or merge": the backups, newest first, one selected.
+    Undo {
+        backups: Vec<Backup>,
+        selected: usize,
+        scroll: usize,
+    },
 }
 
 impl Dialog {
     /// The first line shown.
     pub(crate) fn scroll_mut(&mut self) -> &mut usize {
         match self {
-            Dialog::Keys { scroll } | Dialog::Plan(Plan { scroll, .. }) => scroll,
+            Dialog::Keys { scroll }
+            | Dialog::Plan(Plan { scroll, .. })
+            | Dialog::Undo { scroll, .. } => scroll,
         }
     }
 }
+
+/// The undo list's line holding its first backup, below the heading and a blank line.
+pub(crate) const UNDO_FIRST: usize = 2;
+const UNDO_WIDTH: u16 = 84;
 
 /// What a write will do: its files and diffs, what it leaves out, the commit. Nothing is written
 /// until it's confirmed.
@@ -77,6 +93,7 @@ pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
     let widest = match app.dialog.as_ref()? {
         Dialog::Keys { .. } => KEYS_WIDTH,
         Dialog::Plan(_) => PLAN_WIDTH,
+        Dialog::Undo { .. } => UNDO_WIDTH,
     };
     let width = screen.width.saturating_sub(4).min(widest);
     let lines = lines(app, width.saturating_sub(4)).len() as u16;
@@ -106,8 +123,46 @@ pub(crate) fn lines(app: &App, width: u16) -> Vec<Line<'static>> {
     match &app.dialog {
         Some(Dialog::Keys { .. }) => keys(app, width as usize),
         Some(Dialog::Plan(plan)) => flow(plan.lines.iter().cloned(), width),
+        Some(Dialog::Undo {
+            backups, selected, ..
+        }) => undo(app, backups, *selected, width as usize),
         None => Vec::new(),
     }
+}
+
+/// Each backup on one line, when, what kind and which files, the selected one highlighted.
+fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Line<'static>> {
+    let p = &app.palette;
+    let mut lines = vec![
+        Line::styled(
+            "Put back what a restore or merge replaced here:",
+            bold().fg(p.restore),
+        ),
+        Line::raw(""),
+    ];
+    let when = backups
+        .iter()
+        .map(|b| b.at.chars().count())
+        .max()
+        .unwrap_or(0);
+    for (i, backup) in backups.iter().enumerate() {
+        let files: Vec<String> = backup.files.iter().map(|f| f.to_string()).collect();
+        let text = format!(
+            "  {:<when$}  {:<7}  {}: {}",
+            backup.at,
+            kind_word(backup.kind),
+            count(files.len(), "file"),
+            files.join(", ")
+        );
+        let line = if i == selected {
+            let padded = format!("{text:<width$}");
+            Line::styled(padded, Style::new().fg(p.selected_fg).bg(p.selected_bg))
+        } else {
+            Line::raw(text)
+        };
+        lines.push(line);
+    }
+    lines
 }
 
 fn keys(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -245,6 +300,13 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
+            "Undo (u)",
+            vec![(
+                "u",
+                "undo a restore or merge: choose one, see what goes back, confirm",
+            )],
+        ),
+        (
             "Mouse",
             vec![
                 ("click", "select a row and focus its panel"),
@@ -265,6 +327,11 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
         Dialog::Keys { scroll } => (
             " Keys and setup ".to_string(),
             Line::styled(" esc close ", fg(p.focus)),
+            *scroll,
+        ),
+        Dialog::Undo { scroll, .. } => (
+            " Undo a restore or merge ".to_string(),
+            Line::styled(" enter see what goes back · esc close ", fg(p.focus)),
             *scroll,
         ),
         Dialog::Plan(plan) => {
