@@ -271,8 +271,8 @@ pub fn suggested(ctx: &Context) -> Result<Vec<Suggested>> {
 }
 
 /// A new file is captured without asking when it's its entry's whole target (chosen when it was
-/// tracked) or its entry follows a recipe (the recipe's list chose it); a new file in a plain
-/// folder waits for a decision.
+/// tracked) or its entry has an allowlist (a recipe's list, or the paths picked when it was
+/// tracked, chose it); a new file in a folder taken whole waits for a decision.
 fn default_capture(ctx: &Context, file: &FileStatus) -> Option<Action> {
     match file.state {
         State::ChangedHere { .. } => Some(Action::Capture),
@@ -294,7 +294,8 @@ fn chosen_by_entry(ctx: &Context, file: &FileStatus) -> bool {
     ctx.manifest().entries.iter().any(|entry| {
         entry.profile == file.profile
             && (entry.target == file.path
-                || entry.recipe.is_some() && entry.target.contains(&file.path))
+                || (entry.recipe.is_some() || !entry.include.is_empty())
+                    && entry.target.contains(&file.path))
     })
 }
 
@@ -590,6 +591,40 @@ ignore = []
 
     fn home(path: &str) -> HomePath {
         HomePath::try_from(path.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_new_file_a_plain_allowlist_names_is_captured_without_asking() {
+        // Tracking one file in an untracked folder writes the folder with an allowlist: the
+        // files it names were chosen then, like a recipe's list.
+        let manifest = format!(
+            "{MANIFEST}[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/gh\"\n\
+             include = [\"config.yml\", \"extensions/\"]\nignore = []\n"
+        );
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".config/gh/config.yml", "git_protocol: ssh\n");
+        fx.live(".config/gh/extensions/dash/manifest.yml", "x");
+
+        let view = overview(&fx);
+
+        assert_eq!(
+            rows(&view.capture),
+            expect(vec![
+                (
+                    ".config/gh/config.yml",
+                    vec![Track, Ignore],
+                    Some(Track),
+                    None
+                ),
+                (
+                    ".config/gh/extensions/dash/manifest.yml",
+                    vec![Track, Ignore],
+                    Some(Track),
+                    None
+                ),
+            ])
+        );
+        assert!(view.undecided.is_empty());
     }
 
     #[test]
