@@ -1,6 +1,7 @@
 use dotlens_core::Theme;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::tests::hints;
 use crate::app::{App, Msg, Request};
 use crate::fixture::{self, path};
 
@@ -28,7 +29,9 @@ pub(crate) fn opened() -> App {
 
 pub(crate) fn answer(app: &mut App) {
     for request in app.take_requests() {
-        let Request::List(dir) = request;
+        let Request::List(dir) = request else {
+            panic!("only listings are asked for here: {request:?}");
+        };
         let listing = match dir.as_ref().map(|d| d.to_string()).as_deref() {
             None => fixture::home(),
             Some("~/.claude") => fixture::claude(),
@@ -158,7 +161,7 @@ fn esc_goes_back_to_the_panels_and_q_quits() {
     app.update(key(KeyCode::Esc));
     assert!(app.tree.is_none());
     let mut app = opened();
-    press(&mut app, "q");
+    press(&mut app, "qq");
     assert!(app.quit);
 }
 
@@ -217,17 +220,27 @@ fn clicks_select_and_a_second_click_opens_a_folder() {
 #[test]
 fn the_tree_hints() {
     let mut app = opened();
+    let choose = [("space", "choose"), ("s", "review and save")];
+    let rest = |app: &App| hints(app)[2..].to_vec();
+    assert_eq!(hints(&app)[..2], choose);
     assert_eq!(
-        app.hints(),
+        rest(&app),
         [("enter", "open"), (".", "show hidden"), ("esc", "back")]
     );
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert_eq!(app.hints()[0], ("enter", "close"));
+    assert_eq!(rest(&app)[0], ("enter", "close"));
     // A file: enter does nothing there, so no hint for it.
     press(&mut app, "j");
-    assert_eq!(app.hints(), [(".", "show hidden"), ("esc", "back")]);
+    assert_eq!(rest(&app), [(".", "show hidden"), ("esc", "back")]);
+    // With a choice made (CLAUDE.md, the next row), d discards.
+    press(&mut app, "j ");
+    assert_eq!(
+        rest(&app),
+        [("d", "discard"), (".", "show hidden"), ("esc", "back")]
+    );
+    press(&mut app, " ");
     press(&mut app, ".");
-    assert_eq!(app.hints()[0], (".", "hide hidden"));
+    assert_eq!(rest(&app)[0], (".", "hide hidden"));
     assert_eq!(app.global_hints(), [("?", "keys, setup"), ("q", "quit")]);
 }

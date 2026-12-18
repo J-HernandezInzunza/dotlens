@@ -1,4 +1,4 @@
-//! `dotlens restore` and `dotlens undo`: show what lands on this machine, ask once, back up,
+//! `dotlens apply` and `dotlens undo`: show what lands on this machine, ask once, back up,
 //! write.
 
 use std::io::Write;
@@ -30,7 +30,7 @@ pub(crate) fn restore(
 ) -> Result<(), CliError> {
     let status = ctx.status()?;
     check_named(ctx, &status.files, choice)?;
-    // Naming any path, with or without a flag, limits the restore to what's named.
+    // Naming any path, with or without a flag, limits the apply to what's named.
     let scope: Vec<&HomePath> = choice
         .paths
         .iter()
@@ -78,7 +78,7 @@ pub(crate) fn restore(
 
     if picks.is_empty() {
         not_now(term, needs_choice, to_capture)?;
-        writeln!(term.out, "\nNothing to restore.")?;
+        writeln!(term.out, "\nNothing to apply.")?;
         return Ok(());
     }
     if !choice.merge.is_empty() && !term.interactive && !yes {
@@ -87,7 +87,7 @@ pub(crate) fn restore(
         ));
     }
 
-    if !choice.merge.is_empty() && !ctx.merge_tool_set()? {
+    if !choice.merge.is_empty() && ctx.merge_tool()?.is_none() {
         writeln!(
             term.out,
             "If git can't merge a file on its own, it opens a merge tool. None is set, so git picks one from its own list (opendiff on macOS). To choose: git config --global merge.tool <tool>\n"
@@ -165,24 +165,36 @@ pub(crate) fn restore(
     not_now(term, needs_choice, to_capture)?;
 
     writeln!(term.out)?;
-    let restoring = restore.as_ref().map_or(0, |(plan, _)| plan.items().len());
+    // Deletions are named apart, as the plan shows them.
+    let (written, deleting) = restore.as_ref().map_or((0, 0), |(_, view)| {
+        let deleting = view.items.iter().filter(|item| item.deletes).count();
+        (view.items.len() - deleting, deleting)
+    });
     let merging = merged.len();
-    let question = match (restoring, merging) {
-        (n, 0) => format!("Restore {}?", count(n, "file")),
-        (0, m) => format!("Merge {}?", count(m, "file")),
-        (n, m) => format!("Restore {} and merge {m}?", count(n, "file")),
-    };
+    let mut parts = Vec::new();
+    match (written, deleting) {
+        (0, 0) => {}
+        (w, 0) => parts.push(format!("apply {}", count(w, "file"))),
+        (0, d) => parts.push(format!("delete {}", count(d, "file"))),
+        (w, d) => parts.push(format!("apply {} and delete {d}", count(w, "file"))),
+    }
+    if merging > 0 {
+        parts.push(format!("merge {}", count(merging, "file")));
+    }
+    let question = parts.join(", and ");
+    let question = format!("{}{}?", question[..1].to_uppercase(), &question[1..]);
     if !term.confirm(&question, yes)? {
         writeln!(term.out, "Nothing changed.")?;
         return Ok(());
     }
     if let Some((plan, _)) = restore {
         let outcome = ctx.apply_restore(plan)?;
-        write!(
-            term.out,
-            "Restored {}.",
-            count(outcome.restored.len(), "file")
-        )?;
+        let done = match (written, deleting) {
+            (w, 0) => format!("Applied {}.", count(w, "file")),
+            (0, d) => format!("Deleted {}.", count(d, "file")),
+            (w, d) => format!("Applied {} and deleted {d}.", count(w, "file")),
+        };
+        write!(term.out, "{done}")?;
         match outcome.backup {
             Some(id) => writeln!(term.out, " Backup {id}; put it back with `dotlens undo`.")?,
             None => writeln!(term.out)?,
@@ -266,7 +278,7 @@ fn not_now(term: &mut Terminal, needs_choice: usize, to_capture: usize) -> Resul
         ));
     }
     if !lines.is_empty() {
-        writeln!(term.out, "\nNot part of this restore:")?;
+        writeln!(term.out, "\nNot part of this apply:")?;
         for line in lines {
             writeln!(term.out, "  {line}")?;
         }
@@ -322,7 +334,7 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
 pub(crate) fn list_backups(ctx: &Context, term: &mut Terminal) -> Result<(), CliError> {
     let backups = ctx.backups()?;
     if backups.is_empty() {
-        writeln!(term.out, "No backups yet; a restore or a merge makes one.")?;
+        writeln!(term.out, "No backups yet; an apply or merge makes one.")?;
     }
     for backup in backups {
         writeln!(
@@ -338,7 +350,7 @@ pub(crate) fn list_backups(ctx: &Context, term: &mut Terminal) -> Result<(), Cli
 
 fn kind(kind: BackupKind) -> &'static str {
     match kind {
-        BackupKind::Restore => "restore",
+        BackupKind::Restore => "apply",
         BackupKind::Merge => "merge",
     }
 }
@@ -357,7 +369,7 @@ pub(crate) fn undo(
     let Some(backup) = backup else {
         return Err(CliError::Message(match id {
             Some(id) => format!("no backup named {id}; see `dotlens undo --list`"),
-            None => "there's nothing to undo: no restore or merge has made a backup yet".into(),
+            None => "there's nothing to undo: no apply or merge has made a backup yet".into(),
         }));
     };
     let plan = ctx.plan_undo(&backup.id)?;
@@ -373,7 +385,11 @@ pub(crate) fn undo(
     }
 
     let out = &mut *term.out;
-    writeln!(out, "Put back what {what} {} replaced:", view.id)?;
+    writeln!(
+        out,
+        "Put back what the {what} in backup {} replaced:",
+        view.id
+    )?;
     for item in &view.items {
         let note = if item.deletes {
             format!("didn't exist before the {what}; removes it")

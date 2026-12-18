@@ -5,12 +5,12 @@ by default (`include`), the folders worth offering that someone can opt in to (`
 what to leave out even when included (`ignore`). Recipes start small: `include` holds only
 top-level files, and a whole folder is always the user's choice. When someone tracks exactly that folder, dotlens
 copies the recipe's lists and version into their `dotlens.toml`. From then on their manifest
-decides; a newer version of the recipe is only ever offered to them, never applied silently.
+decides; a newer version of the recipe is only ever offered to them, never taken in silently.
 
 Patterns follow `.gitignore` syntax, anchored at the folder's top: `settings.json` is the one at
 the top, `skills/` takes the whole folder. Someone opts in with `dotlens track <folder>/skills`,
 which dotlens records in the entry's own `added` list, apart from the recipe's.
-dotlens's built-in deny lists (secrets, caches, state databases) apply on top of every recipe.
+dotlens's built-in deny lists (secrets, caches, state databases) come on top of every recipe.
 A recipe's `ignore` patterns never start with `/` or `!/`: those mark the user's own ignores and
 exceptions (`dotlens ignore`, or `dotlens track` inside an ignored folder), which a newer recipe
 leaves alone.

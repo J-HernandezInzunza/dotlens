@@ -104,8 +104,8 @@ pub enum Command {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Write changes from the data repo onto this machine, after a backup
-    Restore {
+    /// Write the data repo's changes onto this machine, after a backup
+    Apply {
         /// Only these files or folders (default: everything changed elsewhere)
         paths: Vec<String>,
         /// For a file changed on both sides, or deleted here: take the data repo's version
@@ -115,7 +115,7 @@ pub enum Command {
         /// the result here and capture it
         #[arg(long, value_name = "PATH")]
         merge: Vec<String>,
-        /// Restore without asking
+        /// Apply without asking
         #[arg(long, short)]
         yes: bool,
     },
@@ -132,7 +132,7 @@ pub enum Command {
         /// A recipe's name, such as `pi`
         recipe: Option<String>,
     },
-    /// Put back what a restore or a merge replaced
+    /// Put back what an apply or merge replaced
     Undo {
         /// Which backup (default: the newest)
         backup: Option<String>,
@@ -328,7 +328,7 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
         }
         Command::Push { yes } => sync::push(&ctx, term, yes),
         Command::Pull => sync::pull(&mut ctx, term),
-        Command::Tui { theme } => Ok(dotlens_tui::run(&ctx, theme.map(Into::into))?),
+        Command::Tui { theme } => Ok(dotlens_tui::run(&mut ctx, theme.map(Into::into))?),
         Command::Status { all } => status::status(&ctx, term, all),
         Command::Track { path, profile, yes } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;
@@ -353,7 +353,7 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
             };
             capture::capture(&mut ctx, term, &choice, yes)
         }
-        Command::Restore {
+        Command::Apply {
             paths,
             take_snapshot,
             merge,

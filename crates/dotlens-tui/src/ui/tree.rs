@@ -9,9 +9,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use super::{bold, fg, framed};
-use crate::app::App;
+use dotlens_core::view::Choice;
+
+use crate::app::{App, choice_word, tree_options};
 use crate::layout::TreeAreas;
 use crate::pane::wrap;
+use crate::tree::TreeChoice;
 use crate::tree::TreeRow;
 
 pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
@@ -94,8 +97,101 @@ fn name(node: &Node) -> String {
     }
 }
 
+/// What happens to the node on save, when anything does: its own choice, or the choice of a
+/// folder above it.
+fn chosen(app: &App, node: &Node) -> Option<Chosen> {
+    let tree = app.tree.as_ref()?;
+    if app.is_new(&node.path) {
+        return app.choices.get(&node.path).map(|choice| match choice {
+            Choice::Track => Chosen::Own(TreeChoice::Track),
+            Choice::Ignore => Chosen::Own(TreeChoice::Ignore),
+        });
+    }
+    if let Some(choice) = tree.marks.get(&node.path) {
+        return Some(Chosen::Own(*choice));
+    }
+    if matches!(node.status, NodeStatus::LeftOut { .. }) {
+        return None;
+    }
+    tree.implied(&node.path)
+        .map(|(folder, choice)| Chosen::With(folder.clone(), choice))
+}
+
+enum Chosen {
+    Own(TreeChoice),
+    /// Chosen with a folder above it.
+    With(HomePath, TreeChoice),
+}
+
+/// Choices made inside a folder: the tree's, and new files' from Undecided.
+fn chosen_inside(app: &App, node: &Node) -> usize {
+    let Some(tree) = &app.tree else {
+        return 0;
+    };
+    tree.chosen_inside(&node.path)
+        + app
+            .choices
+            .keys()
+            .filter(|path| node.path.contains(path))
+            .count()
+}
+
+/// The mark before a row's name and its color: + to track, × to ignore, − to stop tracking, ±
+/// a folder with choices inside.
+fn glyph(app: &App, node: &Node) -> Option<(&'static str, Color)> {
+    let p = &app.palette;
+    match chosen(app, node) {
+        Some(Chosen::Own(TreeChoice::Track) | Chosen::With(_, TreeChoice::Track)) => {
+            Some(("+", p.fresh))
+        }
+        Some(Chosen::Own(TreeChoice::StopTracking)) => Some(("−", p.gone)),
+        Some(Chosen::Own(_) | Chosen::With(..)) => Some(("×", p.gone)),
+        None if chosen_inside(app, node) > 0 => Some(("±", p.mark)),
+        None => None,
+    }
+}
+
 /// What dotlens does with the node, as parts: details first, the outcome last.
 fn note(app: &App, node: &Node) -> Vec<(String, Color)> {
+    let p = &app.palette;
+    let detail = |text: &str| (format!("{text} · "), p.muted);
+    let then = |text: &str| (text.to_string(), p.mark);
+    let under_ignore = app
+        .tree
+        .as_ref()
+        .is_some_and(|tree| matches!(tree.implied(&node.path), Some((_, TreeChoice::Ignore))));
+    match chosen(app, node) {
+        Some(Chosen::Own(TreeChoice::Track)) if under_ignore => {
+            return vec![detail("exception"), then("→ track")];
+        }
+        Some(Chosen::Own(TreeChoice::Track)) if node.status == NodeStatus::Ignored => {
+            return vec![then("→ stop ignoring")];
+        }
+        Some(Chosen::Own(TreeChoice::Track)) => return vec![then("→ track")],
+        Some(Chosen::Own(TreeChoice::Ignore)) => return vec![then("→ ignore")],
+        Some(Chosen::Own(TreeChoice::StopTracking)) => {
+            return vec![("→ stop tracking".into(), p.gone)];
+        }
+        Some(Chosen::With(_, TreeChoice::Track)) => {
+            return vec![detail("with its folder"), then("→ track")];
+        }
+        Some(Chosen::With(folder, _)) => {
+            let name = folder.to_string();
+            let name = name.rsplit('/').next().unwrap_or(&name).to_string();
+            return vec![detail(&format!("with {name}/")), then("→ ignore")];
+        }
+        None => {}
+    }
+    let mut parts = status_note(app, node);
+    let inside = chosen_inside(app, node);
+    if inside > 0 {
+        parts.insert(0, detail(&format!("{inside} chosen inside")));
+    }
+    parts
+}
+
+/// What dotlens does with the node now, as parts.
+fn status_note(app: &App, node: &Node) -> Vec<(String, Color)> {
     let p = &app.palette;
     let detail = |text: &str| (format!("{text} · "), p.muted);
     let tracked = || ("✓ tracked".to_string(), p.fresh);
@@ -184,9 +280,14 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     } else {
         "▸ "
     };
-    let mark = if selected { "› " } else { "  " };
-    let lead = format!("{mark}{}{fold}", "  ".repeat(row.depth));
+    // A choice's mark takes the lead; a selected row without one gets `›`, as in the panels.
+    // `›` on the selected row, then the row's mark in its own column, as in the panels.
+    let mark = if selected { "›" } else { " " };
+    let lead = format!("{mark}  {}{fold}", "  ".repeat(row.depth));
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
+    if let Some((glyph, color)) = glyph(app, node) {
+        buf.set_string(at.x + 1, at.y, glyph, over(bold().fg(color)));
+    }
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {
         NodeStatus::LeftOut { .. } | NodeStatus::Ignored => fg(p.muted),
@@ -241,6 +342,42 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     let muted = |text: String| Line::styled(text, fg(p.muted));
     let entry = node.entry.as_ref().map(|e| format!("{e}/"));
     let mut lines: Vec<Line<'static>> = Vec::new();
+    // What's chosen comes first: a fact, then what saving does with it.
+    let capture = if app.data.settings.capture_on_track {
+        ", and its files captured in the same commit"
+    } else {
+        "; its files then wait in Capture"
+    };
+    let choice = match chosen(app, node) {
+        Some(Chosen::Own(TreeChoice::Track)) => Some((
+            "Chosen: track.".to_string(),
+            format!("On save it's tracked{capture}."),
+        )),
+        Some(Chosen::Own(TreeChoice::Ignore)) => Some((
+            "Chosen: ignore.".to_string(),
+            "On save it's left out on every machine; anything of it in the data repo leaves it."
+                .to_string(),
+        )),
+        Some(Chosen::Own(TreeChoice::StopTracking)) => Some((
+            "Chosen: stop tracking.".to_string(),
+            "On save dotlens stops syncing it: the files stay, here and on other machines; its copies leave the data repo."
+                .to_string(),
+        )),
+        Some(Chosen::With(folder, choice)) => Some((
+            format!(
+                "Chosen with {folder}/: {}.",
+                if choice == TreeChoice::Track { "track" } else { "ignore" }
+            ),
+            "s saves it with the rest of the choices.".to_string(),
+        )),
+        None => None,
+    };
+    let choice_made = choice.is_some();
+    if let Some((fact, then)) = choice {
+        lines.push(Line::styled(fact, bold().fg(p.mark)));
+        lines.push(muted(then));
+        lines.push(Line::raw(""));
+    }
     // A folder's file list, after the prose; cut at the edge, never wrapped.
     let mut list: Vec<Line<'static>> = Vec::new();
     let mut after: Vec<Line<'static>> = Vec::new();
@@ -283,7 +420,9 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
                     "The recipe for {} suggests this folder: it holds plain config.",
                     entry.as_deref().unwrap_or("its folder")
                 )));
-                lines.push(muted("Nothing in it is tracked until you choose.".into()));
+                if !choice_made {
+                    lines.push(muted("Nothing in it is tracked until you choose.".into()));
+                }
             }
             NodeStatus::Ignored => {
                 lines.push(said(
@@ -381,6 +520,23 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             ));
         }
         _ => {}
+    }
+    // The row's cycle, or why it has none.
+    after.push(Line::raw(""));
+    match app.tree.as_ref().map(|tree| tree_options(tree, node)) {
+        _ if app.is_new(&node.path) => {
+            after.push(muted("space: track · ignore · nothing".into()));
+        }
+        Some(Ok(options)) => {
+            let words: Vec<&str> = options.iter().map(|o| choice_word(*o, node)).collect();
+            after.push(muted(format!("space: {} · nothing", words.join(" · "))));
+        }
+        // A left-out row says why above already.
+        Some(Err(_)) if matches!(node.status, NodeStatus::LeftOut { .. }) => {
+            after.pop();
+        }
+        Some(Err(why)) => after.push(muted(why)),
+        None => {}
     }
     let mut lines: Vec<Line<'static>> = lines
         .into_iter()

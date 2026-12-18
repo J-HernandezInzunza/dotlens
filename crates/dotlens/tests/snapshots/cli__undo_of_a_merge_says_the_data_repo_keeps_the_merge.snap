@@ -2,7 +2,7 @@
 source: crates/dotlens/tests/cli.rs
 expression: out
 ---
-Put back what merge 20251206T054640Z replaced:
+Put back what the merge in backup 20251206T054640Z replaced:
 
   ~/.zshrc  the version from before the merge
     @@ -2,4 +2,4 @@

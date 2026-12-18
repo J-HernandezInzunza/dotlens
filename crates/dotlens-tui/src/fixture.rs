@@ -1,5 +1,5 @@
 //! A main screen's data built by hand, shaped like the scenario the screens were designed on:
-//! two files to capture, three to restore, one conflict, new files in a tracked folder and a
+//! two files to capture, three to apply, one conflict, new files in a tracked folder and a
 //! suggested folder.
 
 use std::collections::BTreeMap;
@@ -13,6 +13,8 @@ use dotlens_core::{
 };
 
 use crate::app::{Data, Settings};
+use crate::dialog::{Confirm, Plan};
+use crate::pane::{blank, cut, prose};
 
 pub(crate) fn path(path: &str) -> HomePath {
     HomePath::try_from(path.to_string()).unwrap()
@@ -414,5 +416,35 @@ pub(crate) fn herdr() -> Listing {
             node("~/.config/herdr/keys.toml", File, Included, entry, None),
             node("~/.config/herdr/themes", Folder, Included, entry, None),
         ],
+    }
+}
+
+/// An apply's plan, long enough to scroll: a heading, a file with its diff (one line wider than
+/// any screen), and prose that wraps.
+pub(crate) fn plan(confirm: Option<Confirm>) -> Plan {
+    let mut lines = vec![
+        prose(ratatui::text::Line::raw(
+            "Write onto this machine, after a backup:",
+        )),
+        blank(),
+        prose(ratatui::text::Line::raw("  ~/.zshrc · changed on laptop")),
+        cut(ratatui::text::Line::raw("  @@ -1,30 +1,30 @@")),
+        cut(ratatui::text::Line::raw(format!(
+            "   export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:{}:$PATH\"",
+            "/opt/homebrew/bin".repeat(8)
+        ))),
+        cut(ratatui::text::Line::raw("  -alias g=git")),
+        cut(ratatui::text::Line::raw("  +alias g='git status'")),
+    ];
+    lines.extend((1..=24).map(|n| cut(ratatui::text::Line::raw(format!("   # line {n}")))));
+    lines.push(blank());
+    lines.push(prose(ratatui::text::Line::raw(
+        "Afterwards ~/.zshrc matches laptop's version. The file it replaces goes into a backup first, so u puts it back if this turns out wrong.",
+    )));
+    Plan {
+        title: "Apply".into(),
+        lines,
+        confirm,
+        scroll: 0,
     }
 }

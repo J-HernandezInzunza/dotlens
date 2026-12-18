@@ -2,4 +2,4 @@
 source: crates/dotlens/tests/cli.rs
 expression: run.err.unwrap()
 ---
-there's nothing to undo: no restore or merge has made a backup yet
+there's nothing to undo: no apply or merge has made a backup yet

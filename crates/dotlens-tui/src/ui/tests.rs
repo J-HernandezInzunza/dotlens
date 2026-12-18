@@ -2,7 +2,7 @@ use dotlens_core::Theme;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use crate::app::{App, Notice, NoticeKind};
+use crate::app::{App, Notice, NoticeKind, Request};
 use crate::fixture;
 
 fn screen(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
@@ -156,7 +156,324 @@ fn the_keys_box_says_it_holds_the_setup_too() {
     ));
     let terminal = screen(&app, 100, 30);
     let top: String = (0..100)
-        .map(|x| terminal.backend().buffer()[(x, 2)].symbol().to_string())
+        .map(|x| terminal.backend().buffer()[(x, 1)].symbol().to_string())
         .collect();
     assert!(top.contains("╭ Keys and setup ─"), "{top}");
+}
+
+fn with_plan(label: &str, danger: bool) -> App {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.dialog = Some(crate::dialog::Dialog::Plan(fixture::plan(Some(
+        crate::dialog::Confirm {
+            label: label.into(),
+            danger,
+            then: crate::dialog::Then::Ask(Request::Apply),
+        },
+    ))));
+    app
+}
+
+fn text_row(terminal: &Terminal<TestBackend>, y: u16) -> String {
+    let width = terminal.backend().buffer().area.width;
+    (0..width)
+        .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+        .collect()
+}
+
+#[test]
+fn a_plan_at_100_by_30() {
+    let app = with_plan("apply 1 file", false);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn a_plan_wraps_its_prose_and_cuts_its_diffs() {
+    let mut app = with_plan("apply 1 file", false);
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    let path = rows.iter().position(|r| r.contains("export PATH")).unwrap();
+    assert!(
+        !rows[path + 1].contains("homebrew"),
+        "the diff line isn't wrapped: {}",
+        rows[path + 1]
+    );
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('G')),
+    ));
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    let first = rows
+        .iter()
+        .position(|r| r.contains("Afterwards ~/.zshrc"))
+        .unwrap();
+    assert!(
+        rows[first + 1].contains("if this turns out wrong"),
+        "the prose wraps onto the next line: {}",
+        rows[first + 1]
+    );
+}
+
+#[test]
+fn a_plan_that_deletes_says_so_in_red() {
+    let app = with_plan("delete ~/.npmrc", true);
+    let terminal = screen(&app, 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (y, row) = (0..30)
+        .map(|y| (y, text_row(&terminal, y)))
+        .find(|(_, r)| r.contains("enter delete ~/.npmrc · esc cancel"))
+        .expect("the confirm key on the box's bottom edge");
+    let x = row[..row.find("delete").unwrap()].chars().count() as u16;
+    let cell = &buffer[(x, y)];
+    assert_eq!(cell.fg, app.palette.error);
+    assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+    // Keys look like keys; only the action that deletes is red.
+    let column = |text: &str| row[..row.find(text).unwrap()].chars().count() as u16;
+    assert_eq!(buffer[(column("enter"), y)].fg, app.palette.key);
+    assert_eq!(buffer[(column("esc"), y)].fg, app.palette.key);
+    assert_ne!(buffer[(column("cancel"), y)].fg, app.palette.error);
+
+    let app = with_plan("apply 1 file", false);
+    let terminal = screen(&app, 100, 30);
+    let (y, row) = (0..30)
+        .map(|y| (y, text_row(&terminal, y)))
+        .find(|(_, r)| r.contains("enter apply 1 file · esc cancel"))
+        .unwrap();
+    let x = row[..row.find("apply 1").unwrap()].chars().count() as u16;
+    assert_ne!(terminal.backend().buffer()[(x, y)].fg, app.palette.error);
+}
+
+#[test]
+fn marked_rows_and_their_count_show() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    for c in "2 j ".chars() {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ));
+    }
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    assert!(
+        rows.iter().any(|r| r.contains("╭ 2 Apply (3) · 2 marked ")),
+        "{rows:#?}"
+    );
+    // The mark has its own column, beside the selection's `›`.
+    let marked = rows
+        .iter()
+        .filter(|r| r.chars().nth(2) == Some('●'))
+        .count();
+    assert_eq!(marked, 2, "{rows:#?}");
+}
+
+#[test]
+fn a_tall_dialog_leaves_the_header_and_notice_line_showing() {
+    let mut app = with_plan("apply 1 file", false);
+    app.notice = Some(Notice {
+        kind: NoticeKind::Info,
+        text: "Back from the merge tool: review the result, then confirm.".into(),
+        warning: None,
+    });
+    let terminal = screen(&app, 100, 30);
+    assert!(text_row(&terminal, 0).starts_with(" dotlens "));
+    assert_eq!(
+        text_row(&terminal, 27).trim_end(),
+        " ↻ Back from the merge tool: review the result, then confirm."
+    );
+}
+
+#[test]
+fn the_undo_lists_hints_are_labelled_undo() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.dialog = Some(crate::dialog::Dialog::Undo {
+        backups: vec![crate::app::Backup {
+            id: "20261218T143200Z".into(),
+            kind: dotlens_core::BackupKind::Restore,
+            at: "today 14:32".into(),
+            files: vec![fixture::path("~/.zshrc")],
+        }],
+        selected: 0,
+        scroll: 0,
+    });
+    let terminal = screen(&app, 100, 30);
+    assert!(
+        text_row(&terminal, 28).starts_with(" Undo:      j/k choose"),
+        "{}",
+        text_row(&terminal, 28)
+    );
+}
+
+#[test]
+fn undecided_rows_show_what_is_chosen_folded_or_open() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    let key = |app: &mut App, c: char| {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ))
+    };
+    // keys.toml: track. themes/: ignore, then dawn.toml back to nothing.
+    for c in "4 jij ".chars() {
+        key(&mut app, c);
+    }
+    let terminal = screen(&app, 100, 30);
+    // The panels only: the right pane's title names a file too.
+    let rows: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y).chars().take(41).collect())
+        .collect();
+    let find = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
+            .clone()
+    };
+    assert!(find("╭ 4 Undecided").contains("· 2 chosen"), "{rows:#?}");
+    let keys = find("keys.toml");
+    assert!(
+        keys.starts_with("│ + ") && keys.contains("→ track"),
+        "{keys}"
+    );
+    let themes = find("themes/");
+    assert!(themes.starts_with("│ ± "), "{themes}");
+    assert!(
+        themes.contains("1 ignore"),
+        "the folder says what's chosen: {themes}"
+    );
+    let dusk = find("dusk.toml");
+    assert!(
+        dusk.starts_with("│ × ") && dusk.contains("→ ignore"),
+        "{dusk}"
+    );
+    assert!(find("dawn.toml").contains(" new "), "dawn has no choice");
+    let x = keys.chars().position(|c| c == '+').unwrap() as u16;
+    let y = rows.iter().position(|r| r.contains("keys.toml")).unwrap() as u16;
+    assert_eq!(terminal.backend().buffer()[(x, y)].fg, app.palette.fresh);
+}
+
+#[test]
+fn a_tight_undecided_title_keeps_its_choices_and_drops_the_count() {
+    use dotlens_core::view::Choice;
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    for path in [
+        "~/.config/herdr/keys.toml",
+        "~/.config/herdr/themes/dawn.toml",
+    ] {
+        app.choices.insert(fixture::path(path), Choice::Track);
+    }
+    let terminal = screen(&app, 100, 30);
+    let title = (0..30)
+        .map(|y| text_row(&terminal, y))
+        .find(|r| r.contains("4 Undecided"))
+        .unwrap();
+    assert!(title.starts_with("╭ 4 Undecided · 2 chosen ─"), "{title}");
+}
+
+#[test]
+fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
+    let mut app = tree_with_claude_open(100, 30);
+    let key = |app: &mut App, c: char| {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ))
+    };
+    let select = |app: &mut App, at: &str| {
+        app.tree.as_mut().unwrap().select_path(&fixture::path(at));
+    };
+    select(&mut app, "~/.npmrc");
+    key(&mut app, ' ');
+    select(&mut app, "~/.claude/CLAUDE.md");
+    key(&mut app, 'i');
+    let terminal = screen(&app, 100, 30);
+    // The rows only: the details beside them name the selected path too.
+    let rows: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y).chars().take(54).collect())
+        .collect();
+    let find = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
+            .clone()
+    };
+    let npmrc = find(".npmrc ");
+    assert!(npmrc.starts_with("│ − "), "{npmrc}");
+    assert!(npmrc.contains("→ stop tracking"), "{npmrc}");
+    let claude_md = find("CLAUDE.md ");
+    assert!(claude_md.contains("→ ignore"), "{claude_md}");
+    let claude = find(".claude/ ");
+    assert!(claude.starts_with("│ ± "), "{claude}");
+    assert!(claude.contains("1 chosen inside"), "{claude}");
+
+    let (_, lines) = super::tree::details(&app, 40);
+    let details: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let details = details.join("\n");
+    assert!(details.starts_with("Chosen: ignore."), "{details}");
+    assert!(details.contains("space: ignore · nothing"), "{details}");
+}
+
+#[test]
+fn a_chosen_suggested_folder_no_longer_says_nothing_is_chosen() {
+    let mut app = tree_with_claude_open(100, 30);
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/commands"));
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('t')),
+    ));
+    let (_, lines) = super::tree::details(&app, 40);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let text = text.join(" ");
+    assert!(text.contains("Chosen: track."), "{text}");
+    assert!(!text.contains("until you choose"), "{text}");
+}
+
+#[test]
+fn the_selected_row_keeps_its_marker_beside_a_choice() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    for c in "2 ".chars() {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ));
+    }
+    let terminal = screen(&app, 100, 30);
+    let marked: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y))
+        .filter(|r| r.starts_with("│›● "))
+        .collect();
+    assert_eq!(marked.len(), 1, "selected and marked: both show");
+}
+
+#[test]
+fn the_undo_list_marks_the_selected_backup() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    let backup = |at: &str| crate::app::Backup {
+        id: at.into(),
+        kind: dotlens_core::BackupKind::Restore,
+        at: at.into(),
+        files: vec![fixture::path("~/.zshrc")],
+    };
+    app.dialog = Some(crate::dialog::Dialog::Undo {
+        backups: vec![backup("today 14:32"), backup("today 14:30")],
+        selected: 1,
+        scroll: 0,
+    });
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    assert!(
+        rows.iter().any(|r| r.contains("› today 14:30")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("  today 14:32")),
+        "{rows:#?}"
+    );
 }

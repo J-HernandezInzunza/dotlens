@@ -4,7 +4,7 @@ expression: status
 ---
 Data repo ~/dotfiles · machine laptop · profiles base
 
-To restore, with `dotlens restore`:
+To apply, with `dotlens apply`:
   ~/.config/app/b.toml  deleted on mini
   Or keep this machine's: dotlens capture --keep-live <path>
 

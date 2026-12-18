@@ -4,7 +4,7 @@ expression: out
 ---
 Data repo [tmp]/repo · machine mini · profiles base
 
-The data repo is in the middle of a merge; finish or abort that with git before capturing or restoring.
+The data repo is in the middle of a merge; finish or abort that with git before capturing or applying.
 
 Can't compare:
   `[tmp]/repo/base/.zshrc` has uncommitted changes in the data repo; commit or discard them

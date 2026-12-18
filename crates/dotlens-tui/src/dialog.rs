@@ -1,18 +1,91 @@
-//! Boxes over the screen. For now "Keys and setup" (`?`): every key that works, by group, with the
-//! data repo, this machine, its profiles and the settings.
+//! Boxes over the screen: "Keys and setup" (`?`), every key that works by group with the data
+//! repo, this machine, its profiles and the settings; and a plan, what a write will do, shown
+//! before it's confirmed.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
-use crate::app::App;
-use crate::pane::wrap;
+use crate::app::{App, Backup, Request};
+use crate::pane::{PaneLine, flow, wrap};
+use crate::plans::{count, kind_word};
 use crate::ui::{bold, fg};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
-    Keys { scroll: usize },
+    Keys {
+        scroll: usize,
+    },
+    Plan(Plan),
+    /// "Quit": what isn't saved or pushed; `esc` or `q` again quits, `enter` goes back.
+    Quit(Plan),
+    /// "Undo an apply or merge": the backups, newest first, one selected.
+    Undo {
+        backups: Vec<Backup>,
+        selected: usize,
+        scroll: usize,
+    },
+}
+
+impl Dialog {
+    /// The first line shown.
+    pub(crate) fn scroll_mut(&mut self) -> &mut usize {
+        match self {
+            Dialog::Keys { scroll }
+            | Dialog::Plan(Plan { scroll, .. })
+            | Dialog::Quit(Plan { scroll, .. })
+            | Dialog::Undo { scroll, .. } => scroll,
+        }
+    }
+}
+
+/// The undo list's line holding its first backup, below the heading and a blank line.
+pub(crate) const UNDO_FIRST: usize = 2;
+const UNDO_WIDTH: u16 = 84;
+
+/// What a write will do: its files and diffs, what it leaves out, the commit. Nothing is written
+/// until it's confirmed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Plan {
+    pub title: String,
+    pub lines: Vec<PaneLine>,
+    /// `None` when there's nothing to confirm (everything was left out): esc closes it.
+    pub confirm: Option<Confirm>,
+    pub scroll: usize,
+}
+
+/// What `enter` does, named on the box and in the hints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    /// "apply 2 files", "delete ~/.npmrc".
+    pub label: String,
+    /// It deletes something: the label is red.
+    pub danger: bool,
+    /// What `enter` does next.
+    pub then: Then,
+}
+
+/// What a confirm does next: ask the engine (apply the plan, or a next step such as the merge
+/// tool), or something on the screen itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Then {
+    Ask(Request),
+    /// Drop every unsaved choice.
+    DiscardChoices,
+    Quit,
+}
+
+impl Confirm {
+    /// Enter applies the plan.
+    pub(crate) fn apply(label: String, danger: bool) -> Confirm {
+        Confirm {
+            label,
+            danger,
+            then: Then::Ask(Request::Apply),
+        }
+    }
 }
 
 /// Where a dialog goes: its box, and the lines inside it (a blank line above and below).
@@ -22,21 +95,30 @@ pub(crate) struct Place {
 }
 
 const KEYS_WIDTH: u16 = 72;
+/// Plans are wider: their diffs aren't wrapped, and a secret's allow snippet (a 64-digit
+/// fingerprint) fits whole from a 100-column screen.
+const PLAN_WIDTH: u16 = 96;
 /// The key column, indent included.
 const KEY_COLUMN: usize = 26;
 
-/// The dialog's box, centered on the screen, as tall as its lines need.
+/// The dialog's box, centered over the panels, as tall as its lines need.
 pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
-    app.dialog?;
-    let width = screen.width.saturating_sub(4).min(KEYS_WIDTH);
+    let widest = match app.dialog.as_ref()? {
+        Dialog::Keys { .. } | Dialog::Quit(_) => KEYS_WIDTH,
+        Dialog::Plan(_) => PLAN_WIDTH,
+        Dialog::Undo { .. } => UNDO_WIDTH,
+    };
+    let width = screen.width.saturating_sub(4).min(widest);
     let lines = lines(app, width.saturating_sub(4)).len() as u16;
-    let height = (lines + 4).min(screen.height.saturating_sub(4));
+    // Between the header and the notice line, so what just happened stays in sight.
+    let room = screen.height.saturating_sub(4);
+    let height = (lines + 4).min(room);
     if width < 10 || height < 5 {
         return None;
     }
     let frame = Rect {
         x: screen.x + (screen.width - width) / 2,
-        y: screen.y + (screen.height - height) / 2,
+        y: screen.y + 1 + (room - height) / 2,
         width,
         height,
     };
@@ -51,10 +133,51 @@ pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
 
 /// The dialog's lines at `width` cells.
 pub(crate) fn lines(app: &App, width: u16) -> Vec<Line<'static>> {
-    match app.dialog {
+    match &app.dialog {
         Some(Dialog::Keys { .. }) => keys(app, width as usize),
+        Some(Dialog::Plan(plan) | Dialog::Quit(plan)) => flow(plan.lines.iter().cloned(), width),
+        Some(Dialog::Undo {
+            backups, selected, ..
+        }) => undo(app, backups, *selected, width as usize),
         None => Vec::new(),
     }
+}
+
+/// Each backup on one line, when, what kind and which files, the selected one highlighted.
+fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Line<'static>> {
+    let p = &app.palette;
+    let mut lines = vec![
+        Line::styled(
+            "Put back what an apply or merge replaced here:",
+            bold().fg(p.restore),
+        ),
+        Line::raw(""),
+    ];
+    let when = backups
+        .iter()
+        .map(|b| b.at.chars().count())
+        .max()
+        .unwrap_or(0);
+    for (i, backup) in backups.iter().enumerate() {
+        let files: Vec<String> = backup.files.iter().map(|f| f.to_string()).collect();
+        // `›` marks the selected backup, for a terminal without color too.
+        let sel = if i == selected { "›" } else { " " };
+        let text = format!(
+            "{sel} {:<when$}  {:<7}  {}: {}",
+            backup.at,
+            kind_word(backup.kind),
+            count(files.len(), "file"),
+            files.join(", ")
+        );
+        let line = if i == selected {
+            let padded = format!("{text:<width$}");
+            Line::styled(padded, Style::new().fg(p.selected_fg).bg(p.selected_bg))
+        } else {
+            Line::raw(text)
+        };
+        lines.push(line);
+    }
+    lines
 }
 
 fn keys(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -138,15 +261,56 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("g / G", "first / last"),
                 ("0 or enter", "focus the diff"),
                 ("J K  ctrl-d/u", "scroll the diff"),
-                ("esc", "back to the list"),
+                (
+                    "esc",
+                    "back: out of the diff, off the marks, then asks to quit",
+                ),
+            ],
+        ),
+        (
+            "Capture and apply",
+            vec![
+                ("space", "choose the file (marks it ●); again to unchoose"),
+                ("A", "choose every file in the panel; again to clear"),
+                ("c", "capture the chosen files, or the selected one"),
+                ("a", "apply the chosen files, or the selected one"),
+                (
+                    "c in Apply",
+                    "keep this machine's version: capture it over the incoming change",
+                ),
+                ("esc", "clear the choices"),
+            ],
+        ),
+        (
+            "Conflicts",
+            vec![
+                ("c", "capture this machine's version"),
+                ("a", "apply the other machine's version"),
+                (
+                    "m",
+                    "merge both: git first; if it can't, your merge tool, after asking",
+                ),
             ],
         ),
         (
             "Undecided",
-            vec![(
-                "enter on a folder",
-                "show or hide its files (suggested folders too)",
-            )],
+            vec![
+                (
+                    "space",
+                    "choose: track, then ignore, then nothing; on a folder, every file in it",
+                ),
+                ("t / i", "choose track / ignore"),
+                ("A", "choose track for every new file; again to clear"),
+                ("d", "discard every unsaved choice (asks first)"),
+                (
+                    "s",
+                    "review and save every choice, in one commit (with capture_on_track, tracked files are captured in it)",
+                ),
+                (
+                    "enter on a folder",
+                    "show or hide its files (suggested folders too)",
+                ),
+            ],
         ),
         (
             "Track more (+)",
@@ -155,6 +319,16 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "+",
                     "browse home's config: what's tracked, suggested, ignored or left out",
                 ),
+                (
+                    "space",
+                    "choose for the row: track, ignore, stop ignoring, stop tracking, or an exception inside a folder you ignore; again for the next, then nothing",
+                ),
+                ("t / i", "choose track / ignore"),
+                (
+                    "s",
+                    "review and save every choice (here and in Undecided) in one commit",
+                ),
+                ("d", "discard every unsaved choice (asks first)"),
                 (
                     "enter  l / h",
                     "open or close a folder; h on a file goes to its folder",
@@ -167,6 +341,13 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
+            "Undo (u)",
+            vec![(
+                "u",
+                "undo an apply or merge: choose one, see what goes back, confirm",
+            )],
+        ),
+        (
             "Mouse",
             vec![
                 ("click", "select a row and focus its panel"),
@@ -174,22 +355,98 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("wheel", "scroll what's under the pointer"),
             ],
         ),
-        ("App", vec![("?", "this list"), ("q", "quit")]),
+        (
+            "Marks",
+            vec![
+                ("●", "chosen for the panel's action (Capture, Apply)"),
+                ("+  ×", "chosen to track / to ignore"),
+                ("−", "chosen to stop tracking (the tree)"),
+                ("›", "the selected row"),
+                ("±", "a mix of choices inside this folder"),
+            ],
+        ),
+        (
+            "App",
+            vec![
+                ("?", "this list"),
+                (
+                    "q  or  esc",
+                    "quit: asks first, saying what isn't saved or pushed; esc or q again quits, enter goes back",
+                ),
+            ],
+        ),
     ]
 }
 
 pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
     let p = &app.palette;
-    let (Some(place), Some(Dialog::Keys { scroll })) = (place(app, screen), app.dialog) else {
+    let (Some(place), Some(dialog)) = (place(app, screen), &app.dialog) else {
         return;
+    };
+    // Keys look like keys (as in the hints); only an action that deletes is red.
+    let key = |key: &'static str| Span::styled(key, bold().fg(p.key));
+    let said = |text: String, danger: bool| {
+        Span::styled(
+            text,
+            if danger {
+                bold().fg(p.error)
+            } else {
+                fg(p.focus)
+            },
+        )
+    };
+    let footer = |pairs: Vec<(&'static str, String, bool)>| {
+        let mut spans = vec![Span::raw(" ")];
+        for (i, (k, what, danger)) in pairs.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", fg(p.focus)));
+            }
+            spans.push(key(k));
+            spans.push(said(format!(" {what}"), danger));
+        }
+        spans.push(Span::raw(" "));
+        Line::from(spans)
+    };
+    let close = || footer(vec![("esc", "close".into(), false)]);
+    let (title, footer, scroll) = match dialog {
+        Dialog::Keys { scroll } => (" Keys and setup ".to_string(), close(), *scroll),
+        Dialog::Undo { scroll, .. } => (
+            " Undo an apply or merge ".to_string(),
+            footer(vec![
+                ("enter", "see what goes back".into(), false),
+                ("esc", "close".into(), false),
+            ]),
+            *scroll,
+        ),
+        Dialog::Quit(plan) => {
+            let danger = plan.confirm.as_ref().is_some_and(|c| c.danger);
+            (
+                " Quit ".to_string(),
+                footer(vec![
+                    ("esc", "quit".into(), danger),
+                    ("enter", "go back".into(), false),
+                ]),
+                plan.scroll,
+            )
+        }
+        Dialog::Plan(plan) => {
+            let footer = match &plan.confirm {
+                Some(confirm) => footer(vec![
+                    ("enter", confirm.label.clone(), confirm.danger),
+                    ("esc", "cancel".into(), false),
+                ]),
+                None => close(),
+            };
+            (format!(" {} ", plan.title), footer, plan.scroll)
+        }
     };
     let lines = lines(app, place.body.width);
     Clear.render(place.frame, buf);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(bold().fg(p.focus))
-        .title(Line::styled(" Keys and setup ", bold().fg(p.focus)))
-        .title_bottom(Line::styled(" esc close ", fg(p.focus)).right_aligned());
+        .title(Line::styled(title, bold().fg(p.focus)))
+        .title_bottom(footer.right_aligned());
     let visible = place.body.height as usize;
     if lines.len() > visible {
         block = block.title_bottom(Line::styled(

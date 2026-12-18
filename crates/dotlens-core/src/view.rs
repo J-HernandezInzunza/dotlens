@@ -237,6 +237,13 @@ pub fn suggested(ctx: &Context) -> Result<Vec<Suggested>> {
         .filter(|entry| ctx.config().profiles.contains(&entry.profile));
     for entry in entries {
         let Some(pin) = &entry.recipe else { continue };
+        // Files the entry tracks already (opted in one by one) are decided: they leave the
+        // suggestion.
+        let tracked: Vec<HomePath> = scan(entry, &ctx.env().home)?
+            .items
+            .into_iter()
+            .map(|item| item.path)
+            .collect();
         for folder in ctx.available(entry) {
             let inside = &folder.relative()[entry.target.relative().len() + 1..];
             // The entry's ignore list still applies: ignored files leave the suggestion, and a
@@ -247,7 +254,7 @@ pub fn suggested(ctx: &Context) -> Result<Vec<Suggested>> {
                 .items
                 .into_iter()
                 .map(|item| item.path)
-                .filter(|path| folder.contains(path))
+                .filter(|path| folder.contains(path) && !tracked.contains(path))
                 .collect();
             if !files.is_empty() {
                 suggested.push(Suggested {
@@ -698,6 +705,35 @@ ignore = []
 
         assert_eq!(suggested.len(), 1);
         assert_eq!(suggested[0].files, [home("~/.pi/agent/prompts/draft.md")]);
+    }
+
+    #[test]
+    fn files_already_tracked_leave_a_suggested_folder() {
+        let manifest = MANIFEST.replace(
+            "include = [\"settings.json\"]\nignore = []",
+            "include = [\"settings.json\"]\nadded = [\"prompts/review.md\"]\nignore = []",
+        );
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".pi/agent/prompts/review.md", "x");
+        fx.live(".pi/agent/prompts/draft.md", "x");
+
+        let suggested = suggestions(&fx);
+
+        assert_eq!(suggested.len(), 1);
+        assert_eq!(suggested[0].files, [home("~/.pi/agent/prompts/draft.md")]);
+
+        fx.live(".pi/agent/prompts/draft.md", "x");
+        let manifest = MANIFEST.replace(
+            "include = [\"settings.json\"]\nignore = []",
+            "include = [\"settings.json\"]\nadded = [\"prompts/review.md\", \"prompts/draft.md\"]\nignore = []",
+        );
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".pi/agent/prompts/review.md", "x");
+        fx.live(".pi/agent/prompts/draft.md", "x");
+        assert!(
+            suggestions(&fx).is_empty(),
+            "every file decided: no suggestion"
+        );
     }
 
     #[test]

@@ -47,8 +47,8 @@ pub struct FileStatus {
     /// file in the repo folder.
     pub snapshot: Option<FileState>,
     pub state: State,
-    /// For changes and deletions there, and changes on both sides: the `Machine:` trailer of
-    /// the last commit that touched the snapshot, unless it's this machine's own (a merge since
+    /// For changes, deletions and new files there, and changes on both sides: the `Machine:`
+    /// trailer of the last commit that touched the snapshot, unless it's this machine's own (a merge since
     /// undone, say), when there's no other machine to name.
     pub changed_by: Option<String>,
 }
@@ -257,6 +257,7 @@ impl Context {
                 let changed_by = match state {
                     State::ChangedThere { .. }
                     | State::DeletedThere
+                    | State::MissingHere
                     | State::Conflict {
                         first_sync: false, ..
                     } => git::last_machine(&self.env, &self.repo, &repo_path)?

@@ -18,15 +18,15 @@ Data repo ~/dotfiles · machine mini · profiles base
 To capture, with `dotlens capture`:
   ~/.gitconfig  changed here
 
-To restore, with `dotlens restore`:
+To apply, with `dotlens apply`:
   ~/.claude/settings.json  changed on laptop
   Or keep this machine's: dotlens capture --keep-live <path>
 
 Changed on both sides; choose for each:
   ~/.zshrc  changed here and on laptop
   Keep this machine's:  dotlens capture --keep-live <path>
-  Take the data repo's: dotlens restore --take-snapshot <path>
-  Merge the two:        dotlens restore --merge <path>
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>
 
 1 file in sync.
 ```
@@ -35,7 +35,7 @@ Changed on both sides; choose for each:
   encoded name and not a template. You can open it and read your config.
 - **Three-way status.** Each machine remembers what it last synced, so dotlens can tell "changed
   here" from "changed on laptop" from "changed on both", instead of just "different".
-- **Nothing written unseen.** Capture and restore show a plan with diffs and ask once. Restore
+- **Nothing written unseen.** Capture and apply show a plan with diffs and ask once. Apply
   backs up whatever it replaces, and `dotlens undo` puts it back.
 - **No secrets in the repo.** Capture and push scan for keys and tokens and stop on a finding.
   Known secret files (`auth.json`, private keys, history, caches) are always left out.
@@ -69,7 +69,7 @@ On every other machine:
 
 ```sh
 dotlens clone git@github.com:you/dotfiles.git
-dotlens restore              # shows what lands here, backs up, writes
+dotlens apply                # shows what lands here, backs up, writes
 ```
 
 ## Day to day
@@ -78,19 +78,19 @@ dotlens restore              # shows what lands here, backs up, writes
 | --- | --- |
 | `dotlens status` | Every tracked file that differs, grouped by what to do about it. `--all` lists clean ones too |
 | `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
-| `dotlens restore [paths]` | Write the data repo's changes onto this machine, after a backup |
+| `dotlens apply [paths]` | Write the data repo's changes onto this machine, after a backup |
 | `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull only fast-forwards |
 | `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only) |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
 | `dotlens untrack <path>` | Stop tracking a whole file or folder: its copies leave the repo, the files here stay |
-| `dotlens undo` | Put back what the last restore or merge replaced (`--list` shows the backups) |
+| `dotlens undo` | Put back what the last apply or merge replaced (`--list` shows the backups) |
 | `dotlens rules [recipe]` | Show what dotlens always leaves out, and the recipes |
 
 Writes show their plan and ask once. Pass `--yes` in scripts; without a terminal and without
 `--yes`, nothing is written.
 
 When a file changed on both sides, dotlens never picks for you. Keep this machine's version, take
-the repo's, or merge the two: `restore --merge` runs a real three-way merge against the version
+the repo's, or merge the two: `apply --merge` runs a real three-way merge against the version
 both machines last agreed on, and opens your git `merge.tool` only if git can't merge on its own.
 It shows what changes here and what the other machines get, names any line the merge drops, then
 writes the result here (after a backup) and captures it in one commit.
@@ -132,7 +132,7 @@ writes the result here (after a backup) and captures it in one commit.
   ```
 
 - **Sync state** stays on each machine (`~/.local/state/dotlens/`): the hash of every file as of
-  its last capture or restore. That's the base of the three-way compare, and it never goes in
+  its last capture or apply. That's the base of the three-way compare, and it never goes in
   the repo.
 - **Copies, not links.** Apps that save by replacing a file break symlinks, and links let app
   caches leak into the repo. Live files stay real files.

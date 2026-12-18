@@ -1,6 +1,5 @@
 ---
 source: crates/dotlens-tui/src/ui/tests.rs
-assertion_line: 41
 expression: "screen(&app, 80, 24).backend()"
 ---
 " dotlens   this machine: mini · profile: base  not shared yet · 3 files in sync "
@@ -15,8 +14,8 @@ expression: "screen(&app, 80, 24).backend()"
 "│                               ││                                             │"
 "│                               ││                                             │"
 "╰───────────────────────────────╯│                                             │"
-"╭ 2 Restore (0) ────────────────╮│                                             │"
-"│ Nothing to restore.           ││                                             │"
+"╭ 2 Apply (0) ──────────────────╮│                                             │"
+"│ Nothing to apply.             ││                                             │"
 "╰───────────────────────────────╯│                                             │"
 "╭ 3 Conflicts (0) ──────────────╮│                                             │"
 "│ No conflicts.                 ││                                             │"
@@ -26,4 +25,4 @@ expression: "screen(&app, 80, 24).backend()"
 "╰───────────────────────────────╯╰─────────────────────────────────────────────╯"
 "                                                                                "
 "                                                                                "
-" Global:    1-4 panels · tab next · ? keys, setup · q quit · + track more       "
+" Global:    1-4 panels · tab next · ? keys, setup · q quit · u undo             "

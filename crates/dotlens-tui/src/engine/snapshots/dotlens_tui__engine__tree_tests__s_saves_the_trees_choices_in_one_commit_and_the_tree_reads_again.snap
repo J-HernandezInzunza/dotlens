@@ -1,0 +1,41 @@
+---
+source: crates/dotlens-tui/src/engine/tree_tests.rs
+expression: plan_text(&app)
+---
+Track:
+  ~/.config/ghostty/config
+
+Stop tracking (the files stay, here and on other machines; dotlens stops syncing them):
+  ~/.npmrc  removes 1 file from the data repo
+
+Capture, in the same commit:
+
+  ~/.config/ghostty/config  new
+    @@ -0,0 +1 @@
+    +font-size = 14
+
+In the data repo's dotlens.toml:
+    @@ -4,10 +4,6 @@
+
+     [[entry]]
+     profile = "base"
+    -target = "~/.npmrc"
+    -
+    -[[entry]]
+    -profile = "base"
+     target = "~/.config/herdr"
+     include = [] # empty: everything in the folder
+     ignore = []
+    @@ -19,3 +15,9 @@
+     include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
+     added = []
+     ignore = ["skills/synced/"]
+    +
+    +[[entry]]
+    +profile = "base"
+    +target = "~/.config/ghostty"
+    +include = ["config"]
+    +ignore = []
+
+One commit: Stop tracking ~/.npmrc in base; track ~/.config/ghostty/config in base; capture
+1 file from mini

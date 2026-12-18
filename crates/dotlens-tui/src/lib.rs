@@ -1,4 +1,4 @@
-//! The dotlens full-screen view: panels for what to capture, restore and decide, with the
+//! The dotlens full-screen view: panels for what to capture, apply and decide, with the
 //! selected file's diff beside them.
 //!
 //! `app` holds the state and changes it on messages, `ui` draws it, and `run` owns the terminal
@@ -6,13 +6,18 @@
 
 mod app;
 mod dialog;
+mod engine;
 #[cfg(test)]
 mod fixture;
 mod layout;
 mod pane;
+mod plans;
 mod theme;
+mod time;
 mod tree;
 mod ui;
+#[cfg(test)]
+mod world;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,8 +31,10 @@ use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
-use app::{App, Data, Msg, Request, Settings};
+use app::{App, Data, Msg, Settings};
+use engine::{Engine, Handover};
 
 #[derive(Debug)]
 pub enum Error {
@@ -69,8 +76,9 @@ impl From<io::Error> for Error {
 /// Reads what the screen shows, then takes over the terminal until the person quits and puts it
 /// back as it was. Reading comes first, so an engine error prints like any command's.
 /// `theme` overrides the machine config's.
-pub fn run(ctx: &Context, theme: Option<Theme>) -> Result<(), Error> {
+pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
     let mut app = App::new(load(ctx)?, theme.unwrap_or(ctx.config().theme));
+    let mut engine = Engine::new(ctx);
     ratatui::run(|terminal| -> io::Result<()> {
         let _mouse = MouseCapture::start()?;
         let size = terminal.size()?;
@@ -83,15 +91,19 @@ pub fn run(ctx: &Context, theme: Option<Theme>) -> Result<(), Error> {
             if let Some(msg) = message(event::read()?) {
                 app.update(msg);
             }
-            for request in app.take_requests() {
-                let msg = match request {
-                    Request::List(dir) => Msg::Listed {
-                        listing: ctx.list_home(dir.as_ref()).map_err(|err| err.to_string()),
-                        dir,
-                    },
-                };
-                app.update(msg);
-            }
+            engine.answer_all(&mut app, |handover| match handover {
+                Handover::Suspend { banner } => {
+                    execute!(io::stdout(), DisableMouseCapture)?;
+                    ratatui::try_restore()?;
+                    println!("{banner}");
+                    Ok(())
+                }
+                Handover::Resume => {
+                    enable_raw_mode()?;
+                    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+                    terminal.clear()
+                }
+            })?;
         }
         Ok(())
     })?;

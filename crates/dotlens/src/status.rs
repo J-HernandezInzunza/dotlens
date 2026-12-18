@@ -22,7 +22,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     if repo_state != RepoState::Ready {
         writeln!(
             out,
-            "\nThe data repo is {}; finish or abort that with git before capturing or restoring.",
+            "\nThe data repo is {}; finish or abort that with git before capturing or applying.",
             match repo_state {
                 RepoState::Merging => "in the middle of a merge",
                 RepoState::Rebasing => "in the middle of a rebase",
@@ -67,7 +67,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
 
     for (title, rows_) in [
         ("To capture, with `dotlens capture`:", &to_capture),
-        ("To restore, with `dotlens restore`:", &to_restore),
+        ("To apply, with `dotlens apply`:", &to_restore),
     ] {
         if !rows_.is_empty() {
             writeln!(out, "\n{title}")?;
@@ -89,12 +89,9 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
         )?;
         writeln!(
             out,
-            "  Take the data repo's: dotlens restore --take-snapshot <path>"
+            "  Take the data repo's: dotlens apply --take-snapshot <path>"
         )?;
-        writeln!(
-            out,
-            "  Merge the two:        dotlens restore --merge <path>"
-        )?;
+        writeln!(out, "  Merge the two:        dotlens apply --merge <path>")?;
     }
 
     if all && !clean.is_empty() {

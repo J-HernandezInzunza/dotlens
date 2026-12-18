@@ -2,6 +2,7 @@
 //! two rows of key hints. Reads the state; never changes it.
 
 use dotlens_core::view::Upstream;
+use dotlens_core::view::{Choice, ChoiceSummary, Mark};
 use dotlens_core::{Row, State};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -11,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
 use crate::app::{App, NoticeKind, Panel, UndecidedRow};
-use crate::dialog;
+use crate::dialog::{self, Dialog};
 use crate::layout::{self, Areas};
 use crate::pane;
 use crate::theme::Palette;
@@ -178,7 +179,29 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             }
             _ => app.len(panel).to_string(),
         };
-        let title = format!(" {} {} ({count}) ", panel.index() + 1, panel.title());
+        let marked = match (panel, app.marked[panel.index()].len(), app.choices.len()) {
+            (Panel::Undecided, _, 0) => String::new(),
+            (Panel::Undecided, _, n) => format!(" · {n} chosen"),
+            (_, 0, _) => String::new(),
+            (_, n, _) => format!(" · {n} marked"),
+        };
+        let title = |count: &str| {
+            format!(
+                " {} {} ({count}){marked} ",
+                panel.index() + 1,
+                panel.title()
+            )
+        };
+        let mut title = title(&count);
+        // Tight with choices made: Undecided's count loses its detail so "· N chosen" shows.
+        // Without choices the detail stays (a bare count read as unclear), cut if need be.
+        if panel == Panel::Undecided
+            && !marked.is_empty()
+            && title.chars().count() + 2 > rect.width as usize
+        {
+            // "(3)" beside "4 chosen" would mix rows with files.
+            title = format!(" {} {}{marked} ", panel.index() + 1, panel.title());
+        }
         let len = app.len(panel);
         let inner = layout::inner(rect);
         let visible = inner.height as usize;
@@ -198,7 +221,7 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
         if len == 0 {
             let empty = match panel {
                 Panel::Capture => "Nothing to capture.",
-                Panel::Restore => "Nothing to restore.",
+                Panel::Apply => "Nothing to apply.",
                 Panel::Conflicts => "No conflicts.",
                 Panel::Undecided => "Nothing new to track.",
             };
@@ -219,7 +242,17 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
                 .iter()
                 .map(|row| undecided_text(app, row))
                 .collect(),
-            _ => app.rows(panel).iter().map(|row| row_text(p, row)).collect(),
+            _ => app
+                .rows(panel)
+                .iter()
+                .map(|row| {
+                    let mut text = row_text(p, row);
+                    if app.marked[panel.index()].contains(&row.file.path) {
+                        text.lead = "● ";
+                    }
+                    text
+                })
+                .collect(),
         };
         for (k, line) in lines.iter().skip(offset).take(visible).enumerate() {
             let at = Rect {
@@ -255,7 +288,7 @@ pub(crate) fn framed(p: &Palette, focused: bool, title: String, width: u16) -> B
 
 /// A row's parts: the mark, a fold arrow or indent, the path, and the note at the right edge.
 pub(crate) struct RowText {
-    lead: &'static str,
+    pub lead: &'static str,
     lead_color: Color,
     /// Never cut, unlike the path after it.
     prefix: &'static str,
@@ -324,54 +357,109 @@ fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
         path.rsplit('/').next().unwrap_or(&path).to_string()
     };
     const INSIDE: &str = "    ";
-    let (prefix, label, note, short, note_color) = match *row {
-        UndecidedRow::File { row, inside: true } => (
-            INSIDE,
-            name(&row.file.path),
-            "new".into(),
-            "new".into(),
-            p.muted,
-        ),
-        UndecidedRow::File { row, inside: false } => (
-            "",
-            row.file.path.to_string(),
-            "new".into(),
-            "new".into(),
-            p.muted,
+    // A file's choice, as its note.
+    let file_note = |path: &dotlens_core::HomePath, otherwise: &str, color: Color| match app
+        .choices
+        .get(path)
+    {
+        Some(Choice::Track) => ("→ track".to_string(), p.mark),
+        Some(Choice::Ignore) => ("→ ignore".to_string(), p.mark),
+        None => (otherwise.to_string(), color),
+    };
+    // A folder's choices, so they show folded too: "1 track · 1 ignore · 2 new".
+    let folder_note = |summary: ChoiceSummary, open_word: &str, unchosen: (String, Color)| {
+        if summary.mark() == Mark::None {
+            return unchosen;
+        }
+        let parts: Vec<String> = [
+            (summary.track, "track"),
+            (summary.ignore, "ignore"),
+            (summary.open, open_word),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        let color = match summary.mark() {
+            Mark::Track => p.fresh,
+            Mark::Ignore => p.gone,
+            _ => p.mark,
+        };
+        (parts.join(" · "), color)
+    };
+    let files = |paths: Vec<&dotlens_core::HomePath>| ChoiceSummary::of(paths, &app.choices);
+    let (prefix, label, (note, note_color), summary) = match *row {
+        UndecidedRow::File { row, inside } => (
+            if inside { INSIDE } else { "" },
+            if inside {
+                name(&row.file.path)
+            } else {
+                row.file.path.to_string()
+            },
+            file_note(&row.file.path, "new", p.muted),
+            files(vec![&row.file.path]),
         ),
         UndecidedRow::Folder { group, open } => {
             let group = &app.data.overview.undecided[group];
             let folder = group.folder.as_ref().expect("a folder group");
-            let note = format!("{} new", group.files.len());
+            let summary = files(group.files.iter().map(|row| &row.file.path).collect());
             (
                 fold(open),
                 format!("{folder}/"),
-                note.clone(),
-                note,
-                p.fresh,
+                folder_note(
+                    summary,
+                    "new",
+                    (format!("{} new", group.files.len()), p.fresh),
+                ),
+                summary,
             )
         }
         UndecidedRow::Suggested { index, open } => {
             let suggested = &app.data.suggested[index];
+            let summary = files(suggested.files.iter().collect());
             (
                 fold(open),
                 format!("{}/", suggested.folder),
-                format!("{} files · suggested", suggested.files.len()),
-                "suggested".into(),
-                p.muted,
+                folder_note(
+                    summary,
+                    "suggested",
+                    (
+                        format!("{} files · suggested", suggested.files.len()),
+                        p.muted,
+                    ),
+                ),
+                summary,
             )
         }
         UndecidedRow::SuggestedFile { path } => (
             INSIDE,
             name(path),
-            "suggested".into(),
-            "suggested".into(),
-            p.muted,
+            file_note(path, "suggested", p.muted),
+            files(vec![path]),
         ),
     };
+    // + all chosen to track, × all to ignore, ± a mix.
+    let (lead, lead_color) = match summary.mark() {
+        Mark::None => ("  ", p.mark),
+        Mark::Track => ("+ ", p.fresh),
+        Mark::Ignore => ("× ", p.gone),
+        Mark::Mixed => ("± ", p.mark),
+    };
+    // Tight: a file keeps its choice; a folder keeps what's chosen and drops what isn't.
+    let short = match summary.mark() {
+        Mark::Track => "→ track".to_string(),
+        Mark::Ignore => "→ ignore".to_string(),
+        Mark::Mixed => [(summary.track, "track"), (summary.ignore, "ignore")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        Mark::None => note.split(" · ").last().unwrap_or(&note).to_string(),
+    };
     RowText {
-        lead: "  ",
-        lead_color: p.mark,
+        lead,
+        lead_color,
         prefix,
         label,
         note,
@@ -398,14 +486,13 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
         Style::new()
     });
     // The selected row is marked besides its color, for terminals and eyes without it.
-    let lead = if highlight && row.lead == "  " {
-        "› "
-    } else {
-        row.lead
-    };
-    buf.set_stringn(at.x, at.y, lead, 2, over(bold().fg(row.lead_color)));
-    buf.set_string(at.x + 2, at.y, row.prefix, label_style);
-    let x = at.x + 2 + row.prefix.chars().count() as u16;
+    // Three cells: `›` on the selected row, the row's mark (● + × ±) beside it, a space. Each
+    // has its own column, so a marked row still shows the cursor without color.
+    let sel = if highlight { "›" } else { " " };
+    buf.set_string(at.x, at.y, sel, over(bold().fg(p.mark)));
+    buf.set_stringn(at.x + 1, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
+    buf.set_string(at.x + 3, at.y, row.prefix, label_style);
+    let x = at.x + 3 + row.prefix.chars().count() as u16;
     let label_len = row.label.chars().count();
     // The note sits one cell in from the right edge; the path gets the rest. When the whole
     // path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,
@@ -524,7 +611,7 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let p = &app.palette;
     let names = [
         "Capture",
-        "Restore",
+        "Apply",
         "Conflicts",
         "Undecided",
         "Diff",
@@ -532,7 +619,13 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
         "Tree",
     ];
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
-    let here = if app.dialog.is_some() {
+    let here = if let Some(Dialog::Plan(plan)) = &app.dialog {
+        plan.title.as_str()
+    } else if let Some(Dialog::Undo { .. }) = &app.dialog {
+        "Undo"
+    } else if let Some(Dialog::Quit(_)) = &app.dialog {
+        "Quit"
+    } else if app.dialog.is_some() {
         "Keys"
     } else if app.tree.is_some() {
         "Tree"
@@ -541,11 +634,18 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     } else {
         app.focus.title()
     };
-    let rows = [(here, app.hints()), ("Global", app.global_hints())];
+    let global = app
+        .global_hints()
+        .into_iter()
+        .map(|(key, what)| (key, what.to_string()))
+        .collect();
+    let rows = [(here, app.hints()), ("Global", global)];
     for ((name, mut hints), area) in rows.into_iter().zip(rows_at) {
+        // A plan's title can be longer than the panel names: it still gets a space.
+        let pad = pad.max(name.chars().count() + 2);
         let label = format!("{:<pad$}", format!("{name}:"));
         let room = area.width.saturating_sub(2) as usize;
-        let len = |hints: &[(&str, &str)]| {
+        let len = |hints: &[(&str, String)]| {
             label.len()
                 + hints
                     .iter()

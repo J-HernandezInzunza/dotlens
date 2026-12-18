@@ -16,18 +16,73 @@ fn starts_on_the_first_panel_with_rows() {
     let mut data = fixture::scenario();
     data.overview.capture.clear();
     let app = App::new(data, Theme::Dark);
-    assert_eq!(app.focus, Panel::Restore);
+    assert_eq!(app.focus, Panel::Apply);
 
     let app = App::new(fixture::quiet(), Theme::Dark);
     assert_eq!(app.focus, Panel::Capture);
 }
 
 #[test]
-fn q_quits() {
-    let mut app = App::new(fixture::scenario(), Theme::Dark);
-    assert!(!app.quit);
-    app.update(key(KeyCode::Char('q')));
+fn q_asks_and_q_or_esc_again_quits() {
+    for second in [KeyCode::Char('q'), KeyCode::Esc] {
+        let mut app = App::new(fixture::scenario(), Theme::Dark);
+        app.update(key(KeyCode::Char('q')));
+        assert!(!app.quit);
+        assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
+        app.update(key(second));
+        assert!(app.quit, "{second:?}");
+    }
+}
+
+#[test]
+fn esc_on_the_main_screen_asks_to_quit_and_esc_again_quits() {
+    let mut app = app();
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
+    app.update(key(KeyCode::Esc));
     assert!(app.quit);
+}
+
+#[test]
+fn enter_on_the_quit_question_goes_back() {
+    let mut app = app();
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Enter));
+    assert!(app.dialog.is_none());
+    assert!(!app.quit);
+}
+
+#[test]
+fn esc_leaves_the_diff_then_clears_marks_before_it_asks_to_quit() {
+    let mut app = app();
+    press(&mut app, "0");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.diff);
+    assert!(app.dialog.is_none(), "esc left the diff first");
+    press(&mut app, " ");
+    app.update(key(KeyCode::Esc));
+    assert!(app.marked[0].is_empty());
+    assert!(app.dialog.is_none(), "esc cleared the marks first");
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.dialog, Some(Dialog::Quit(_))));
+}
+
+#[test]
+fn the_quit_question_says_what_isnt_saved_or_pushed() {
+    let mut app = app();
+    app.choices.insert(
+        fixture::path("~/.config/herdr/keys.toml"),
+        dotlens_core::view::Choice::Track,
+    );
+    press(&mut app, "q");
+    let place = crate::dialog::place(&app, app.area).unwrap();
+    let text: Vec<String> = crate::dialog::lines(&app, place.body.width)
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    let text = text.join("\n");
+    assert!(text.contains("1 unsaved choice would be lost."), "{text}");
+    assert!(text.contains("1 commit isn't pushed yet"), "{text}");
 }
 
 #[test]
@@ -62,6 +117,14 @@ fn undecided_lists_files_then_folders_open_and_suggestions_folded() {
     );
 }
 
+/// The focused panel's hints, comparable with string literals (leaked: tests only).
+pub(crate) fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    app.hints()
+        .into_iter()
+        .map(|(key, what)| (key, &*what.leak()))
+        .collect()
+}
+
 fn ctrl(c: char) -> Msg {
     Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
 }
@@ -85,7 +148,7 @@ fn app() -> App {
 fn number_keys_focus_panels() {
     let mut app = app();
     for (k, panel) in ['2', '3', '4', '1'].into_iter().zip([
-        Panel::Restore,
+        Panel::Apply,
         Panel::Conflicts,
         Panel::Undecided,
         Panel::Capture,
@@ -106,7 +169,7 @@ fn tab_cycles_through_the_panels_and_the_diff() {
     assert_eq!(
         seen,
         [
-            (Panel::Restore, false),
+            (Panel::Apply, false),
             (Panel::Conflicts, false),
             (Panel::Undecided, false),
             (Panel::Undecided, true),
@@ -177,7 +240,7 @@ fn enter_on_an_undecided_folder_folds_it_and_stays() {
 #[test]
 fn the_diff_scrolls_within_its_lines() {
     let mut app = app();
-    // A pane 4 lines high for a diff of 6 lines: Restore's first file.
+    // A pane 4 lines high for a diff of 6 lines: Apply's first file.
     app.update(Msg::Resize {
         width: 100,
         height: 10,
@@ -236,9 +299,9 @@ fn click(column: u16, row: u16) -> Msg {
 #[test]
 fn a_click_on_a_row_focuses_its_panel_and_selects_it() {
     let mut app = app();
-    // At 100x30 with Capture focused, Restore's rows are lines 13 to 15.
+    // At 100x30 with Capture focused, Apply's rows are lines 13 to 15.
     app.update(click(5, 14));
-    assert_eq!((app.focus, app.diff), (Panel::Restore, false));
+    assert_eq!((app.focus, app.diff), (Panel::Apply, false));
     assert_eq!(app.selected[1], 1);
     // A click on a panel's border focuses it without moving its selection.
     app.update(click(5, 1));
@@ -291,14 +354,45 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
 #[test]
 fn hints_name_only_keys_that_work_here() {
     let mut app = app();
-    assert_eq!(app.hints(), [("enter", "view diff")]);
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("A", "choose all"),
+            ("c", "capture"),
+            ("enter", "view diff")
+        ]
+    );
+    press(&mut app, " ");
+    assert_eq!(hints(&app).last(), Some(&("esc", "clear")), "with marks");
+    press(&mut app, "2");
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("A", "choose all"),
+            ("a", "apply"),
+            ("c", "keep mini's"),
+            ("enter", "view diff")
+        ]
+    );
     press(&mut app, "4j");
-    assert_eq!(app.hints(), [("enter", "hide files")]);
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("s", "review and save"),
+            ("A", "choose all"),
+            ("t", "track"),
+            ("i", "ignore"),
+            ("enter", "hide files")
+        ]
+    );
     app.update(key(KeyCode::Enter));
-    assert_eq!(app.hints(), [("enter", "show files")]);
+    assert_eq!(hints(&app).last(), Some(&("enter", "show files")));
     press(&mut app, "0");
     assert_eq!(
-        app.hints(),
+        hints(&app),
         [
             ("j/k", "scroll"),
             ("ctrl-d/u", "page"),
@@ -306,9 +400,9 @@ fn hints_name_only_keys_that_work_here() {
         ]
     );
     let mut quiet = App::new(fixture::quiet(), Theme::Dark);
-    assert!(quiet.hints().is_empty());
+    assert!(hints(&quiet).is_empty());
     quiet.update(key(KeyCode::Tab));
-    assert!(quiet.hints().is_empty());
+    assert!(hints(&quiet).is_empty());
     assert_eq!(
         app.global_hints(),
         [
@@ -316,6 +410,7 @@ fn hints_name_only_keys_that_work_here() {
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
+            ("u", "undo"),
             ("+", "track more")
         ]
     );
@@ -339,7 +434,10 @@ fn keys_under_a_dialog_stay_in_it() {
     assert_eq!(app.focus, Panel::Capture, "2 didn't reach the panels");
     assert_eq!(app.selected[0], 0);
     press(&mut app, "q");
-    assert!(app.quit, "q quits from anywhere");
+    assert!(
+        matches!(app.dialog, Some(Dialog::Quit(_))),
+        "q asks to quit from anywhere"
+    );
 }
 
 #[test]
@@ -378,7 +476,7 @@ fn a_click_outside_a_dialog_closes_it_and_inside_does_nothing() {
 fn the_keys_hints() {
     let mut app = app();
     press(&mut app, "?");
-    assert_eq!(app.hints(), [("j/k", "scroll"), ("esc", "close")]);
+    assert_eq!(hints(&app), [("j/k", "scroll"), ("esc", "close")]);
     assert!(app.global_hints().is_empty());
 }
 
@@ -394,4 +492,140 @@ fn below_80_columns_a_click_under_the_lists_focuses_the_diff() {
     assert!(app.diff);
     app.update(click(30, 3));
     assert_eq!((app.focus, app.diff), (Panel::Capture, false));
+}
+
+fn confirm(label: &str, danger: bool) -> Option<crate::dialog::Confirm> {
+    Some(crate::dialog::Confirm {
+        label: label.into(),
+        danger,
+        then: crate::dialog::Then::Ask(Request::Apply),
+    })
+}
+
+fn with_plan(confirm: Option<crate::dialog::Confirm>) -> App {
+    let mut app = app();
+    app.dialog = Some(Dialog::Plan(fixture::plan(confirm)));
+    app.update(Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    app
+}
+
+fn plan_scroll(app: &App) -> usize {
+    match &app.dialog {
+        Some(Dialog::Plan(plan)) => plan.scroll,
+        other => panic!("no plan open: {other:?}"),
+    }
+}
+
+#[test]
+fn a_plan_scrolls_within_its_wrapped_lines() {
+    let mut app = with_plan(confirm("apply 1 file", false));
+    press(&mut app, "jj");
+    assert_eq!(plan_scroll(&app), 2);
+    press(&mut app, "k");
+    assert_eq!(plan_scroll(&app), 1);
+    app.update(ctrl('d'));
+    assert_eq!(plan_scroll(&app), 11);
+    app.update(ctrl('u'));
+    assert_eq!(plan_scroll(&app), 1);
+    press(&mut app, "G");
+    let place = crate::dialog::place(&app, app.area).unwrap();
+    let lines = crate::dialog::lines(&app, place.body.width).len();
+    assert_eq!(plan_scroll(&app), lines - place.body.height as usize);
+    press(&mut app, "j");
+    assert_eq!(
+        plan_scroll(&app),
+        lines - place.body.height as usize,
+        "stops at the last line"
+    );
+    press(&mut app, "g");
+    assert_eq!(plan_scroll(&app), 0);
+}
+
+#[test]
+fn enter_confirms_a_plan_and_esc_cancels_it() {
+    let mut app = with_plan(confirm("apply 1 file", false));
+    app.update(key(KeyCode::Enter));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.take_requests(), [Request::Apply]);
+
+    let mut app = with_plan(confirm("apply 1 file", false));
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn a_plan_with_nothing_to_confirm_only_closes() {
+    let mut app = with_plan(None);
+    app.update(key(KeyCode::Enter));
+    assert!(app.dialog.is_some());
+    assert!(app.take_requests().is_empty());
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn keys_under_a_plan_stay_in_it() {
+    let mut app = with_plan(confirm("apply 1 file", false));
+    press(&mut app, "2?+");
+    assert!(matches!(app.dialog, Some(Dialog::Plan(_))));
+    assert_eq!(app.focus, Panel::Capture);
+    assert!(app.tree.is_none());
+}
+
+#[test]
+fn a_click_outside_a_plan_cancels_it() {
+    let mut app = with_plan(confirm("apply 1 file", false));
+    app.update(click(50, 15));
+    assert!(app.dialog.is_some(), "a click inside does nothing");
+    app.update(click(0, 0));
+    assert!(app.dialog.is_none());
+    assert!(app.take_requests().is_empty(), "cancelled, not confirmed");
+}
+
+#[test]
+fn the_wheel_scrolls_a_plan() {
+    let mut app = with_plan(confirm("apply 1 file", false));
+    app.update(Msg::Wheel {
+        column: 50,
+        row: 15,
+        down: true,
+    });
+    assert_eq!(plan_scroll(&app), 2);
+    app.update(Msg::Wheel {
+        column: 50,
+        row: 15,
+        down: false,
+    });
+    assert_eq!(plan_scroll(&app), 0);
+}
+
+#[test]
+fn a_plans_hints_name_what_enter_does() {
+    let app = with_plan(confirm("delete ~/.npmrc", true));
+    assert_eq!(
+        hints(&app),
+        [
+            ("enter", "delete ~/.npmrc"),
+            ("esc", "cancel"),
+            ("j/k", "scroll")
+        ]
+    );
+    assert!(app.global_hints().is_empty());
+    let app = with_plan(None);
+    assert_eq!(hints(&app), [("esc", "close"), ("j/k", "scroll")]);
+}
+
+#[test]
+fn a_where_it_no_longer_chooses_all_says_where_choose_all_went() {
+    let mut app = app();
+    press(&mut app, "a");
+    assert!(app.marked[0].is_empty());
+    assert_eq!(
+        app.notice.as_ref().map(|n| n.text.as_str()),
+        Some("A (shift-a) chooses all; a applies, in the Apply panel.")
+    );
 }

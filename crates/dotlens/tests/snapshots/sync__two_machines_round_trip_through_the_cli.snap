@@ -7,6 +7,6 @@ Pulled 1 commit:
 
 Data repo ~/dotfiles · machine mini · profiles base
 
-To restore, with `dotlens restore`:
+To apply, with `dotlens apply`:
   ~/.zshrc  changed on laptop
   Or keep this machine's: dotlens capture --keep-live <path>

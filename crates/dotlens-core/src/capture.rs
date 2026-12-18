@@ -43,6 +43,8 @@ pub struct CapturePlan {
     left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
     ignores: Vec<IgnoreItem>,
+    /// Entries no longer tracked, with their snapshots removed in the same commit.
+    untracks: Vec<IgnoreItem>,
     /// The manifest's text with the ignores in place; `None` when they change no list.
     manifest: Option<String>,
     message: String,
@@ -65,6 +67,11 @@ impl CapturePlan {
     }
 
     /// Paths ignored from now on, in the same commit.
+    /// Entries the commit stops tracking; `removed` are their snapshots.
+    pub fn untracks(&self) -> &[IgnoreItem] {
+        &self.untracks
+    }
+
     pub fn ignores(&self) -> &[IgnoreItem] {
         &self.ignores
     }
@@ -150,9 +157,32 @@ impl Context {
         picks: &[Pick],
         ignores: &[HomePath],
     ) -> Result<CapturePlan> {
+        let text = fs_util::read(&Manifest::path(&self.repo))?;
+        self.plan_capture_on(
+            &self.status()?,
+            picks,
+            ignores,
+            StartFrom {
+                text,
+                subjects: &[],
+                untracks: Vec::new(),
+                ignored: Vec::new(),
+            },
+        )
+    }
+
+    /// [`Context::plan_capture_and_ignore`] against `status`, starting from `base`: the manifest
+    /// text as `self.manifest` stands, and the tracks that already edited it, named in the
+    /// commit message.
+    pub(crate) fn plan_capture_on(
+        &self,
+        status: &Status,
+        picks: &[Pick],
+        ignores: &[HomePath],
+        base: StartFrom,
+    ) -> Result<CapturePlan> {
         let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
         self.check_repo_ready(&picked)?;
-        let status = self.status()?;
         let head = self.head()?;
         let limit = self.capture_limit();
 
@@ -226,12 +256,16 @@ impl Context {
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
-        // Each ignore edits the manifest as the ones before it left it.
+        // Each ignore edits the manifest as the ones before it (and the tracks) left it.
         let mut manifest = self.manifest.clone();
-        let mut text = fs_util::read(&Manifest::path(&self.repo))?;
-        let mut edited = false;
-        let mut planned = Vec::new();
-        let mut removing: Vec<String> = Vec::new();
+        let mut text = base.text;
+        let mut edited = !base.subjects.is_empty() || !base.ignored.is_empty();
+        let mut removing: Vec<String> = base
+            .ignored
+            .iter()
+            .flat_map(|ignore| ignore.removed.clone())
+            .collect();
+        let mut planned = base.ignored;
         for path in ignores {
             let change = self.ignore_change(&manifest, &text, path)?;
             if let Some(new) = change.text {
@@ -251,14 +285,15 @@ impl Context {
             });
         }
 
-        let adopt = adopts(&status);
-        let message = commit_message(&items, &planned, &self.config.machine);
+        let adopt = adopts(status);
+        let message = commit_message(base.subjects, &items, &planned, &self.config.machine);
         Ok(CapturePlan {
             head,
             items,
             left_out,
             adopt,
             ignores: planned,
+            untracks: base.untracks,
             manifest: edited.then_some(text),
             message,
         })
@@ -294,6 +329,7 @@ impl Context {
         let removed: Vec<&str> = plan
             .ignores
             .iter()
+            .chain(&plan.untracks)
             .flat_map(|ignore| ignore.removed.iter().map(String::as_str))
             .collect();
         let mut commit = None;
@@ -411,7 +447,7 @@ impl Context {
             .zip(contents)
             .map(|(item, content)| (item.repo_path.as_str(), Change::Snapshot(content)))
             .collect();
-        for ignore in &plan.ignores {
+        for ignore in plan.ignores.iter().chain(&plan.untracks) {
             for repo_path in &ignore.removed {
                 changes.push((repo_path.as_str(), Change::Snapshot(&absent)));
             }
@@ -460,23 +496,85 @@ const CAPTURE_ACTIONS: [Action; 4] = [
 ];
 
 /// Names every decision: the files captured and the paths ignored.
-fn commit_message(items: &[CaptureItem], ignores: &[IgnoreItem], machine: &str) -> String {
-    let ignored: Vec<String> = ignores
+/// Names every decision: "Track ~/a in base; capture 2 files from mini; keep mini's version of
+/// ~/d; ignore ~/b, ~/c". `tracks`
+/// are the subjects of manifest changes made first ("Track ~/a in base", "Stop tracking ~/b
+/// in base").
+fn commit_message(
+    tracks: &[String],
+    items: &[CaptureItem],
+    ignores: &[IgnoreItem],
+    machine: &str,
+) -> String {
+    let mut parts: Vec<String> = tracks.to_vec();
+    // Keeping this machine's version over another machine's change is its own decision.
+    let (kept, captured): (Vec<&CaptureItem>, Vec<&CaptureItem>) = items
         .iter()
-        .map(|ignore| ignore.path.to_string())
-        .collect();
-    let ignored = ignored.join(", ");
-    if items.is_empty() && !ignores.is_empty() {
-        return format!("Ignore {ignored}\n\nMachine: {machine}\n");
+        .partition(|item| item.action == Action::KeepLive);
+    if !captured.is_empty() {
+        parts.push(format!(
+            "capture {} from {machine}",
+            file_count(captured.len())
+        ));
     }
-    let count = file_count(items.len());
+    match kept.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("keep {machine}'s version of {}", one.path)),
+        all => parts.push(format!(
+            "keep {machine}'s version of {}",
+            file_count(all.len())
+        )),
+    }
+    if !ignores.is_empty() {
+        let ignored: Vec<String> = ignores
+            .iter()
+            .map(|ignore| ignore.path.to_string())
+            .collect();
+        parts.push(format!("ignore {}", ignored.join(", ")));
+    }
+    let subject = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                capitalized(part)
+            } else {
+                lowercased(part)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let lines = file_lines(items);
-    let also = if ignores.is_empty() {
+    let body = if lines.is_empty() {
         String::new()
     } else {
-        format!("; ignore {ignored}")
+        format!("{lines}\n")
     };
-    format!("Capture {count} from {machine}{also}\n\n{lines}\nMachine: {machine}\n")
+    format!("{subject}\n\n{body}Machine: {machine}\n")
+}
+
+/// What a capture plan builds on: the manifest's text, the subjects of the changes that already
+/// edited it (tracks, untracks), and the entries it stops tracking.
+pub(crate) struct StartFrom<'a> {
+    pub(crate) text: String,
+    pub(crate) subjects: &'a [String],
+    pub(crate) untracks: Vec<IgnoreItem>,
+    /// Ignores already in `text`, listed first.
+    pub(crate) ignored: Vec<IgnoreItem>,
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn lowercased(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
 }
 
 /// "1 file", "3 files".
@@ -763,6 +861,42 @@ target = "~/.config/app"
         f.live(".config/app/a", "theirs")
             .base("base/.config/app/a", Some("theirs"));
         assert_eq!(state_of(&f, "a"), State::ChangedThere { mode_only: false });
+    }
+
+    #[test]
+    fn a_keep_live_commit_says_whose_version_it_keeps() {
+        let subject = |f: &Fixture| {
+            git(&f.repo, &["log", "-1", "--format=%s"])
+                .trim()
+                .to_string()
+        };
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        f.base("base/.config/app/a", Some("mine"))
+            .live(".config/app/a", "mine");
+        capture(&f, &[pick("a", Action::KeepLive)]);
+        assert_eq!(subject(&f), "Keep test-mac's version of ~/.config/app/a");
+
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        commit_snapshot(&f, "b", "theirs");
+        f.base("base/.config/app/a", Some("mine"))
+            .live(".config/app/a", "mine")
+            .base("base/.config/app/b", Some("mine"))
+            .live(".config/app/b", "mine")
+            .live(".config/app/c", "new");
+        capture(
+            &f,
+            &[
+                pick("a", Action::KeepLive),
+                pick("b", Action::KeepLive),
+                pick("c", Action::Track),
+            ],
+        );
+        assert_eq!(
+            subject(&f),
+            "Capture 1 file from test-mac; keep test-mac's version of 2 files"
+        );
     }
 
     #[test]
@@ -1248,6 +1382,23 @@ target = "~/.config/app"
 
         let a = &status.files[0];
         assert_eq!(a.state, State::ChangedThere { mode_only: false });
+        assert_eq!(a.changed_by.as_deref(), Some("other-mac"));
+    }
+
+    #[test]
+    fn status_names_the_machine_a_file_missing_here_came_from() {
+        let f = setup();
+        f.snapshot_uncommitted("base/.config/app/a", "new");
+        git(&f.repo, &["add", "-A"]);
+        git(
+            &f.repo,
+            &["commit", "-q", "-m", "Capture a\n\nMachine: other-mac"],
+        );
+
+        let status = ctx(&f).status().unwrap();
+
+        let a = &status.files[0];
+        assert_eq!(a.state, State::MissingHere);
         assert_eq!(a.changed_by.as_deref(), Some("other-mac"));
     }
 }
