@@ -226,7 +226,8 @@ impl Context {
         capture: bool,
     ) -> Result<TrackPlan> {
         let head = self.head()?;
-        let change = self.change_for(target, profile)?;
+        let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let change = self.change_for(&text, target, profile)?;
         let capture = if capture {
             let (plan, mut view) = self.capture_after(&change.manifest, target)?;
             view.manifest = None;
@@ -359,7 +360,13 @@ impl Context {
     }
 
     /// The manifest change tracking `target` makes; see [`Context::track`].
-    fn change_for(&self, target: &HomePath, profile: &ProfileName) -> Result<ManifestChange> {
+    /// `text` is the manifest's text as `self.manifest` stands; the change edits it.
+    fn change_for(
+        &self,
+        text: &str,
+        target: &HomePath,
+        profile: &ProfileName,
+    ) -> Result<ManifestChange> {
         if let Some(entry) = self.entry_containing(target).cloned() {
             if &entry.profile != profile {
                 return Err(Error::InvalidMachineConfig {
@@ -372,7 +379,7 @@ impl Context {
                     }],
                 });
             }
-            return self.opt_in(entry, target);
+            return self.opt_in(text, entry, target);
         }
         if !self.config.profiles.contains(profile) {
             return Err(Error::ProfileNotChosen(profile.clone()));
@@ -387,7 +394,7 @@ impl Context {
         };
         let is_dir = metadata.is_dir();
         if let Some(folder) = self.allowlist_folder(target) {
-            return self.folder_change(&folder, target, is_dir, profile);
+            return self.folder_change(text, &folder, target, is_dir, profile);
         }
         let recipe = recipe_for(target).filter(|_| is_dir);
         let entry = Entry {
@@ -421,7 +428,9 @@ impl Context {
         self.config.check_profiles(&manifest, &self.env)?;
 
         let warnings = self.track_warnings(&entry, &rules)?;
-        let text = edited(&self.repo, |doc| push_entry(doc, &entry, is_dir))?;
+        let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
+            push_entry(doc, &entry, is_dir)
+        })?;
         let available = self.available(&entry);
         Ok(ManifestChange {
             entry,
@@ -466,6 +475,7 @@ impl Context {
     /// recipe with `path` added when the recipe's list doesn't cover it. Named for `path`.
     fn folder_change(
         &self,
+        text: &str,
         folder: &HomePath,
         path: &HomePath,
         is_dir: bool,
@@ -518,7 +528,9 @@ impl Context {
             .into_iter()
             .filter_map(|warning| scoped(warning, path))
             .collect();
-        let text = edited(&self.repo, |doc| push_entry(doc, &entry, true))?;
+        let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
+            push_entry(doc, &entry, true)
+        })?;
         let available = self.available(&entry);
         Ok(ManifestChange {
             entry,
@@ -544,7 +556,7 @@ impl Context {
     /// when the entry has an allowlist, adds it to the entry's `added` list. Refuses, changing
     /// nothing, a path that's missing, denied by the built-in lists, already tracked, or still
     /// left out by a broader ignore pattern.
-    fn opt_in(&self, entry: Entry, path: &HomePath) -> Result<ManifestChange> {
+    fn opt_in(&self, text: &str, entry: Entry, path: &HomePath) -> Result<ManifestChange> {
         let home = &self.env.home;
         let live = path.under(home);
         let is_dir = match fs::symlink_metadata(&live) {
@@ -606,7 +618,7 @@ impl Context {
             .into_iter()
             .filter_map(|warning| scoped(warning, path))
             .collect();
-        let text = edited(&self.repo, |doc| {
+        let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
             set_list(table, "include", &updated.include);
             set_list(table, "added", &updated.added);
