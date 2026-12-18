@@ -5,7 +5,7 @@ use std::io;
 
 use dotlens_core::{
     BackupKind, CapturePlan, CaptureView, Context, HomePath, LeftOutReason, MergePlan, MergeTool,
-    MergeView, Merged, RestorePlan, RestoreView, UndoView,
+    MergeView, Merged, ProfileName, RestorePlan, RestoreView, UndoView,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -143,6 +143,27 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Each track's profile: as given, or the profile of the tracked folder around the path,
+    /// or this machine's first.
+    fn profiles(&self, tracks: &[(HomePath, Option<ProfileName>)]) -> Vec<(HomePath, ProfileName)> {
+        let config = self.ctx.config();
+        tracks
+            .iter()
+            .map(|(path, profile)| {
+                let profile = profile.clone().unwrap_or_else(|| {
+                    self.ctx
+                        .manifest()
+                        .entries
+                        .iter()
+                        .filter(|entry| config.profiles.contains(&entry.profile))
+                        .find(|entry| entry.target.contains(path))
+                        .map_or_else(|| config.profiles[0].clone(), |e| e.profile.clone())
+                });
+                (path.clone(), profile)
+            })
+            .collect()
+    }
+
     /// A time as this machine's user reads it, against the engine's clock.
     fn readable(&self, at: Timestamp) -> String {
         let now = Timestamp::try_from(self.ctx.env().clock.now()).unwrap_or(at);
@@ -266,8 +287,9 @@ impl<'a> Engine<'a> {
                 Ok(Planned::Capture(view, kind))
             }
             WriteKind::Choices => {
+                let tracks = self.profiles(&write.tracks);
                 let planned = self.ctx.plan_choices(
-                    &write.tracks,
+                    &tracks,
                     &write.picks,
                     &write.ignores,
                     &write.untracks,
@@ -281,7 +303,7 @@ impl<'a> Engine<'a> {
                     view: planned.view,
                     tracks: write.tracks.into_iter().map(|(path, _)| path).collect(),
                     warnings: planned.warnings,
-                    chosen: write.chosen.0 + write.chosen.1,
+                    chosen: write.count,
                     capture_on_track: self.ctx.config().capture_on_track,
                 })
             }
@@ -397,8 +419,9 @@ fn saved(tracked: usize, ignored: usize, captured: usize) -> String {
     let mut parts = Vec::new();
     if tracked > 0 {
         let files = count(tracked, "file");
+        // A folder chosen to track is one choice; the count is of files captured.
         parts.push(if captured >= tracked {
-            format!("Tracked and captured {files}")
+            format!("Tracked and captured {}", count(captured, "file"))
         } else if captured == 0 {
             format!("Tracked {files}; they wait in Capture")
         } else {
@@ -448,5 +471,7 @@ fn left_out(view: &CaptureView) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tree_tests;
 #[cfg(test)]
 mod undecided_tests;

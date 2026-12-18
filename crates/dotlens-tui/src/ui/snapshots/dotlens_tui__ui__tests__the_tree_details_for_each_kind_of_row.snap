@@ -1,6 +1,5 @@
 ---
 source: crates/dotlens-tui/src/ui/tests.rs
-assertion_line: 127
 expression: "all.join(\"\\n\\n\")"
 ---
 [~/.claude/]
@@ -22,6 +21,8 @@ Holds 1 script: statusline.sh. Scripts
 sync as they are to every machine that
 uses its profile. Read them first.
 
+space: stop tracking · nothing
+
 [~/.claude/.credentials.json]
 dotlens always leaves this out (built-in
 list: credentials).
@@ -31,6 +32,8 @@ in a shell shows the lists.
 [~/.claude/CLAUDE.md]
 Tracked as part of ~/.claude/.
 
+space: ignore · nothing
+
 [~/.claude/commands/]
 The recipe for ~/.claude/ suggests this
 folder: it holds plain config.
@@ -39,8 +42,12 @@ choose.
 
 enter opens it
 
+space: track · ignore · nothing
+
 [~/.claude/settings.json]
 Tracked as part of ~/.claude/.
+
+space: ignore · nothing
 
 [~/.claude/skills/]
 Not tracked: ~/.claude/'s lists leave it
@@ -48,11 +55,15 @@ out.
 
 enter opens it
 
+space: track · ignore · nothing
+
 [~/.claude/statusline.sh]
 Tracked as part of ~/.claude/.
 
 A script: it syncs as it is to every
 machine that uses its profile.
+
+space: ignore · nothing
 
 [~/.config/]
 Not tracked itself; it holds tracked
@@ -60,11 +71,20 @@ files.
 
 enter opens it
 
+~/.config holds tracked entries: choose
+what's inside it.
+
 [~/.gitconfig]
 Tracked, as its own entry.
+
+space: stop tracking · nothing
 
 [~/.npmrc]
 Tracked, as its own entry.
 
+space: stop tracking · nothing
+
 [~/.zshrc]
 Tracked, as its own entry.
+
+space: stop tracking · nothing

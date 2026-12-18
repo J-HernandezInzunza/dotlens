@@ -547,3 +547,16 @@ fn undoing_a_merge_says_this_machine_will_differ_from_the_repo() {
     drop(engine);
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some(CLEAN_MINI));
 }
+
+#[test]
+fn the_save_notice_counts_files_captured_not_choices() {
+    // One folder chosen to track, holding two files, and one file ignored.
+    assert_eq!(
+        super::saved(1, 1, 2),
+        "Tracked and captured 2 files, ignoring 1 on every machine."
+    );
+    assert_eq!(
+        super::saved(2, 0, 0),
+        "Tracked 2 files; they wait in Capture."
+    );
+}

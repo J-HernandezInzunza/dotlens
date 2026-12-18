@@ -220,17 +220,27 @@ fn clicks_select_and_a_second_click_opens_a_folder() {
 #[test]
 fn the_tree_hints() {
     let mut app = opened();
+    let choose = [("space", "choose"), ("s", "review and save")];
+    let rest = |app: &App| hints(app)[2..].to_vec();
+    assert_eq!(hints(&app)[..2], choose);
     assert_eq!(
-        hints(&app),
+        rest(&app),
         [("enter", "open"), (".", "show hidden"), ("esc", "back")]
     );
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert_eq!(hints(&app)[0], ("enter", "close"));
+    assert_eq!(rest(&app)[0], ("enter", "close"));
     // A file: enter does nothing there, so no hint for it.
     press(&mut app, "j");
-    assert_eq!(hints(&app), [(".", "show hidden"), ("esc", "back")]);
+    assert_eq!(rest(&app), [(".", "show hidden"), ("esc", "back")]);
+    // With a choice made (CLAUDE.md, the next row), d discards.
+    press(&mut app, "j ");
+    assert_eq!(
+        rest(&app),
+        [("d", "discard"), (".", "show hidden"), ("esc", "back")]
+    );
+    press(&mut app, " ");
     press(&mut app, ".");
-    assert_eq!(hints(&app)[0], (".", "hide hidden"));
+    assert_eq!(rest(&app)[0], (".", "hide hidden"));
     assert_eq!(app.global_hints(), [("?", "keys, setup"), ("q", "quit")]);
 }

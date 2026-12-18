@@ -346,6 +346,13 @@ impl Context {
             warnings.extend(change.warnings);
         }
         let status = after.status()?;
+        // An ignore removes the snapshots it leaves out; an exception keeps its own.
+        let still_tracked: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
+        for ignore in &mut ignored {
+            ignore
+                .removed
+                .retain(|repo_path| !still_tracked.contains(&repo_path.as_str()));
+        }
         let mut all = picks.to_vec();
         if self.config.capture_on_track {
             let added = status
@@ -1912,6 +1919,41 @@ include = ["settings.json", "old.json"]
             subject.trim(),
             "Track ~/.config/app/sub/keep.conf in base; capture 1 file from test-mac; ignore ~/.config/app/sub"
         );
+    }
+
+    #[test]
+    fn choices_keep_the_snapshot_of_a_captured_file_kept_as_an_exception() {
+        let f = setup();
+        f.live(".config/app/sub/keep.conf", "keep")
+            .live(".config/app/sub/drop.conf", "drop");
+        let mut ctx = ctx(&f);
+        let both = [
+            pick_track("base/.config/app/sub/drop.conf"),
+            pick_track("base/.config/app/sub/keep.conf"),
+        ];
+        let plan = ctx.plan_capture(&both).unwrap();
+        ctx.apply_capture(plan).unwrap();
+
+        let planned = ctx
+            .plan_choices(
+                &[(home("~/.config/app/sub/keep.conf"), profile("base"))],
+                &[],
+                &[home("~/.config/app/sub")],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            planned.view.ignores[0].removed,
+            ["base/.config/app/sub/drop.conf"]
+        );
+        ctx.apply_capture(planned.plan).unwrap();
+
+        assert!(f.repo.join("base/.config/app/sub/keep.conf").exists());
+        assert!(!f.repo.join("base/.config/app/sub/drop.conf").exists());
+        assert!(matches!(
+            f.status()[".config/app/sub/keep.conf"],
+            State::Clean { .. }
+        ));
     }
 
     #[test]

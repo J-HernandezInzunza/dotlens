@@ -12,12 +12,12 @@ use dotlens_core::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
-use crate::dialog::{self, Dialog};
+use crate::dialog::{self, Dialog, Then};
 use crate::layout;
 use crate::pane;
 use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
-use crate::tree::Tree;
+use crate::tree::{Tree, TreeChoice};
 
 /// What a cell belongs to.
 enum Hit {
@@ -210,14 +210,17 @@ pub(crate) enum Planned {
 pub(crate) struct Write {
     pub kind: WriteKind,
     pub picks: Vec<Pick>,
-    /// Paths to track, each in its profile (choices only).
-    pub tracks: Vec<(HomePath, ProfileName)>,
+    /// Paths to track, each in its profile; `None` lets the engine pick: the profile of the
+    /// tracked folder around it, else this machine's first (choices only).
+    pub tracks: Vec<(HomePath, Option<ProfileName>)>,
     /// Paths to ignore from now on (choices only).
     pub ignores: Vec<HomePath>,
     /// Entries to stop tracking (choices only).
     pub untracks: Vec<HomePath>,
     /// Files chosen to track and to ignore, for the notice (choices only).
     pub chosen: (usize, usize),
+    /// Choices made, for the confirm label (choices only).
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,6 +470,20 @@ impl App {
         // Choices stay on files still waiting for one.
         let waiting: BTreeSet<HomePath> = self.undecided_files().into_iter().collect();
         self.choices.retain(|path, _| waiting.contains(path));
+        // The tree reads its folders again: their statuses changed. A save took its choices.
+        let saved = self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.kind == NoticeKind::Done);
+        if let Some(tree) = &mut self.tree {
+            if saved {
+                tree.marks.clear();
+            }
+            tree.reselect = tree.selected_row().map(|row| row.node.path.clone());
+            let dirs: Vec<Option<HomePath>> = tree.listings.keys().cloned().collect();
+            tree.listings.clear();
+            self.requests.extend(dirs.into_iter().map(Request::List));
+        }
         self.off_deletions(self.focus);
         if !self.diff
             && self.len(self.focus) == 0
@@ -508,6 +525,9 @@ impl App {
         match listing {
             Ok(listing) => {
                 tree.listings.insert(dir, listing);
+                if let Some(path) = tree.reselect.clone() {
+                    tree.select_path(&path);
+                }
             }
             Err(err) => {
                 if let Some(dir) = &dir {
@@ -536,10 +556,17 @@ impl App {
         let selected = tree
             .selected_row()
             .map(|row| (row.node.path.clone(), row.opens()));
+        // Moving on means the row to select after a save no longer matters.
+        tree.reselect = None;
         match key.code {
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('q') => self.ask_quit(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('u') => self.requests.push(Request::Backups),
+            KeyCode::Char(' ') => self.tree_choose(None),
+            KeyCode::Char('t') => self.tree_choose(Some(TreeChoice::Track)),
+            KeyCode::Char('i') => self.tree_choose(Some(TreeChoice::Ignore)),
+            KeyCode::Char('s') => self.save(),
+            KeyCode::Char('d') => self.ask_discard(),
             KeyCode::Esc => self.tree = None,
             KeyCode::Char('j') | KeyCode::Down => tree.selected += 1,
             KeyCode::Char('k') | KeyCode::Up => tree.selected = tree.selected.saturating_sub(1),
@@ -656,17 +683,22 @@ impl App {
         if let Some(dialog) = &mut self.dialog {
             let keys = matches!(dialog, Dialog::Keys { .. });
             let confirm = match dialog {
-                Dialog::Plan(plan) => plan.confirm.as_ref().map(|c| c.request.clone()),
+                Dialog::Plan(plan) => plan.confirm.as_ref().map(|c| c.then.clone()),
                 Dialog::Keys { .. } | Dialog::Undo { .. } => None,
             };
             let scroll = dialog.scroll_mut();
             match key.code {
-                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('q') => self.ask_quit(),
                 KeyCode::Esc => self.dialog = None,
                 KeyCode::Char('?') if keys => self.dialog = None,
                 KeyCode::Enter if confirm.is_some() => {
                     self.dialog = None;
-                    self.requests.extend(confirm);
+                    match confirm {
+                        Some(Then::Ask(request)) => self.requests.push(request),
+                        Some(Then::DiscardChoices) => self.discard(),
+                        Some(Then::Quit) => self.quit = true,
+                        None => {}
+                    }
                 }
                 KeyCode::Char('d') if ctrl => *scroll += PAGE,
                 KeyCode::Char('u') if ctrl => *scroll = scroll.saturating_sub(PAGE),
@@ -679,7 +711,7 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('q') => self.ask_quit(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Keys { scroll: 0 }),
             KeyCode::Char('+') => self.open_tree(),
             KeyCode::Char('u') if !ctrl => self.requests.push(Request::Backups),
@@ -813,6 +845,7 @@ impl App {
                 ignores: Vec::new(),
                 untracks: Vec::new(),
                 chosen: (0, 0),
+                count: 0,
             }));
         }
     }
@@ -912,7 +945,8 @@ impl App {
     /// are all ignored are ignored whole, suggested folders whose files are all tracked are
     /// tracked whole (else file by file).
     fn save(&mut self) {
-        if self.choices.is_empty() {
+        let marks = self.tree.as_ref().map_or(0, |tree| tree.marks.len());
+        if self.choices.is_empty() && marks == 0 {
             self.info("Nothing chosen yet: space chooses track or ignore.");
             return;
         }
@@ -923,6 +957,7 @@ impl App {
             ignores: Vec::new(),
             untracks: Vec::new(),
             chosen: (0, 0),
+            count: 0,
         };
         let choice = |path: &HomePath| self.choices.get(path).copied();
         for group in &self.data.overview.undecided {
@@ -949,13 +984,13 @@ impl App {
                 Mark::None => {}
                 Mark::Track => write
                     .tracks
-                    .push((suggested.folder.clone(), profile.clone())),
+                    .push((suggested.folder.clone(), Some(profile.clone()))),
                 Mark::Ignore => write.ignores.push(suggested.folder.clone()),
                 Mark::Mixed => {
                     for path in &suggested.files {
                         match choice(path) {
                             Some(Choice::Track) => {
-                                write.tracks.push((path.clone(), profile.clone()))
+                                write.tracks.push((path.clone(), Some(profile.clone())))
                             }
                             Some(Choice::Ignore) => write.ignores.push(path.clone()),
                             None => {}
@@ -964,13 +999,118 @@ impl App {
                 }
             }
         }
-        let tracked = self
+        let mut tracked = self
             .choices
             .values()
             .filter(|c| **c == Choice::Track)
             .count();
-        write.chosen = (tracked, self.choices.len() - tracked);
+        let mut ignored = self.choices.len() - tracked;
+        if let Some(tree) = &self.tree {
+            for (path, choice) in &tree.marks {
+                match choice {
+                    TreeChoice::Track => {
+                        write.tracks.push((path.clone(), None));
+                        tracked += 1;
+                    }
+                    TreeChoice::Ignore => {
+                        write.ignores.push(path.clone());
+                        ignored += 1;
+                    }
+                    TreeChoice::StopTracking => write.untracks.push(path.clone()),
+                }
+            }
+        }
+        write.chosen = (tracked, ignored);
+        write.count = self.choices.len() + marks;
         self.requests.push(Request::Plan(write));
+    }
+
+    /// Unsaved choices: Undecided's and the tree's.
+    pub(crate) fn unsaved(&self) -> usize {
+        self.choices.len() + self.tree.as_ref().map_or(0, |tree| tree.marks.len())
+    }
+
+    /// Quits, asking first when choices aren't saved.
+    fn ask_quit(&mut self) {
+        let n = self.unsaved();
+        if n == 0 {
+            self.quit = true;
+            return;
+        }
+        self.dialog = Some(Dialog::Plan(plans::quit(&self.palette, n)));
+    }
+
+    fn ask_discard(&mut self) {
+        let n = self.unsaved();
+        if n == 0 {
+            self.info("Nothing chosen to discard.");
+            return;
+        }
+        self.dialog = Some(Dialog::Plan(plans::discard(&self.palette, n)));
+    }
+
+    fn discard(&mut self) {
+        let n = self.unsaved();
+        self.choices.clear();
+        if let Some(tree) = &mut self.tree {
+            tree.marks.clear();
+        }
+        self.info(&format!("Discarded {}.", plans::count(n, "choice")));
+    }
+
+    /// What `space` (`None`) or `t`/`i` does on the tree's selected row: the choices that apply
+    /// to it, in cycle order, or why there are none. New files share Undecided's choices.
+    fn tree_choose(&mut self, set: Option<TreeChoice>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let Some(row) = tree.selected_row() else {
+            return;
+        };
+        let node = row.node;
+        let path = node.path.clone();
+        if self.is_new(&path) {
+            let next = match (set, self.choices.get(&path)) {
+                (Some(TreeChoice::Track), _) => Some(Choice::Track),
+                (Some(TreeChoice::Ignore), _) => Some(Choice::Ignore),
+                (Some(TreeChoice::StopTracking), _) => return,
+                (None, None) => Some(Choice::Track),
+                (None, Some(Choice::Track)) => Some(Choice::Ignore),
+                (None, Some(Choice::Ignore)) => None,
+            };
+            match next {
+                Some(choice) => self.choices.insert(path, choice),
+                None => self.choices.remove(&path),
+            };
+            return;
+        }
+        let options = match tree_options(tree, node) {
+            Ok(options) => options,
+            Err(why) => return self.info(&why),
+        };
+        let current = tree.marks.get(&path).copied();
+        let next = match set {
+            Some(choice) if options.contains(&choice) => Some(choice),
+            Some(_) => {
+                let what = options
+                    .iter()
+                    .map(|o| choice_word(*o, node))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                return self.info(&format!("For {path}, space chooses {what}."));
+            }
+            None => match current.and_then(|c| options.iter().position(|o| *o == c)) {
+                None => options.first().copied(),
+                Some(at) => options.get(at + 1).copied(),
+            },
+        };
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        match next {
+            Some(choice) => tree.marks.insert(path, choice),
+            None => tree.marks.remove(&path),
+        };
     }
 
     /// Asks git to merge the selected conflict, when its two sides can be merged.
@@ -1350,10 +1490,13 @@ impl App {
             } else {
                 "show hidden"
             };
-            let mut hints = Vec::new();
+            let mut hints = vec![("space", "choose"), ("s", "review and save")];
             if let Some(row) = tree.selected_row().filter(|row| row.opens()) {
                 let open = tree.open.contains(&row.node.path);
                 hints.push(("enter", if open { "close" } else { "open" }));
+            }
+            if self.unsaved() > 0 {
+                hints.push(("d", "discard"));
             }
             hints.extend([(".", dot), ("esc", "back")]);
             return hints;
@@ -1425,6 +1568,48 @@ impl App {
             .map(|g| g.files.len())
             .sum();
         (new, self.data.suggested.len())
+    }
+}
+
+/// The choices `space` cycles through on a tree row, in order, or why the row can't be chosen.
+pub(crate) fn tree_options(
+    tree: &Tree,
+    node: &dotlens_core::Node,
+) -> Result<Vec<TreeChoice>, String> {
+    use dotlens_core::NodeStatus;
+    let path = &node.path;
+    // Under a folder chosen to ignore, a row can stay: as an exception.
+    let under_ignore = matches!(tree.implied(path), Some((_, TreeChoice::Ignore)));
+    Ok(match &node.status {
+        NodeStatus::LeftOut { reason } => {
+            return Err(format!("dotlens always leaves {path} out: {reason}."));
+        }
+        NodeStatus::HoldsTracked => {
+            return Err(format!(
+                "{path} holds tracked entries: choose what's inside it."
+            ));
+        }
+        _ if under_ignore => vec![TreeChoice::Track],
+        NodeStatus::Tracked => vec![TreeChoice::StopTracking],
+        NodeStatus::Included | NodeStatus::OptedIn | NodeStatus::Exception => {
+            vec![TreeChoice::Ignore]
+        }
+        NodeStatus::Ignored => vec![TreeChoice::Track],
+        NodeStatus::Suggested => vec![TreeChoice::Track, TreeChoice::Ignore],
+        NodeStatus::NotTracked if node.entry.is_some() => {
+            vec![TreeChoice::Track, TreeChoice::Ignore]
+        }
+        NodeStatus::NotTracked => vec![TreeChoice::Track],
+    })
+}
+
+/// A choice as the row's cycle names it.
+pub(crate) fn choice_word(choice: TreeChoice, node: &dotlens_core::Node) -> &'static str {
+    match (choice, &node.status) {
+        (TreeChoice::Track, dotlens_core::NodeStatus::Ignored) => "stop ignoring",
+        (TreeChoice::Track, _) => "track",
+        (TreeChoice::Ignore, _) => "ignore",
+        (TreeChoice::StopTracking, _) => "stop tracking",
     }
 }
 

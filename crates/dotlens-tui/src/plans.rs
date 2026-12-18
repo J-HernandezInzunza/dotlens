@@ -8,7 +8,7 @@ use dotlens_core::{
 use ratatui::text::{Line, Span};
 
 use crate::app::Request;
-use crate::dialog::{Confirm, Plan};
+use crate::dialog::{Confirm, Plan, Then};
 use crate::pane::{PaneLine, blank, cut, diff_lines, prose};
 use crate::theme::Palette;
 use crate::ui::{bold, fg};
@@ -226,6 +226,23 @@ pub(crate) fn choices(
         }
         lines.push(blank());
     }
+    if !view.untracks.is_empty() {
+        lines.push(heading("Stop tracking (the files here stay):"));
+        for untrack in &view.untracks {
+            let mut spans = vec![Span::raw(format!("  {}", untrack.path))];
+            if !untrack.removed.is_empty() {
+                spans.push(Span::styled(
+                    format!(
+                        "  removes {} from the data repo",
+                        count(untrack.removed.len(), "file")
+                    ),
+                    fg(p.gone),
+                ));
+            }
+            lines.push(cut(Line::from(spans)));
+        }
+        lines.push(blank());
+    }
     if !view.items.is_empty() {
         lines.push(heading(if tracks.is_empty() && view.ignores.is_empty() {
             "Capture:"
@@ -271,7 +288,11 @@ pub(crate) fn choices(
         lines.extend(left_out(p, "Left out:", &view.left_out));
     }
     lines.push(commit(p, &view.message));
-    let removes = view.ignores.iter().any(|ignore| !ignore.removed.is_empty());
+    let removes = view
+        .ignores
+        .iter()
+        .chain(&view.untracks)
+        .any(|ignore| !ignore.removed.is_empty());
     Plan {
         title: "Save choices".into(),
         lines,
@@ -554,7 +575,7 @@ pub(crate) fn ask_tool(
         confirm: Some(Confirm {
             label: "open the merge tool".into(),
             danger: false,
-            request: Request::MergeTool { repo_path, banner },
+            then: Then::Ask(Request::MergeTool { repo_path, banner }),
         }),
         scroll: 0,
     }
@@ -637,5 +658,61 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
             )
         }),
         scroll: 0,
+    }
+}
+
+/// Asked before quitting with choices not saved.
+pub(crate) fn quit(p: &Palette, unsaved: usize) -> Plan {
+    let these = if unsaved == 1 { "it" } else { "them" };
+    Plan {
+        title: "Quit".into(),
+        lines: vec![
+            prose(Line::styled(
+                format!("{} would be lost.", unsaved_choices(unsaved)),
+                bold().fg(p.capture),
+            )),
+            prose(Line::styled(
+                format!("esc goes back; s saves {these}."),
+                fg(p.muted),
+            )),
+        ],
+        confirm: Some(Confirm {
+            label: "quit anyway".into(),
+            danger: true,
+            then: Then::Quit,
+        }),
+        scroll: 0,
+    }
+}
+
+/// Asked before dropping every unsaved choice.
+pub(crate) fn discard(p: &Palette, unsaved: usize) -> Plan {
+    Plan {
+        title: "Discard choices".into(),
+        lines: vec![
+            prose(Line::styled(
+                format!(
+                    "{} will be dropped. Nothing is written.",
+                    unsaved_choices(unsaved)
+                ),
+                bold().fg(p.capture),
+            )),
+            prose(Line::styled("esc keeps them.", fg(p.muted))),
+        ],
+        confirm: Some(Confirm {
+            label: "discard".into(),
+            danger: true,
+            then: Then::DiscardChoices,
+        }),
+        scroll: 0,
+    }
+}
+
+/// "1 unsaved choice", "3 unsaved choices".
+fn unsaved_choices(n: usize) -> String {
+    if n == 1 {
+        "1 unsaved choice".into()
+    } else {
+        format!("{n} unsaved choices")
     }
 }

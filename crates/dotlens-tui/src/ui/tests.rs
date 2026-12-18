@@ -167,7 +167,7 @@ fn with_plan(label: &str, danger: bool) -> App {
         crate::dialog::Confirm {
             label: label.into(),
             danger,
-            request: Request::Apply,
+            then: crate::dialog::Then::Ask(Request::Apply),
         },
     ))));
     app
@@ -367,4 +367,63 @@ fn a_tight_undecided_title_keeps_its_choices_and_drops_the_count() {
         .find(|r| r.contains("4 Undecided"))
         .unwrap();
     assert!(title.starts_with("╭ 4 Undecided · 2 chosen ─"), "{title}");
+}
+
+#[test]
+fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
+    let mut app = tree_with_claude_open(100, 30);
+    let key = |app: &mut App, c: char| {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ))
+    };
+    let select = |app: &mut App, at: &str| {
+        app.tree.as_mut().unwrap().select_path(&fixture::path(at));
+    };
+    select(&mut app, "~/.npmrc");
+    key(&mut app, ' ');
+    select(&mut app, "~/.claude/CLAUDE.md");
+    key(&mut app, 'i');
+    let terminal = screen(&app, 100, 30);
+    // The rows only: the details beside them name the selected path too.
+    let rows: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y).chars().take(54).collect())
+        .collect();
+    let find = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
+            .clone()
+    };
+    let npmrc = find(".npmrc ");
+    assert!(npmrc.starts_with("│× "), "{npmrc}");
+    assert!(npmrc.contains("→ stop tracking"), "{npmrc}");
+    let claude_md = find("CLAUDE.md ");
+    assert!(claude_md.contains("→ ignore"), "{claude_md}");
+    let claude = find(".claude/ ");
+    assert!(claude.starts_with("│± "), "{claude}");
+    assert!(claude.contains("1 chosen inside"), "{claude}");
+
+    let (_, lines) = super::tree::details(&app, 40);
+    let details: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let details = details.join("\n");
+    assert!(details.starts_with("Chosen: ignore."), "{details}");
+    assert!(details.contains("space: ignore · nothing"), "{details}");
+}
+
+#[test]
+fn a_chosen_suggested_folder_no_longer_says_nothing_is_chosen() {
+    let mut app = tree_with_claude_open(100, 30);
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/commands"));
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('t')),
+    ));
+    let (_, lines) = super::tree::details(&app, 40);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let text = text.join(" ");
+    assert!(text.contains("Chosen: track."), "{text}");
+    assert!(!text.contains("until you choose"), "{text}");
 }

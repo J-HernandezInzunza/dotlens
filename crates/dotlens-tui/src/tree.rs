@@ -5,8 +5,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::{HomePath, Listing, Node, NodeKind, NodeStatus};
 
+/// A choice on a row, until saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeChoice {
+    /// Track it: a new entry, an opt-in, an exception, or taking back an ignore.
+    Track,
+    /// Leave it out of its tracked folder, on every machine.
+    Ignore,
+    /// Stop tracking the entry; its files here stay.
+    StopTracking,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
+    /// Choices by path, until saved or discarded. New files' choices live with Undecided's.
+    pub marks: BTreeMap<HomePath, TreeChoice>,
+    /// The row to select again once the folders are read again after a save.
+    pub reselect: Option<HomePath>,
     /// Each folder read so far; `None` is home.
     pub listings: BTreeMap<Option<HomePath>, Listing>,
     pub open: BTreeSet<HomePath>,
@@ -62,6 +77,26 @@ impl Tree {
         if let Some(index) = self.rows().iter().position(|row| row.node.path == *path) {
             self.selected = index;
         }
+    }
+
+    /// The closest folder above `path` chosen to track or ignore, and that choice: what
+    /// `path` gets with it.
+    pub(crate) fn implied(&self, path: &HomePath) -> Option<(&HomePath, TreeChoice)> {
+        self.marks
+            .iter()
+            .filter(|(folder, choice)| {
+                folder.contains(path) && **choice != TreeChoice::StopTracking
+            })
+            .max_by_key(|(folder, _)| folder.relative().len())
+            .map(|(folder, choice)| (folder, *choice))
+    }
+
+    /// Choices made at or below `folder`, itself excluded.
+    pub(crate) fn chosen_inside(&self, folder: &HomePath) -> usize {
+        self.marks
+            .keys()
+            .filter(|path| folder.contains(path))
+            .count()
     }
 
     /// How many entries at home's top are hidden.

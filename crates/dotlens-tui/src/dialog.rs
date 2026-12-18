@@ -60,8 +60,18 @@ pub(crate) struct Confirm {
     pub label: String,
     /// It deletes something: the label is red.
     pub danger: bool,
-    /// What `enter` asks of the engine: apply the plan, or a next step such as the merge tool.
-    pub request: Request,
+    /// What `enter` does next.
+    pub then: Then,
+}
+
+/// What a confirm does next: ask the engine (apply the plan, or a next step such as the merge
+/// tool), or something on the screen itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Then {
+    Ask(Request),
+    /// Drop every unsaved choice.
+    DiscardChoices,
+    Quit,
 }
 
 impl Confirm {
@@ -70,7 +80,7 @@ impl Confirm {
         Confirm {
             label,
             danger,
-            request: Request::Apply,
+            then: Then::Ask(Request::Apply),
         }
     }
 }
@@ -300,6 +310,16 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "+",
                     "browse home's config: what's tracked, suggested, ignored or left out",
                 ),
+                (
+                    "space",
+                    "choose what applies to the row: track, ignore, stop ignoring, stop tracking, or an exception inside a folder you ignore; again for the next, then nothing",
+                ),
+                ("t / i", "choose track / ignore"),
+                (
+                    "s",
+                    "review and save every choice (here and in Undecided) in one commit",
+                ),
+                ("d", "discard every unsaved choice (asks first)"),
                 (
                     "enter  l / h",
                     "open or close a folder; h on a file goes to its folder",
