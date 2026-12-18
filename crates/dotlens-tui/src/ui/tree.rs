@@ -260,13 +260,13 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     let p = &app.palette;
     let over = |style: Style| {
         if selected {
-            style.fg(p.selected_fg).bg(p.selected_bg)
+            style.patch(p.selected())
         } else {
             style
         }
     };
     if selected {
-        buf.set_style(at, Style::new().bg(p.selected_bg));
+        buf.set_style(at, p.selected());
     }
     let node = row.node;
     let open = app

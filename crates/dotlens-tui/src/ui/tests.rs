@@ -521,3 +521,26 @@ fn the_header_counts_files_in_sync_against_every_tracked_file() {
         header(&app)
     );
 }
+
+#[test]
+fn the_selected_row_is_drawn_in_reverse_with_the_terminals_own_colors() {
+    use ratatui::style::{Color, Modifier};
+    for theme in [Theme::Dark, Theme::Light] {
+        let app = App::new(fixture::scenario(), theme);
+        let terminal = screen(&app, 100, 30);
+        let buffer = terminal.backend().buffer();
+        // Row 2 is Capture's first row, selected: its text and the rest of the row.
+        for x in [4, 30] {
+            let cell = &buffer[(x, 2)];
+            assert!(
+                cell.modifier.contains(Modifier::REVERSED),
+                "{theme:?} {x}: {cell:?}"
+            );
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (Color::Reset, Color::Reset),
+                "{theme:?} {x}"
+            );
+        }
+    }
+}

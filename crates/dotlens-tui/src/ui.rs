@@ -480,13 +480,13 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
     let highlight = selected && focused;
     let over = |style: Style| {
         if highlight {
-            style.fg(p.selected_fg).bg(p.selected_bg)
+            style.patch(p.selected())
         } else {
             style
         }
     };
     if highlight {
-        buf.set_style(at, Style::new().bg(p.selected_bg));
+        buf.set_style(at, p.selected());
     }
     let label_style = over(if selected && !focused {
         bold()

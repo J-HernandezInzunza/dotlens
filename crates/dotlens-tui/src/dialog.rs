@@ -4,7 +4,6 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
@@ -171,7 +170,7 @@ fn undo(app: &App, backups: &[Backup], selected: usize, width: usize) -> Vec<Lin
         );
         let line = if i == selected {
             let padded = format!("{text:<width$}");
-            Line::styled(padded, Style::new().fg(p.selected_fg).bg(p.selected_bg))
+            Line::styled(padded, p.selected())
         } else {
             Line::raw(text)
         };
