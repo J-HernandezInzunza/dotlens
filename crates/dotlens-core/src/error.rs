@@ -98,17 +98,17 @@ pub enum Error {
     #[error("`{0}` is both picked to capture and inside a path to ignore; choose one")]
     PickedAndIgnored(String),
 
-    #[error("`{repo_path}` is {state:?}, which doesn't offer {action:?}")]
+    #[error("`{repo_path}` is {}, which doesn't offer {}", .state.name(), .action.name())]
     NotOffered {
         repo_path: String,
         action: Action,
         state: State,
     },
 
-    #[error("{action:?} isn't something capture does (`{repo_path}`)")]
+    #[error("{} isn't something capture does (`{repo_path}`)", .action.name())]
     NotACaptureAction { repo_path: String, action: Action },
 
-    #[error("{action:?} isn't something apply does (`{repo_path}`)")]
+    #[error("{} isn't something apply does (`{repo_path}`)", .action.name())]
     NotARestoreAction { repo_path: String, action: Action },
 
     #[error("no complete backup named `{0}`")]
@@ -126,7 +126,7 @@ pub enum Error {
     #[error("the data repo moved from {planned} to {now} since the plan was made; review again")]
     RepoMovedSincePlan { planned: String, now: String },
 
-    #[error("the data repo is {0:?}; finish or abort that first")]
+    #[error("the data repo is {}; {}", .0.doing(), .0.way_out())]
     RepoBusy(RepoState),
 
     #[error("the data repo has uncommitted changes in {}; commit or discard them first", .0.join(", "))]
@@ -230,3 +230,55 @@ fn bullets(problems: &[Problem]) -> String {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_states_and_repo_states_read_as_words() {
+        let repo_path = "base/.zshrc".to_string();
+        for (err, text) in [
+            (
+                Error::NotOffered {
+                    repo_path: repo_path.clone(),
+                    action: Action::Restore,
+                    state: State::ChangedHere { mode_only: false },
+                },
+                "`base/.zshrc` is changed here, which doesn't offer apply",
+            ),
+            (
+                Error::NotOffered {
+                    repo_path: repo_path.clone(),
+                    action: Action::Merge,
+                    state: State::DeletedThere,
+                },
+                "`base/.zshrc` is deleted in the data repo, which doesn't offer merge",
+            ),
+            (
+                Error::NotACaptureAction {
+                    repo_path: repo_path.clone(),
+                    action: Action::TakeSnapshot,
+                },
+                "take the data repo's version isn't something capture does (`base/.zshrc`)",
+            ),
+            (
+                Error::NotARestoreAction {
+                    repo_path: repo_path.clone(),
+                    action: Action::KeepLive,
+                },
+                "keep this machine's version isn't something apply does (`base/.zshrc`)",
+            ),
+            (
+                Error::RepoBusy(RepoState::Merging),
+                "the data repo is in the middle of a merge; finish or abort it with git first",
+            ),
+            (
+                Error::RepoBusy(RepoState::Detached),
+                "the data repo is not on a branch (detached HEAD); switch to a branch with git first",
+            ),
+        ] {
+            assert_eq!(err.to_string(), text);
+        }
+    }
+}

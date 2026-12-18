@@ -364,14 +364,8 @@ impl App {
         if let Some(panel) = Panel::ALL.into_iter().find(|p| app.len(*p) > 0) {
             app.focus = panel;
         }
-        let busy = match app.data.repo_state {
-            RepoState::Ready => None,
-            RepoState::Merging => Some("in the middle of a merge"),
-            RepoState::Rebasing => Some("in the middle of a rebase"),
-            RepoState::CherryPicking => Some("in the middle of a cherry-pick"),
-            RepoState::Reverting => Some("in the middle of a revert"),
-            RepoState::Detached => Some("not on a branch (detached HEAD)"),
-        };
+        let state = app.data.repo_state;
+        let busy = (state != RepoState::Ready).then(|| state.doing());
         app.notice = busy.map(|busy| Notice {
             kind: NoticeKind::Info,
             text: format!(
