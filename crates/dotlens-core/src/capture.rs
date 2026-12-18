@@ -496,7 +496,8 @@ const CAPTURE_ACTIONS: [Action; 4] = [
 ];
 
 /// Names every decision: the files captured and the paths ignored.
-/// Names every decision: "Track ~/a in base; capture 2 files from mini; ignore ~/b, ~/c". `tracks`
+/// Names every decision: "Track ~/a in base; capture 2 files from mini; keep mini's version of
+/// ~/d; ignore ~/b, ~/c". `tracks`
 /// are the subjects of manifest changes made first ("Track ~/a in base", "Stop tracking ~/b
 /// in base").
 fn commit_message(
@@ -506,11 +507,23 @@ fn commit_message(
     machine: &str,
 ) -> String {
     let mut parts: Vec<String> = tracks.to_vec();
-    if !items.is_empty() {
+    // Keeping this machine's version over another machine's change is its own decision.
+    let (kept, captured): (Vec<&CaptureItem>, Vec<&CaptureItem>) = items
+        .iter()
+        .partition(|item| item.action == Action::KeepLive);
+    if !captured.is_empty() {
         parts.push(format!(
             "capture {} from {machine}",
-            file_count(items.len())
+            file_count(captured.len())
         ));
+    }
+    match kept.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("keep {machine}'s version of {}", one.path)),
+        all => parts.push(format!(
+            "keep {machine}'s version of {}",
+            file_count(all.len())
+        )),
     }
     if !ignores.is_empty() {
         let ignored: Vec<String> = ignores
@@ -848,6 +861,42 @@ target = "~/.config/app"
         f.live(".config/app/a", "theirs")
             .base("base/.config/app/a", Some("theirs"));
         assert_eq!(state_of(&f, "a"), State::ChangedThere { mode_only: false });
+    }
+
+    #[test]
+    fn a_keep_live_commit_says_whose_version_it_keeps() {
+        let subject = |f: &Fixture| {
+            git(&f.repo, &["log", "-1", "--format=%s"])
+                .trim()
+                .to_string()
+        };
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        f.base("base/.config/app/a", Some("mine"))
+            .live(".config/app/a", "mine");
+        capture(&f, &[pick("a", Action::KeepLive)]);
+        assert_eq!(subject(&f), "Keep test-mac's version of ~/.config/app/a");
+
+        let f = setup();
+        commit_snapshot(&f, "a", "theirs");
+        commit_snapshot(&f, "b", "theirs");
+        f.base("base/.config/app/a", Some("mine"))
+            .live(".config/app/a", "mine")
+            .base("base/.config/app/b", Some("mine"))
+            .live(".config/app/b", "mine")
+            .live(".config/app/c", "new");
+        capture(
+            &f,
+            &[
+                pick("a", Action::KeepLive),
+                pick("b", Action::KeepLive),
+                pick("c", Action::Track),
+            ],
+        );
+        assert_eq!(
+            subject(&f),
+            "Capture 1 file from test-mac; keep test-mac's version of 2 files"
+        );
     }
 
     #[test]

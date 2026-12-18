@@ -11,4 +11,4 @@ Copy this machine's version into the data repo, over the other machine's change:
 
 Nothing here changes. laptop gets mini's version on its next restore.
 
-One commit: Capture 1 file from mini
+One commit: Keep mini's version of ~/.zshrc
