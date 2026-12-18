@@ -4,7 +4,7 @@
 use dotlens_core::{
     BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Row, Side, State, mixed_files,
 };
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::{App, Panel, UndecidedRow};
@@ -173,6 +173,16 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
     }
 }
 
+/// A note above a file's contents: the fact in bold in the state's color, then what capture or
+/// restore does about it, muted, so neither reads as a line of the file.
+fn note(p: &Palette, fact: String, color: Color, then: &str) -> [PaneLine; 3] {
+    [
+        prose(Line::styled(fact, bold().fg(color))),
+        prose(Line::styled(then.to_string(), fg(p.muted))),
+        blank(),
+    ]
+}
+
 /// A file row: prose for what the change means where it isn't plain, then its diff.
 fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
     let p = &app.palette;
@@ -183,39 +193,33 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
         return (title, conflict_pane(app, row, &machine));
     }
     let mut lines = Vec::new();
-    let said = |text: String, color| prose(Line::styled(text, fg(color)));
+    let on = |machine: &Option<String>| {
+        machine
+            .as_deref()
+            .map_or("in the data repo".to_string(), |m| format!("on {m}"))
+    };
     match row.file.state {
-        State::DeletedHere => lines.extend([
-            said(
-                "Deleted here. Capture removes it from the data repo; other machines delete it on their next restore.".into(),
-                p.gone,
+        State::DeletedHere => lines.extend(note(
+            p,
+            "Deleted here.".into(),
+            p.gone,
+            "Capture removes it from the data repo; other machines delete it on their next restore.",
+        )),
+        State::DeletedThere => lines.extend(note(
+            p,
+            format!("Deleted {}.", on(&there)),
+            p.gone,
+            "Restore deletes it here, after a backup.",
+        )),
+        State::MissingHere => lines.extend(note(
+            p,
+            there.as_deref().map_or(
+                "In the data repo, not on this machine yet.".into(),
+                |m| format!("New on {m}."),
             ),
-            blank(),
-        ]),
-        State::DeletedThere => lines.extend([
-            said(
-                format!(
-                    "Deleted {}. Restore deletes it here, after a backup.",
-                    there.as_deref().map_or("in the data repo".into(), |m| format!("on {m}"))
-                ),
-                p.gone,
-            ),
-            blank(),
-        ]),
-        State::MissingHere => lines.extend([
-            said(
-                format!(
-                    "{} Restore writes it here; there's nothing here to back up.",
-                    there
-                        .as_deref()
-                        .map_or("In the data repo, not on this machine yet.".into(), |m| format!(
-                            "New on {m}."
-                        ))
-                ),
-                p.restore,
-            ),
-            blank(),
-        ]),
+            p.restore,
+            "Restore writes it here; there's nothing here to back up.",
+        )),
         _ => {}
     }
     lines.extend(diff_of(app, &row.file.path));
@@ -297,12 +301,13 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
             for finding in findings {
                 lines.push(prose(Line::styled(
                     format!(
-                        "Line {} looks like a secret ({}); capture leaves this file out.",
+                        "Line {} looks like a secret ({}).",
                         finding.line, finding.rule
                     ),
-                    fg(p.gone),
+                    bold().fg(p.gone),
                 )));
             }
+            lines.push(muted("Capture leaves this file out.".into()));
             lines.push(blank());
             lines.push(prose(Line::styled("Ways forward:", bold().fg(p.muted))));
             let relative = held.file.path.relative();
@@ -319,14 +324,17 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
             ));
             lines.push(muted("  or stop tracking the file".into()));
         }
-        LeftOutReason::TooLarge { bytes, limit } => lines.push(prose(Line::styled(
-            format!(
-                "It's {} KiB, over the {} KiB limit; capture leaves it out.",
-                bytes.div_ceil(1024),
-                limit / 1024
-            ),
-            fg(p.gone),
-        ))),
+        LeftOutReason::TooLarge { bytes, limit } => {
+            lines.push(prose(Line::styled(
+                format!(
+                    "It's {} KiB, over the {} KiB limit.",
+                    bytes.div_ceil(1024),
+                    limit / 1024
+                ),
+                bold().fg(p.gone),
+            )));
+            lines.push(muted("Capture leaves it out.".into()));
+        }
     }
     lines
 }

@@ -105,3 +105,21 @@ fn a_word_longer_than_the_line_breaks_instead_of_being_cut() {
         "Datarepo/private/var/folders/72/x3d_8xp901vfkt88kg67fwr40000gn/T/repo·mini"
     );
 }
+
+#[test]
+fn a_note_states_the_fact_in_bold_then_what_happens_muted() {
+    use ratatui::style::Modifier;
+    let app = at(fixture::scenario(), Panel::Restore, 2);
+    let (_, lines) = super::lines(&app, 54);
+    let style = |line: &Line| line.spans[0].style.patch(line.style);
+    assert_eq!(lines[0].to_string(), "Deleted on laptop.");
+    assert!(style(&lines[0]).add_modifier.contains(Modifier::BOLD));
+    assert_eq!(style(&lines[0]).fg, Some(app.palette.gone));
+    assert_eq!(
+        lines[1].to_string(),
+        "Restore deletes it here, after a backup."
+    );
+    assert_eq!(style(&lines[1]).fg, Some(app.palette.muted));
+    assert!(!style(&lines[1]).add_modifier.contains(Modifier::BOLD));
+    assert_eq!(lines[2].to_string(), "");
+}
