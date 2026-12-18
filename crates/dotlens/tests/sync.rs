@@ -159,6 +159,25 @@ fn init_with_yes_tracks_everything_it_finds() {
 }
 
 #[test]
+fn a_file_init_allowlists_in_a_folder_is_captured_without_asking() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".config/gh/config.yml", "git_protocol: ssh\n");
+
+    mini.ok(&["init", "--machine", "mini", "--yes"]);
+    assert!(mini.manifest().contains(r#"include = ["config.yml"]"#));
+    let out = mini.ok(&["capture", "--yes"]);
+
+    assert!(!out.contains("new file"), "{out}");
+    assert!(
+        mini.repo().join("base/.config/gh/config.yml").is_file(),
+        "{out}"
+    );
+    let status = mini.ok(&["status"]);
+    assert!(!status.contains("gh/config.yml"), "{status}");
+}
+
+#[test]
 fn init_at_a_chosen_folder_and_profile() {
     let world = World::new();
     let mini = world.machine("mini");
