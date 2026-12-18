@@ -336,14 +336,18 @@ impl MergeItem {
     }
 }
 
-/// "Merge 1 file on mini", the paths, and the `Machine:` trailer.
+/// "Merge `~/.zshrc` on mini" (more files are counted: "Merge 2 files on mini"), the paths, and
+/// the `Machine:` trailer.
 fn commit_message(items: &[&MergeItem], machine: &str) -> String {
     let lines: String = items
         .iter()
         .map(|item| format!("- {}\n", item.repo_path))
         .collect();
-    let count = file_count(items.len());
-    format!("Merge {count} on {machine}\n\n{lines}\nMachine: {machine}\n")
+    let what = match items {
+        [one] => format!("`{}`", one.path),
+        all => file_count(all.len()),
+    };
+    format!("Merge {what} on {machine}\n\n{lines}\nMachine: {machine}\n")
 }
 
 #[cfg(test)]
@@ -442,7 +446,7 @@ target = "~/.config/app"
         let message = git(&f.repo, &["log", "-1", "--format=%B"]);
         assert_eq!(
             message.trim(),
-            format!("Merge 1 file on test-mac\n\n- {A}\n\nMachine: test-mac")
+            format!("Merge `~/.config/app/a` on test-mac\n\n- {A}\n\nMachine: test-mac")
         );
         assert_eq!(state_of(&f), State::Clean { record_base: false });
         assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");

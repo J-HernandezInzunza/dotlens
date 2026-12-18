@@ -404,7 +404,7 @@ fn m_on_a_merge_git_can_do_shows_the_merge_plan_straight_away() {
     let merged = "one-mini\ntwo\nthree-laptop\n";
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some(merged));
     assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(merged));
-    assert!(world.subjects(&mini)[0].starts_with("Merge 1 file on mini"));
+    assert!(world.subjects(&mini)[0].starts_with("Merge `~/.zshrc` on mini"));
     assert_eq!(
         notice(&app),
         (

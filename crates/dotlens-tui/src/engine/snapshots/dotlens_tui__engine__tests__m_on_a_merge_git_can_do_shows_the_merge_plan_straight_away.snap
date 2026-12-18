@@ -19,4 +19,4 @@ Write the merged file here, after a backup, and capture it in one commit:
      two
      three-laptop
 
-One commit: Merge 1 file on mini
+One commit: Merge `~/.zshrc` on mini

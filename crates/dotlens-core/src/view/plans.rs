@@ -527,7 +527,7 @@ target = "~/.config/app"
         assert!(
             view.message
                 .as_deref()
-                .is_some_and(|m| m.starts_with("Merge 1 file on test-mac"))
+                .is_some_and(|m| m.starts_with("Merge `~/.config/app/a` on test-mac"))
         );
         insta::assert_json_snapshot!("merge_view", view);
     }
