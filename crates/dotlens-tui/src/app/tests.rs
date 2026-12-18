@@ -948,3 +948,26 @@ fn a_fetch_that_fails_says_so_quietly() {
         ))
     );
 }
+
+#[test]
+fn the_quit_footer_names_q_too() {
+    let mut app = app();
+    press(&mut app, "q");
+    assert_eq!(app.hints()[0], ("esc/q", "quit".to_string()));
+}
+
+#[test]
+fn the_keys_box_says_what_p_does_when_both_sides_moved_on() {
+    let mut app = app();
+    press(&mut app, "?");
+    let text: String = dialog::lines(&app, 70)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("offers to put this machine's commits after"),
+        "{text}"
+    );
+}

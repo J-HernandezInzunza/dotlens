@@ -349,7 +349,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ),
                 (
                     "p",
-                    "pull: fast-forward only; if both sides moved on, says how to bring them together",
+                    "pull: fast-forwards; if both sides moved on, offers to put this machine's commits after the remote's",
                 ),
                 (
                     "R",
@@ -440,7 +440,7 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
             (
                 " Quit ".to_string(),
                 footer(vec![
-                    ("esc", "quit".into(), danger),
+                    ("esc/q", "quit".into(), danger),
                     ("enter", "go back".into(), false),
                 ]),
                 plan.scroll,

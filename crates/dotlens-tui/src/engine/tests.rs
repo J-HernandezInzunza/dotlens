@@ -272,6 +272,12 @@ fn a_capture_that_leaves_everything_out_has_nothing_to_confirm() {
     keys(&mut app, &mut engine, "c");
     assert_eq!(confirm(&app), None);
     assert!(plan_text(&app).contains("Left out:"), "{}", plan_text(&app));
+    // Where to allow it, as the help names the data repo.
+    assert!(
+        plan_text(&app).contains("If it isn't one, allow it in ~/dotfiles/dotlens.toml:"),
+        "{}",
+        plan_text(&app)
+    );
     // The allow snippet is for copying: at 100 columns no line of it is cut.
     let place = dialog::place(&app, app.area).unwrap();
     let widest = dialog::lines(&app, place.body.width)

@@ -468,7 +468,8 @@ impl App {
         }
         match planned {
             Ok(Planned::Capture(view, kind)) => {
-                let plan = plans::capture(&self.palette, &view, kind, &machine);
+                let repo = &self.data.settings.repo;
+                let plan = plans::capture(&self.palette, &view, kind, &machine, repo);
                 self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::Apply(view)) => {
@@ -479,7 +480,8 @@ impl App {
                 lost_base,
                 from_tool,
             }) => {
-                let plan = plans::merge(&self.palette, &view, &machine, lost_base);
+                let repo = &self.data.settings.repo;
+                let plan = plans::merge(&self.palette, &view, &machine, lost_base, repo);
                 self.dialog = Some(Dialog::Plan(plan));
                 if from_tool {
                     self.notice = Some(Notice {
@@ -503,7 +505,10 @@ impl App {
                     &warnings,
                     chosen,
                     capture_on_track,
-                    &machine,
+                    plans::Here {
+                        machine: &machine,
+                        repo: &self.data.settings.repo,
+                    },
                 );
                 self.dialog = Some(Dialog::Plan(plan));
             }
@@ -1746,7 +1751,7 @@ impl App {
     fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
         match &self.dialog {
             Some(Dialog::Keys { .. }) => return vec![("j/k", "scroll"), ("esc", "close")],
-            Some(Dialog::Quit(_)) => return vec![("esc", "quit"), ("enter", "go back")],
+            Some(Dialog::Quit(_)) => return vec![("esc/q", "quit"), ("enter", "go back")],
             Some(Dialog::Undo { .. }) => {
                 return vec![
                     ("j/k", "choose"),

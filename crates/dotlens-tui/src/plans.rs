@@ -63,7 +63,13 @@ fn diff(p: &Palette, diff: &FileDiff) -> Vec<PaneLine> {
     lines
 }
 
-pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machine: &str) -> Plan {
+pub(crate) fn capture(
+    p: &Palette,
+    view: &CaptureView,
+    kind: CaptureKind,
+    machine: &str,
+    repo: &str,
+) -> Plan {
     let mut lines = Vec::new();
     if !view.items.is_empty() {
         let heading = match kind {
@@ -88,7 +94,7 @@ pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machin
         lines.extend(diff(p, manifest));
     }
     if !view.left_out.is_empty() {
-        lines.extend(left_out(p, "Left out:", &view.left_out));
+        lines.extend(left_out(p, "Left out:", &view.left_out, repo));
     }
     if kind == CaptureKind::KeepMine && !view.items.is_empty() {
         lines.push(prose(Line::styled(
@@ -205,6 +211,12 @@ fn capture_entry(p: &Palette, entry: &CaptureEntry, machine: &str) -> Vec<PaneLi
     lines
 }
 
+/// This machine's name and the data repo as the config names it, for plans that mention them.
+pub(crate) struct Here<'a> {
+    pub machine: &'a str,
+    pub repo: &'a str,
+}
+
 /// Undecided's choices: what's tracked, captured and ignored, the `dotlens.toml` change, and
 /// the one commit.
 pub(crate) fn choices(
@@ -214,8 +226,9 @@ pub(crate) fn choices(
     warnings: &[TrackWarning],
     chosen: usize,
     capture_on_track: bool,
-    machine: &str,
+    here: Here,
 ) -> Plan {
+    let Here { machine, repo } = here;
     let mut lines = Vec::new();
     let heading = |text: &str| prose(Line::styled(text.to_string(), bold().fg(p.capture)));
     if !tracks.is_empty() {
@@ -301,7 +314,7 @@ pub(crate) fn choices(
         lines.push(blank());
     }
     if !view.left_out.is_empty() {
-        lines.extend(left_out(p, "Left out:", &view.left_out));
+        lines.extend(left_out(p, "Left out:", &view.left_out, repo));
     }
     lines.push(commit(p, &view.message));
     let removes = view
@@ -373,7 +386,7 @@ fn commit(p: &Palette, message: &str) -> PaneLine {
 }
 
 /// Files a capture leaves out, and how to let each in, under `title`.
-fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry]) -> Vec<PaneLine> {
+fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry], repo: &str) -> Vec<PaneLine> {
     let mut lines = vec![prose(Line::styled(title.to_string(), bold().fg(p.gone)))];
     for entry in left_out {
         let path = &entry.file.path;
@@ -395,7 +408,7 @@ fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry]) -> Vec<PaneLine
                         fg(p.muted),
                     )));
                     lines.push(prose(Line::styled(
-                        "    If it isn't one, allow it in dotlens.toml:",
+                        format!("    If it isn't one, allow it in {repo}/dotlens.toml:"),
                         fg(p.muted),
                     )));
                     for snippet in [
@@ -471,7 +484,13 @@ pub(crate) fn apply(p: &Palette, view: &RestoreView) -> Plan {
 
 /// The merge plan: for each file what lands here and what the other machines get, the lines
 /// that don't survive, and the one commit.
-pub(crate) fn merge(p: &Palette, view: &MergeView, machine: &str, lost_base: bool) -> Plan {
+pub(crate) fn merge(
+    p: &Palette,
+    view: &MergeView,
+    machine: &str,
+    lost_base: bool,
+    repo: &str,
+) -> Plan {
     let mut lines = Vec::new();
     if lost_base {
         lines.extend([
@@ -533,6 +552,7 @@ pub(crate) fn merge(p: &Palette, view: &MergeView, machine: &str, lost_base: boo
             p,
             "Written here but not captured; it waits in Capture:",
             &view.left_out,
+            repo,
         ));
     }
     if let Some(message) = &view.message {
@@ -898,7 +918,10 @@ pub(crate) fn push(p: &Palette, sync: Sync, view: &PushView, times: &[String]) -
         }
         lines.push(blank());
         lines.push(prose(Line::styled(
-            "If it is a secret, take it out of those commits with git before pushing. If it isn't, allow it in dotlens.toml:",
+            format!(
+                "If it is a secret, take it out of those commits with git before pushing. If it isn't, allow it in {}/dotlens.toml:",
+                sync.repo
+            ),
             fg(p.muted),
         )));
         for (path, rule, fingerprint) in allow {
