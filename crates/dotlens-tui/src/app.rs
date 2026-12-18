@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Suggested, Upstream};
 use dotlens_core::{
-    ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing, Overview, RepoState, Row, Theme,
+    Action, CaptureView, ConflictDiff, FileDiff, HomePath, LeftOutEntry, Listing, Overview, Pick,
+    RepoState, RestoreView, Row, State, Theme,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -13,6 +14,7 @@ use ratatui::layout::{Position, Rect};
 use crate::dialog::{self, Dialog};
 use crate::layout;
 use crate::pane;
+use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
 use crate::tree::Tree;
 
@@ -96,10 +98,7 @@ pub(crate) enum UndecidedRow<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "drawn now; set once the screen can capture and restore"
-)]
+#[allow(dead_code, reason = "drawn now; set once live refresh reports changes")]
 pub(crate) enum NoticeKind {
     Done,
     Error,
@@ -138,12 +137,43 @@ pub(crate) enum Msg {
         dir: Option<HomePath>,
         listing: Result<Listing, String>,
     },
+    /// What a write will do, or why it can't be planned.
+    Planned(Result<Planned, String>),
+    /// A plan was applied, or failed: what happened, and everything read again (`None` when the
+    /// reread failed too).
+    Applied {
+        data: Option<Box<Data>>,
+        notice: Notice,
+    },
+}
+
+/// A plan the engine made, for the screen to show.
+#[derive(Debug)]
+pub(crate) enum Planned {
+    Capture(CaptureView, CaptureKind),
+    Restore(RestoreView),
+}
+
+/// A write the screen asks the engine to plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Write {
+    pub kind: WriteKind,
+    pub picks: Vec<Pick>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteKind {
+    Capture,
+    Restore,
+    /// This machine's version over an incoming change: a capture.
+    KeepMine,
 }
 
 /// Engine work the screen needs; `run` does it and answers with a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     List(Option<HomePath>),
+    Plan(Write),
     /// Carry out the plan that was just confirmed.
     Apply,
 }
@@ -164,6 +194,8 @@ pub(crate) struct App {
     pub selected: [usize; 4],
     /// The first row shown in each panel.
     pub offset: [usize; 4],
+    /// Rows marked for the panel's action, by `Panel::index`: Capture and Restore only.
+    pub marked: [BTreeSet<HomePath>; 4],
     /// The pane's first line.
     pub diff_scroll: usize,
     /// The screen's size, for scrolling and hit testing.
@@ -189,6 +221,7 @@ impl App {
             diff: false,
             selected: [0; 4],
             offset: [0; 4],
+            marked: Default::default(),
             diff_scroll: 0,
             area: Rect::new(0, 0, 100, 30),
             folded,
@@ -226,8 +259,75 @@ impl App {
             Msg::Click { column, row } => self.click(column, row),
             Msg::Wheel { column, row, down } => self.wheel(column, row, down),
             Msg::Listed { dir, listing } => self.listed(dir, listing),
+            Msg::Planned(planned) => self.planned(planned),
+            Msg::Applied { data, notice } => self.applied(data, notice),
         }
         self.settle();
+    }
+
+    fn planned(&mut self, planned: Result<Planned, String>) {
+        let machine = self.data.overview.header.machine.to_string();
+        match planned {
+            Ok(Planned::Capture(view, kind)) => {
+                let plan = plans::capture(&self.palette, &view, kind, &machine);
+                self.dialog = Some(Dialog::Plan(plan));
+            }
+            Ok(Planned::Restore(view)) => {
+                self.dialog = Some(Dialog::Plan(plans::restore(&self.palette, &view)));
+            }
+            Err(err) => {
+                self.notice = Some(Notice {
+                    kind: NoticeKind::Error,
+                    text: err,
+                    warning: None,
+                });
+            }
+        }
+    }
+
+    /// After a write: the panels as they are now, marks kept on rows still there, the cursor off
+    /// any deletion, and focus moved on from a panel that emptied.
+    fn applied(&mut self, data: Option<Box<Data>>, notice: Notice) {
+        self.notice = Some(notice);
+        let Some(data) = data else {
+            return;
+        };
+        self.data = *data;
+        for panel in Panel::ALL {
+            let paths: BTreeSet<HomePath> = self
+                .rows(panel)
+                .iter()
+                .map(|row| row.file.path.clone())
+                .collect();
+            self.marked[panel.index()].retain(|path| paths.contains(path));
+        }
+        self.off_deletions(self.focus);
+        if !self.diff
+            && self.len(self.focus) == 0
+            && let Some(next) = Panel::ALL.into_iter().find(|p| self.len(*p) > 0)
+        {
+            self.focus_panel(next);
+        }
+        self.diff_scroll = 0;
+    }
+
+    /// Moves the panel's selection to the nearest row that isn't a deletion, when it's on one.
+    fn off_deletions(&mut self, panel: Panel) {
+        let rows = self.rows(panel);
+        if rows.is_empty() {
+            return;
+        }
+        let at = self.selected[panel.index()].min(rows.len() - 1);
+        let deletes = |row: &Row| deletes(panel, row);
+        if !deletes(&rows[at]) {
+            return;
+        }
+        if let Some(safe) = (0..rows.len())
+            .filter(|i| !deletes(&rows[*i]))
+            .min_by_key(|i| (i.abs_diff(at), *i))
+        {
+            self.selected[panel.index()] = safe;
+        }
     }
 
     /// Engine work asked for since the last call.
@@ -405,10 +505,93 @@ impl App {
             KeyCode::Char('G') => self.select(self.focus, usize::MAX),
             KeyCode::Char('J') => self.scroll_diff(1),
             KeyCode::Char('K') => self.scroll_diff(-1),
-            KeyCode::Esc => self.diff = false,
+            KeyCode::Esc if self.diff => self.diff = false,
+            KeyCode::Esc => self.marked[self.focus.index()].clear(),
+            KeyCode::Char(' ') if !self.diff => self.toggle_mark(),
+            KeyCode::Char('a') if !self.diff => self.mark_all(),
+            KeyCode::Char('c') if !self.diff && self.focus == Panel::Capture => {
+                self.write(WriteKind::Capture)
+            }
+            KeyCode::Char('c') if !self.diff && self.focus == Panel::Restore => {
+                self.write(WriteKind::KeepMine)
+            }
+            KeyCode::Char('r') if !self.diff && self.focus == Panel::Restore => {
+                self.write(WriteKind::Restore)
+            }
             // On a folder in Undecided, enter folds it; elsewhere it focuses the diff.
             KeyCode::Enter if !self.diff && !self.toggle_fold() => self.diff = true,
             _ => {}
+        }
+    }
+
+    /// Panels whose rows can be marked for their action.
+    fn marks(&self) -> bool {
+        matches!(self.focus, Panel::Capture | Panel::Restore)
+    }
+
+    fn toggle_mark(&mut self) {
+        if !self.marks() {
+            return;
+        }
+        let i = self.focus.index();
+        let Some(path) = self
+            .rows(self.focus)
+            .get(self.selected[i])
+            .map(|r| r.file.path.clone())
+        else {
+            return;
+        };
+        if !self.marked[i].remove(&path) {
+            self.marked[i].insert(path);
+        }
+    }
+
+    /// Marks every row, or clears the marks when every row is marked already.
+    fn mark_all(&mut self) {
+        if !self.marks() {
+            return;
+        }
+        let i = self.focus.index();
+        let all: BTreeSet<HomePath> = self
+            .rows(self.focus)
+            .iter()
+            .map(|row| row.file.path.clone())
+            .collect();
+        self.marked[i] = if self.marked[i] == all {
+            BTreeSet::new()
+        } else {
+            all
+        };
+    }
+
+    /// Asks for a plan for the marked rows, or the selected one when none are marked.
+    fn write(&mut self, kind: WriteKind) {
+        let i = self.focus.index();
+        let rows = self.rows(self.focus);
+        let chosen: Vec<&Row> = if self.marked[i].is_empty() {
+            rows.get(self.selected[i]).into_iter().collect()
+        } else {
+            rows.iter()
+                .filter(|row| self.marked[i].contains(&row.file.path))
+                .collect()
+        };
+        let picks: Vec<Pick> = chosen
+            .into_iter()
+            .filter_map(|row| {
+                let action = match kind {
+                    WriteKind::Capture => row.capture,
+                    WriteKind::Restore => row.restore,
+                    WriteKind::KeepMine => Some(Action::KeepLive),
+                };
+                let action = action.or_else(|| row.actions.first().copied())?;
+                row.actions.contains(&action).then(|| Pick {
+                    repo_path: row.file.repo_path.clone(),
+                    action,
+                })
+            })
+            .collect();
+        if !picks.is_empty() {
+            self.requests.push(Request::Plan(Write { kind, picks }));
         }
     }
 
@@ -665,10 +848,27 @@ impl App {
                 ("j/k", "scroll".into()),
             ];
         }
-        self.fixed_hints()
+        let mut hints: Vec<(&'static str, String)> = self
+            .fixed_hints()
             .into_iter()
             .map(|(key, what)| (key, what.to_string()))
-            .collect()
+            .collect();
+        let panel_keys = self.dialog.is_none() && self.tree.is_none() && !self.diff;
+        if panel_keys && self.marks() && self.len(self.focus) > 0 {
+            let machine = self.data.overview.header.machine.to_string();
+            let mut actions = vec![("space", "choose".into()), ("a", "choose all".into())];
+            if self.focus == Panel::Capture {
+                actions.push(("c", "capture".into()));
+            } else {
+                actions.push(("r", "restore".into()));
+                actions.push(("c", format!("keep {machine}'s")));
+            }
+            hints.splice(0..0, actions);
+            if !self.marked[self.focus.index()].is_empty() {
+                hints.push(("esc", "clear".into()));
+            }
+        }
+        hints
     }
 
     fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
@@ -758,6 +958,15 @@ impl App {
             .sum();
         (new, self.data.suggested.len())
     }
+}
+
+/// The row's default action in its panel deletes a file: here (a restore of a file deleted
+/// elsewhere) or in the data repo (a capture of a file deleted here).
+fn deletes(panel: Panel, row: &Row) -> bool {
+    matches!(
+        (panel, &row.file.state),
+        (Panel::Capture, State::DeletedHere) | (Panel::Restore, State::DeletedThere)
+    )
 }
 
 #[cfg(test)]

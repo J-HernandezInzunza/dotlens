@@ -1,0 +1,312 @@
+//! The engine's plan views as dialog lines: each file with what happens to it and its diff,
+//! what's left out and how to let it in, the commit, and what `enter` does.
+
+use dotlens_core::{
+    Action, CaptureView, FileDiff, FileStatus, LeftOutEntry, LeftOutReason, RestoreView, State,
+    Warning,
+};
+use ratatui::text::{Line, Span};
+
+use crate::dialog::{Confirm, Plan};
+use crate::pane::{PaneLine, blank, cut, diff_lines, prose};
+use crate::theme::Palette;
+use crate::ui::{bold, fg};
+
+/// What a capture plan is for: the panel's own capture, or keeping this machine's version over
+/// incoming changes from Restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureKind {
+    Capture,
+    KeepMine,
+}
+
+/// "on laptop", or "in the data repo" when the change was this machine's own commit.
+fn on(file: &FileStatus) -> String {
+    file.changed_by
+        .as_deref()
+        .map_or("in the data repo".into(), |machine| format!("on {machine}"))
+}
+
+/// `n` and the noun, plural when it isn't one.
+pub(crate) fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// A file's line in a plan: the path, then what happens to it. A file list line: never wrapped.
+fn item(p: &Palette, file: &FileStatus, note: String) -> PaneLine {
+    cut(Line::from(vec![
+        Span::styled(format!("  {}", file.path), bold()),
+        Span::styled(format!("  {note}"), fg(p.muted)),
+    ]))
+}
+
+fn diff(p: &Palette, diff: &FileDiff) -> Vec<PaneLine> {
+    let mut lines = diff_lines(p, diff, "    ");
+    lines.push(blank());
+    lines
+}
+
+pub(crate) fn capture(p: &Palette, view: &CaptureView, kind: CaptureKind, machine: &str) -> Plan {
+    let mut lines = Vec::new();
+    if !view.items.is_empty() {
+        let heading = match kind {
+            CaptureKind::Capture => {
+                format!("Copy into the data repo and commit, from this machine ({machine}):")
+            }
+            CaptureKind::KeepMine => {
+                "Copy this machine's version into the data repo, over the other machine's change:"
+                    .into()
+            }
+        };
+        lines.extend([prose(Line::styled(heading, bold().fg(p.capture))), blank()]);
+    }
+    for entry in &view.items {
+        let file = &entry.file;
+        let mut note = match (entry.action, &file.state) {
+            (Action::Track, _) => "new".to_string(),
+            (Action::CaptureDeletion, _) => "deleted here; removes it from the data repo".into(),
+            (Action::KeepLive, State::DeletedThere) => format!(
+                "deleted {}; puts {machine}'s copy back in the data repo",
+                on(file)
+            ),
+            (Action::KeepLive, State::MissingHere) => {
+                format!("new {}; removes it from the data repo", on(file))
+            }
+            (Action::KeepLive, _) => {
+                format!("keeps {machine}'s version over the change {}", on(file))
+            }
+            (_, State::ChangedHere { mode_only: true }) => "mode changed here".into(),
+            _ => "changed here".into(),
+        };
+        for warning in &entry.warnings {
+            match warning {
+                Warning::Large { bytes } => {
+                    note.push_str(&format!(", large ({} KiB)", bytes.div_ceil(1024)));
+                }
+                Warning::Binary => note.push_str(", binary"),
+            }
+        }
+        lines.push(item(p, file, note));
+        lines.extend(diff(p, &entry.diff));
+    }
+    if let Some(manifest) = &view.manifest {
+        lines.push(prose(Line::styled(
+            "In the data repo's dotlens.toml:",
+            bold().fg(p.capture),
+        )));
+        lines.extend(diff(p, manifest));
+    }
+    if !view.left_out.is_empty() {
+        lines.extend(left_out(p, &view.left_out));
+    }
+    if kind == CaptureKind::KeepMine && !view.items.is_empty() {
+        lines.push(prose(Line::styled(
+            keep_mine_effect(view, machine),
+            fg(p.muted),
+        )));
+        lines.push(blank());
+    }
+    let n = view.items.len();
+    if n > 0 {
+        lines.push(commit(p, &view.message));
+    }
+    while lines.last() == Some(&blank()) {
+        lines.pop();
+    }
+    let deletes = view.items.iter().filter(|entry| entry.deletes).count();
+    let confirm = (n > 0).then(|| match kind {
+        CaptureKind::KeepMine if deletes > 0 => Confirm {
+            label: format!("keep {machine}'s · removes {deletes} from the data repo"),
+            danger: true,
+        },
+        CaptureKind::KeepMine => Confirm {
+            label: format!("keep {machine}'s for {}", count(n, "file")),
+            danger: false,
+        },
+        CaptureKind::Capture => Confirm {
+            label: labels(n, deletes, "capture", "from the data repo", || {
+                view.items
+                    .iter()
+                    .find(|entry| entry.deletes)
+                    .map(|entry| entry.file.path.to_string())
+            }),
+            danger: deletes > 0,
+        },
+    });
+    Plan {
+        title: match kind {
+            CaptureKind::Capture => "Capture".into(),
+            CaptureKind::KeepMine => format!("Keep {machine}'s"),
+        },
+        lines,
+        confirm,
+        scroll: 0,
+    }
+}
+
+/// What keeping this machine's version does elsewhere: the other machine gets it on its next
+/// restore, or, for a file this removes from the data repo, deletes it.
+fn keep_mine_effect(view: &CaptureView, machine: &str) -> String {
+    let others = view
+        .items
+        .iter()
+        .find_map(|entry| entry.file.changed_by.clone());
+    let (kept, removed): (Vec<_>, Vec<_>) = view.items.iter().partition(|entry| !entry.deletes);
+    let mut text = "Nothing here changes.".to_string();
+    let (who, their) = match &others {
+        Some(other) => (other.clone(), "its"),
+        None => ("Other machines".to_string(), "their"),
+    };
+    if !kept.is_empty() {
+        let gets = if others.is_some() { "gets" } else { "get" };
+        text.push_str(&format!(
+            " {who} {gets} {machine}'s version on {their} next restore."
+        ));
+    }
+    if !removed.is_empty() {
+        let it = if removed.len() == 1 { "it" } else { "them" };
+        let deletes = if others.is_some() {
+            "deletes"
+        } else {
+            "delete"
+        };
+        let who = if kept.is_empty() {
+            who
+        } else {
+            who.to_lowercase()
+        };
+        let lead = if kept.is_empty() { " " } else { " And " };
+        text.push_str(&format!(
+            "{lead}{who} {deletes} {it} on {their} next restore, as deleted on {machine}."
+        ));
+    }
+    text
+}
+
+/// The confirm label for `n` files of which `deletes` delete: "restore 2 files", "restore 2 ·
+/// delete 1", "delete ~/.npmrc", "delete 2 files". `where_` follows a deletion-only label.
+fn labels(
+    n: usize,
+    deletes: usize,
+    verb: &str,
+    where_: &str,
+    only: impl Fn() -> Option<String>,
+) -> String {
+    let where_ = if where_.is_empty() {
+        String::new()
+    } else {
+        format!(" {where_}")
+    };
+    match (n - deletes, deletes) {
+        (kept, 0) => format!("{verb} {}", count(kept, "file")),
+        (0, 1) => format!("delete {}{where_}", only().unwrap_or_default()),
+        (0, d) => format!("delete {}{where_}", count(d, "file")),
+        (kept, d) => format!("{verb} {kept} · delete {d}"),
+    }
+}
+
+fn commit(p: &Palette, message: &str) -> PaneLine {
+    let subject = message.lines().next().unwrap_or_default().to_string();
+    prose(Line::from(vec![
+        Span::styled("One commit: ", fg(p.muted)),
+        Span::raw(subject),
+    ]))
+}
+
+/// Files a capture leaves out, and how to let each in.
+fn left_out(p: &Palette, left_out: &[LeftOutEntry]) -> Vec<PaneLine> {
+    let mut lines = vec![prose(Line::styled("Left out:", bold().fg(p.gone)))];
+    for entry in left_out {
+        let path = &entry.file.path;
+        match &entry.reason {
+            LeftOutReason::Secrets { findings } => {
+                for (finding, allow) in findings.iter().zip(&entry.allow) {
+                    lines.push(prose(Line::from(vec![
+                        Span::styled(format!("  {path}"), bold()),
+                        Span::styled(
+                            format!(
+                                ", line {}, looks like a secret ({}):",
+                                finding.line, finding.rule
+                            ),
+                            fg(p.gone),
+                        ),
+                    ])));
+                    lines.push(cut(Line::styled(
+                        format!("    {}", finding.masked.trim()),
+                        fg(p.muted),
+                    )));
+                    lines.push(prose(Line::styled(
+                        "    If it isn't one, allow it in dotlens.toml:",
+                        fg(p.muted),
+                    )));
+                    for snippet in [
+                        "[[secrets.allow]]".to_string(),
+                        format!("file = \"{}\"", allow.file),
+                        format!("rule = \"{}\"", allow.rule),
+                        format!("fingerprint = \"{}\"", allow.fingerprint),
+                    ] {
+                        lines.push(cut(Line::styled(format!("    {snippet}"), fg(p.hunk))));
+                    }
+                }
+            }
+            LeftOutReason::TooLarge { bytes, limit } => lines.push(prose(Line::from(vec![
+                Span::styled(format!("  {path}"), bold()),
+                Span::styled(
+                    format!(
+                        ": {} KiB, over the {} KiB limit; raise max_file_kib under [limits] in dotlens.toml to capture it",
+                        bytes.div_ceil(1024),
+                        limit / 1024
+                    ),
+                    fg(p.muted),
+                ),
+            ]))),
+        }
+    }
+    lines.push(blank());
+    lines
+}
+
+pub(crate) fn restore(p: &Palette, view: &RestoreView) -> Plan {
+    // A file new here has nothing to back up.
+    let heading = if view.items.iter().all(|entry| entry.file.live.is_none()) {
+        "Write onto this machine:"
+    } else {
+        "Write onto this machine, after a backup:"
+    };
+    let mut lines = vec![prose(Line::styled(heading, bold().fg(p.restore))), blank()];
+    for entry in &view.items {
+        let file = &entry.file;
+        let note = match (entry.action, &file.state) {
+            (Action::DeleteHere, _) => format!("deleted {}; deletes it here", on(file)),
+            (_, State::MissingHere) => format!("new {}; nothing here to back up", on(file)),
+            (_, State::DeletedHere) => "deleted here; brings it back".into(),
+            (_, State::ChangedThere { mode_only: true }) => format!("mode changed {}", on(file)),
+            _ => format!("changed {}", on(file)),
+        };
+        lines.push(item(p, file, note));
+        lines.extend(diff(p, &entry.diff));
+    }
+    while lines.last() == Some(&blank()) {
+        lines.pop();
+    }
+    let n = view.items.len();
+    let deletes = view.items.iter().filter(|entry| entry.deletes).count();
+    Plan {
+        title: "Restore".into(),
+        lines,
+        confirm: (n > 0).then(|| Confirm {
+            label: labels(n, deletes, "restore", "", || {
+                view.items
+                    .iter()
+                    .find(|entry| entry.deletes)
+                    .map(|entry| entry.file.path.to_string())
+            }),
+            danger: deletes > 0,
+        }),
+        scroll: 0,
+    }
+}

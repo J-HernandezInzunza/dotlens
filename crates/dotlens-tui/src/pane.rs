@@ -352,7 +352,7 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
     lines
 }
 
-fn diff_lines(p: &Palette, diff: &FileDiff, indent: &str) -> Vec<PaneLine> {
+pub(crate) fn diff_lines(p: &Palette, diff: &FileDiff, indent: &str) -> Vec<PaneLine> {
     let mut lines = Vec::new();
     match (&diff.old, &diff.new) {
         (Side::Text { mode: old }, Side::Text { mode: new }) if old != new => {

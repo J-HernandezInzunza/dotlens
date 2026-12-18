@@ -1,0 +1,308 @@
+//! Key sequences against real data repos: what each write does to the files, the repo and the
+//! screen.
+
+use dotlens_core::Context;
+
+use crate::app::{App, NoticeKind, Panel};
+use crate::dialog::{self, Dialog};
+use crate::world::{self, World, keys, live, screen, set_live, snapshot};
+
+const MINI_ZSHRC: &str = "export EDITOR=vim\n";
+const LAPTOP_ZSHRC: &str = "export EDITOR=nvim\n";
+
+/// mini changed ~/.gitconfig; laptop changed ~/.aliases and ~/.zshrc and deleted ~/.npmrc, then
+/// pushed, and mini pulled. mini's Capture: ~/.gitconfig. Its Restore, in path order:
+/// ~/.aliases, ~/.npmrc (deleted on laptop), ~/.zshrc.
+fn scenario() -> (World, Context, Context) {
+    let (world, mut mini, mut laptop) = World::new(&[
+        (".aliases", "alias g=git\n"),
+        (".gitconfig", "[user]\n\tname = Mini\n"),
+        (".npmrc", "fund=false\n"),
+        (".zshrc", MINI_ZSHRC),
+    ]);
+    set_live(&laptop, ".aliases", "alias g='git status'\n");
+    set_live(&laptop, ".zshrc", LAPTOP_ZSHRC);
+    world::remove_live(&laptop, ".npmrc");
+    world::capture_all(&mut laptop);
+    world::push(&laptop);
+    world::pull(&mut mini);
+    set_live(&mini, ".gitconfig", "[user]\n\tname = Mini Me\n");
+    (world, mini, laptop)
+}
+
+fn plan(app: &App) -> &dialog::Plan {
+    match &app.dialog {
+        Some(Dialog::Plan(plan)) => plan,
+        other => panic!("no plan open: {other:?}"),
+    }
+}
+
+/// The plan's text at the width a 100-column screen gives it.
+fn plan_text(app: &App) -> String {
+    let place = dialog::place(app, app.area).unwrap();
+    dialog::lines(app, place.body.width)
+        .iter()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn confirm(app: &App) -> Option<(&str, bool)> {
+    plan(app)
+        .confirm
+        .as_ref()
+        .map(|c| (c.label.as_str(), c.danger))
+}
+
+fn paths(app: &App, panel: Panel) -> Vec<String> {
+    app.rows(panel)
+        .iter()
+        .map(|row| row.file.path.to_string())
+        .collect()
+}
+
+fn notice(app: &App) -> (NoticeKind, String) {
+    let notice = app.notice.as_ref().expect("a notice");
+    (notice.kind, notice.text.clone())
+}
+
+#[test]
+fn c_captures_the_selected_file_after_showing_the_plan() {
+    let (world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    assert_eq!(app.focus, Panel::Capture);
+    keys(&mut app, &mut engine, "c");
+    assert_eq!(plan(&app).title, "Capture");
+    assert_eq!(confirm(&app), Some(("capture 1 file", false)));
+    insta::assert_snapshot!(plan_text(&app));
+
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        snapshot(&mini, ".gitconfig").as_deref(),
+        Some("[user]\n\tname = Mini Me\n")
+    );
+    assert_eq!(world.subjects(&mini)[0], "Capture 1 file from mini");
+    assert_eq!(notice(&app), (NoticeKind::Done, "Captured 1 file.".into()));
+    assert!(paths(&app, Panel::Capture).is_empty());
+    assert_eq!(
+        app.focus,
+        Panel::Restore,
+        "focus moves on from an empty panel"
+    );
+}
+
+#[test]
+fn esc_on_a_plan_writes_nothing() {
+    let (world, mut mini, _laptop) = scenario();
+    let before = world.subjects(&mini);
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "c⎋");
+    drop(engine);
+    assert!(app.dialog.is_none());
+    assert_eq!(world.subjects(&mini), before);
+    assert_eq!(paths(&app, Panel::Capture), ["~/.gitconfig"]);
+}
+
+#[test]
+fn space_marks_a_row_and_a_marks_all_or_none() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    let marked = |app: &App| -> Vec<String> {
+        app.marked[Panel::Restore.index()]
+            .iter()
+            .map(|path| path.to_string())
+            .collect()
+    };
+    keys(&mut app, &mut engine, "2␣");
+    assert_eq!(marked(&app), ["~/.aliases"]);
+    assert_eq!(app.selected[1], 0, "space doesn't move the cursor");
+    keys(&mut app, &mut engine, "␣");
+    assert!(marked(&app).is_empty(), "again unmarks");
+    keys(&mut app, &mut engine, "a");
+    assert_eq!(marked(&app), ["~/.aliases", "~/.npmrc", "~/.zshrc"]);
+    keys(&mut app, &mut engine, "a");
+    assert!(marked(&app).is_empty(), "a with everything marked clears");
+    keys(&mut app, &mut engine, "␣j␣");
+    assert_eq!(marked(&app), ["~/.aliases", "~/.npmrc"]);
+    keys(&mut app, &mut engine, "⎋");
+    assert!(marked(&app).is_empty(), "esc clears the marks");
+}
+
+#[test]
+fn r_restores_the_marked_files_and_a_deletion_says_so_in_red() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2ar");
+    assert_eq!(plan(&app).title, "Restore");
+    assert_eq!(confirm(&app), Some(("restore 2 · delete 1", true)));
+    insta::assert_snapshot!(plan_text(&app));
+
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some(LAPTOP_ZSHRC));
+    assert_eq!(
+        live(&mini, ".aliases").as_deref(),
+        Some("alias g='git status'\n")
+    );
+    assert_eq!(live(&mini, ".npmrc"), None);
+    assert_eq!(
+        notice(&app),
+        (NoticeKind::Done, "Restored 3 files, after a backup.".into())
+    );
+    assert!(paths(&app, Panel::Restore).is_empty());
+    assert!(app.marked[Panel::Restore.index()].is_empty());
+    assert_eq!(
+        app.focus,
+        Panel::Capture,
+        "focus moves on from an empty panel"
+    );
+}
+
+#[test]
+fn deleting_one_file_names_it_on_the_confirm_key() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2jr");
+    assert_eq!(confirm(&app), Some(("delete ~/.npmrc", true)));
+}
+
+#[test]
+fn after_a_restore_the_cursor_never_lands_on_a_deletion() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2r");
+    assert_eq!(confirm(&app), Some(("restore 1 file", false)));
+    keys(&mut app, &mut engine, "⏎");
+    assert_eq!(paths(&app, Panel::Restore), ["~/.npmrc", "~/.zshrc"]);
+    assert_eq!(app.focus, Panel::Restore);
+    assert_eq!(
+        app.selected[1], 1,
+        "the row after the restored one is a deletion: the cursor goes to ~/.zshrc"
+    );
+}
+
+#[test]
+fn c_in_restore_keeps_this_machines_version() {
+    let (world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2jjc");
+    assert_eq!(plan(&app).title, "Keep mini's");
+    assert_eq!(confirm(&app), Some(("keep mini's for 1 file", false)));
+    insta::assert_snapshot!(plan_text(&app));
+
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(live(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
+    assert_eq!(snapshot(&mini, ".zshrc").as_deref(), Some(MINI_ZSHRC));
+    assert_eq!(world.subjects(&mini)[0], "Capture 1 file from mini");
+    assert_eq!(
+        notice(&app),
+        (NoticeKind::Done, "Kept mini's version of ~/.zshrc.".into())
+    );
+    assert_eq!(paths(&app, Panel::Restore), ["~/.aliases", "~/.npmrc"]);
+}
+
+#[test]
+fn keeping_mine_over_a_file_new_elsewhere_removes_it_from_the_repo_in_red() {
+    let (_world, mut mini, mut laptop) = scenario();
+    set_live(&laptop, ".vimrc", "set number\n");
+    laptop
+        .track(
+            &world::home_path(".vimrc"),
+            &"base".to_string().try_into().unwrap(),
+        )
+        .unwrap();
+    world::capture_all(&mut laptop);
+    world::push(&laptop);
+    world::pull(&mut mini);
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "2");
+    assert_eq!(
+        paths(&app, Panel::Restore),
+        ["~/.aliases", "~/.npmrc", "~/.vimrc", "~/.zshrc"]
+    );
+    keys(&mut app, &mut engine, "jjc");
+    assert_eq!(
+        confirm(&app),
+        Some(("keep mini's · removes 1 from the data repo", true))
+    );
+    let text = plan_text(&app);
+    assert!(
+        text.contains("~/.vimrc  new on laptop; removes it from the data repo"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "Nothing here changes. laptop deletes it on its next restore, as deleted on mini."
+        ),
+        "{text}"
+    );
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(snapshot(&mini, ".vimrc"), None);
+    assert_eq!(live(&mini, ".vimrc"), None, "nothing here changes");
+}
+
+#[test]
+fn a_capture_that_leaves_everything_out_has_nothing_to_confirm() {
+    let (_world, mut mini, _laptop) = scenario();
+    let token = format!(
+        "ghp_{}",
+        "a1B2c3D4e5".repeat(4).chars().take(36).collect::<String>()
+    );
+    set_live(
+        &mini,
+        ".gitconfig",
+        &format!("[user]\n\tname = Mini\n[github]\n\ttoken = {token}\n"),
+    );
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "c");
+    assert_eq!(confirm(&app), None);
+    assert!(plan_text(&app).contains("Left out:"), "{}", plan_text(&app));
+    // The allow snippet is for copying: at 100 columns no line of it is cut.
+    let place = dialog::place(&app, app.area).unwrap();
+    let widest = dialog::lines(&app, place.body.width)
+        .iter()
+        .map(|line| line.width())
+        .max()
+        .unwrap();
+    assert!(
+        widest <= place.body.width as usize,
+        "{widest} > {}",
+        place.body.width
+    );
+    keys(&mut app, &mut engine, "⏎");
+    assert!(app.dialog.is_some(), "enter has nothing to do");
+}
+
+#[test]
+fn a_failed_apply_says_why_and_shows_the_repo_as_it_is() {
+    let (world, mut mini, _laptop) = scenario();
+    let repo = mini.repo().to_path_buf();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "c");
+    // Something else commits while the plan is open: the plan no longer holds.
+    world.git_at(&repo, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+    keys(&mut app, &mut engine, "⏎");
+    let (kind, text) = notice(&app);
+    assert_eq!(kind, NoticeKind::Error);
+    assert!(text.contains("since the plan was made"), "{text}");
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        paths(&app, Panel::Capture),
+        ["~/.gitconfig"],
+        "nothing captured"
+    );
+}
+
+#[test]
+fn r_in_capture_and_c_with_nothing_selected_do_nothing() {
+    let (_world, mut mini, _laptop) = scenario();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "r");
+    assert!(app.dialog.is_none());
+    keys(&mut app, &mut engine, "3c");
+    assert!(app.dialog.is_none(), "Conflicts is empty");
+}

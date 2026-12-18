@@ -13,13 +13,7 @@ use crate::ui::{bold, fg};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
-    Keys {
-        scroll: usize,
-    },
-    #[allow(
-        dead_code,
-        reason = "built only by tests until the panels' write keys open plans"
-    )]
+    Keys { scroll: usize },
     Plan(Plan),
 }
 
@@ -59,8 +53,9 @@ pub(crate) struct Place {
 }
 
 const KEYS_WIDTH: u16 = 72;
-/// Plans are wider: their diffs aren't wrapped.
-const PLAN_WIDTH: u16 = 86;
+/// Plans are wider: their diffs aren't wrapped, and a secret's allow snippet (a 64-digit
+/// fingerprint) fits whole from a 100-column screen.
+const PLAN_WIDTH: u16 = 96;
 /// The key column, indent included.
 const KEY_COLUMN: usize = 26;
 
@@ -182,6 +177,20 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("0 or enter", "focus the diff"),
                 ("J K  ctrl-d/u", "scroll the diff"),
                 ("esc", "back to the list"),
+            ],
+        ),
+        (
+            "Capture and restore",
+            vec![
+                ("space", "mark or unmark the file"),
+                ("a", "mark every file in the panel; again to clear"),
+                ("c", "capture the marked files, or the selected one"),
+                ("r", "restore the marked files, or the selected one"),
+                (
+                    "c in Restore",
+                    "keep this machine's version: capture it over the incoming change",
+                ),
+                ("esc", "clear the marks"),
             ],
         ),
         (

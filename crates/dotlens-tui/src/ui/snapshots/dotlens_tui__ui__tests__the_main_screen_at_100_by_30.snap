@@ -1,6 +1,5 @@
 ---
 source: crates/dotlens-tui/src/ui/tests.rs
-assertion_line: 17
 expression: "screen(&app, 100, 30).backend()"
 ---
 " dotlens   this machine: mini · profile: base    ↑1 commit to push · none to pull · 3 files in sync "
@@ -31,5 +30,5 @@ expression: "screen(&app, 100, 30).backend()"
 "│  ▸ ~/.claude/commands/       suggested ││                                                        │"
 "╰────────────────────────────────────────╯╰────────────────────────────────────────────────────────╯"
 "                                                                                                    "
-" Capture:   enter view diff                                                                         "
+" Capture:   space choose · a choose all · c capture · enter view diff                               "
 " Global:    1-4 panels · tab next · ? keys, setup · q quit · + track more                           "

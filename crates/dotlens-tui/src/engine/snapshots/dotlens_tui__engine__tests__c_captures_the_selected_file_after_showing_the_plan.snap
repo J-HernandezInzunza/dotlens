@@ -1,0 +1,13 @@
+---
+source: crates/dotlens-tui/src/engine/tests.rs
+expression: plan_text(&app)
+---
+Copy into the data repo and commit, from this machine (mini):
+
+  ~/.gitconfig  changed here
+    @@ -1,2 +1,2 @@
+     [user]
+    -	name = Mini
+    +	name = Mini Me
+
+One commit: Capture 1 file from mini

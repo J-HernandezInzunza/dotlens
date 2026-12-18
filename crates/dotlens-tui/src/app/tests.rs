@@ -299,7 +299,28 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
 #[test]
 fn hints_name_only_keys_that_work_here() {
     let mut app = app();
-    assert_eq!(hints(&app), [("enter", "view diff")]);
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("a", "choose all"),
+            ("c", "capture"),
+            ("enter", "view diff")
+        ]
+    );
+    press(&mut app, " ");
+    assert_eq!(hints(&app).last(), Some(&("esc", "clear")), "with marks");
+    press(&mut app, "2");
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("a", "choose all"),
+            ("r", "restore"),
+            ("c", "keep mini's"),
+            ("enter", "view diff")
+        ]
+    );
     press(&mut app, "4j");
     assert_eq!(hints(&app), [("enter", "hide files")]);
     app.update(key(KeyCode::Enter));

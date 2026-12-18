@@ -328,7 +328,7 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
         }
         Command::Push { yes } => sync::push(&ctx, term, yes),
         Command::Pull => sync::pull(&mut ctx, term),
-        Command::Tui { theme } => Ok(dotlens_tui::run(&ctx, theme.map(Into::into))?),
+        Command::Tui { theme } => Ok(dotlens_tui::run(&mut ctx, theme.map(Into::into))?),
         Command::Status { all } => status::status(&ctx, term, all),
         Command::Track { path, profile, yes } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;

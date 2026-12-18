@@ -178,7 +178,15 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             }
             _ => app.len(panel).to_string(),
         };
-        let title = format!(" {} {} ({count}) ", panel.index() + 1, panel.title());
+        let marked = match app.marked[panel.index()].len() {
+            0 => String::new(),
+            n => format!(" · {n} marked"),
+        };
+        let title = format!(
+            " {} {} ({count}){marked} ",
+            panel.index() + 1,
+            panel.title()
+        );
         let len = app.len(panel);
         let inner = layout::inner(rect);
         let visible = inner.height as usize;
@@ -219,7 +227,17 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
                 .iter()
                 .map(|row| undecided_text(app, row))
                 .collect(),
-            _ => app.rows(panel).iter().map(|row| row_text(p, row)).collect(),
+            _ => app
+                .rows(panel)
+                .iter()
+                .map(|row| {
+                    let mut text = row_text(p, row);
+                    if app.marked[panel.index()].contains(&row.file.path) {
+                        text.lead = "● ";
+                    }
+                    text
+                })
+                .collect(),
         };
         for (k, line) in lines.iter().skip(offset).take(visible).enumerate() {
             let at = Rect {
@@ -255,7 +273,7 @@ pub(crate) fn framed(p: &Palette, focused: bool, title: String, width: u16) -> B
 
 /// A row's parts: the mark, a fold arrow or indent, the path, and the note at the right edge.
 pub(crate) struct RowText {
-    lead: &'static str,
+    pub lead: &'static str,
     lead_color: Color,
     /// Never cut, unlike the path after it.
     prefix: &'static str,
@@ -550,6 +568,8 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
         .collect();
     let rows = [(here, app.hints()), ("Global", global)];
     for ((name, mut hints), area) in rows.into_iter().zip(rows_at) {
+        // A plan's title can be longer than the panel names: it still gets a space.
+        let pad = pad.max(name.chars().count() + 2);
         let label = format!("{:<pad$}", format!("{name}:"));
         let room = area.width.saturating_sub(2) as usize;
         let len = |hints: &[(&str, String)]| {

@@ -1,6 +1,5 @@
 ---
 source: crates/dotlens-tui/src/ui/tests.rs
-assertion_line: 29
 expression: "screen(&app, 100, 30).backend().buffer()"
 ---
 Buffer {
@@ -34,7 +33,7 @@ Buffer {
         "│  ▸ ~/.claude/commands/       suggested ││                                                        │",
         "╰────────────────────────────────────────╯╰────────────────────────────────────────────────────────╯",
         "                                                                                                    ",
-        " Capture:   enter view diff                                                                         ",
+        " Capture:   space choose · a choose all · c capture · enter view diff                               ",
         " Global:    1-4 panels · tab next · ? keys, setup · q quit · + track more                           ",
     ],
     styles: [
@@ -221,6 +220,15 @@ Buffer {
         x: 1, y: 28, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
         x: 12, y: 28, fg: LightBlue, bg: Reset, underline: Reset, modifier: BOLD,
         x: 17, y: 28, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 24, y: 28, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
+        x: 27, y: 28, fg: LightBlue, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 28, y: 28, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 39, y: 28, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
+        x: 42, y: 28, fg: LightBlue, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 43, y: 28, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 51, y: 28, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
+        x: 54, y: 28, fg: LightBlue, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 59, y: 28, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 1, y: 29, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
         x: 12, y: 29, fg: LightBlue, bg: Reset, underline: Reset, modifier: BOLD,
         x: 15, y: 29, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,

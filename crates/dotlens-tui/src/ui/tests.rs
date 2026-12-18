@@ -239,3 +239,26 @@ fn a_plan_that_deletes_says_so_in_red() {
     let x = row[..row.find("restore 1").unwrap()].chars().count() as u16;
     assert_ne!(terminal.backend().buffer()[(x, y)].fg, app.palette.error);
 }
+
+#[test]
+fn marked_rows_and_their_count_show() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    for c in "2 j ".chars() {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(c)),
+        ));
+    }
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("╭ 2 Restore (3) · 2 marked ")),
+        "{rows:#?}"
+    );
+    let marked = rows.iter().filter(|r| r.starts_with("│● ")).count();
+    assert_eq!(marked, 2, "{rows:#?}");
+}

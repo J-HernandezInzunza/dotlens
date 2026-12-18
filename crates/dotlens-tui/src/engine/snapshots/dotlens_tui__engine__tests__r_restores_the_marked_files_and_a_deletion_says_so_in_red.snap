@@ -1,0 +1,19 @@
+---
+source: crates/dotlens-tui/src/engine/tests.rs
+expression: plan_text(&app)
+---
+Write onto this machine, after a backup:
+
+  ~/.aliases  changed on laptop
+    @@ -1 +1 @@
+    -alias g=git
+    +alias g='git status'
+
+  ~/.npmrc  deleted on laptop; deletes it here
+    @@ -1 +0,0 @@
+    -fund=false
+
+  ~/.zshrc  changed on laptop
+    @@ -1 +1 @@
+    -export EDITOR=vim
+    +export EDITOR=nvim
