@@ -40,7 +40,7 @@ pub use diff::{BaseKind, ConflictDiff, Direction, FileDiff, Hunk, Line, LineKind
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
-pub use listing::{Listing, Node, NodeKind, NodeStatus};
+pub use listing::{Found, Lister, Listing, Node, NodeKind, NodeStatus, SEARCH_CAP, SearchEnd};
 pub use machine::{MachineConfig, MachineName, RepoPath, Theme};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use merge::{MergeItem, MergeOutcome, MergePlan};
