@@ -40,6 +40,9 @@ Also left out of each app's own folder (paths from its top):
 
 Toolchains, hidden in the track-more tree until it shows everything (still trackable):
   ~/.cargo, ~/.rustup
+Hidden there too, at any depth (still trackable):
+  backup copy: *.backup, *.backup.*, *.orig
+  macOS file: .CFUserTextEncoding, .cups/
 
 Recipes, used when you track exactly their folder (see one with `dotlens rules <name>`):
   claude  version 1  ~/.claude

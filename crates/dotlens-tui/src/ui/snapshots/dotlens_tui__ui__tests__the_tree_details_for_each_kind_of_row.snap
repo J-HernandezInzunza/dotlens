@@ -10,24 +10,18 @@ leave out.
 `dotlens rules claude` in a shell lists
 it.
 
-  .credentials.json  credentials · left out
-  CLAUDE.md
+  CLAUDE.md                    ✓ tracked
   commands/
-  settings.json
+  settings.json                ✓ tracked
   skills/
-  statusline.sh  script
+  statusline.sh                   script
+  2 more hidden · . shows them
 
 Holds 1 script: statusline.sh. Scripts
 sync as they are to every machine that
 uses its profile. Read them first.
 
 space: stop tracking · nothing
-
-[~/.claude/.credentials.json]
-dotlens always leaves this out (built-in
-list: credentials).
-No setting overrides it; `dotlens rules`
-in a shell shows the lists.
 
 [~/.claude/CLAUDE.md]
 Tracked as part of ~/.claude/.

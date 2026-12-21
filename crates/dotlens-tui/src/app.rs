@@ -817,12 +817,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => tree.selected = tree.selected.saturating_sub(1),
             KeyCode::Char('g') => tree.selected = 0,
             KeyCode::Char('G') => tree.selected = usize::MAX,
-            KeyCode::Char('.') => {
-                tree.show_hidden = !tree.show_hidden;
-                if let Some((path, _)) = &selected {
-                    tree.select_path(path);
-                }
-            }
+            KeyCode::Char('.') => tree.toggle_hidden(),
             KeyCode::Enter => {
                 if let Some((path, true)) = selected {
                     if tree.open.contains(&path) {
@@ -1877,7 +1872,7 @@ pub(crate) fn tree_options(
     // Under a folder chosen to ignore, a row can stay: as an exception.
     let under_ignore = matches!(tree.implied(path), Some((_, TreeChoice::Ignore)));
     Ok(match &node.status {
-        NodeStatus::LeftOut { reason } => {
+        NodeStatus::LeftOut { reason, .. } => {
             return Err(format!("dotlens always leaves {path} out: {reason}."));
         }
         NodeStatus::HoldsTracked => {
