@@ -1,7 +1,7 @@
 //! `dotlens rules`: what dotlens always leaves out, and the recipes, so nothing that decides
 //! what's tracked is hidden.
 
-use dotlens_core::rules::{GENERIC_DENY, TOOL_DENY, TOOLCHAINS};
+use dotlens_core::rules::{GENERIC_DENY, HIDDEN_PATTERNS, TOOL_DENY, TOOLCHAINS};
 use dotlens_core::{mixed_files, recipes};
 
 use crate::{CliError, Terminal};
@@ -43,6 +43,15 @@ fn everything(term: &mut Terminal) -> Result<(), CliError> {
         "\nToolchains, hidden in the track-more tree until it shows everything (still trackable):\n  {}",
         toolchains.join(", ")
     )?;
+    writeln!(out, "Hidden there too, at any depth (still trackable):")?;
+    for group in HIDDEN_PATTERNS {
+        writeln!(
+            out,
+            "  {}: {}",
+            group.what,
+            patterns(group.patterns).join(", ")
+        )?;
+    }
 
     writeln!(
         out,

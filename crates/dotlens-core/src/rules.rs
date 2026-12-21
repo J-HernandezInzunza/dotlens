@@ -10,7 +10,8 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::manifest::Entry;
 use crate::{Error, Result};
 
-/// One category of the lists every tracked folder gets.
+/// A named group of patterns: one category of the lists every tracked folder gets, or of the
+/// names the track-more tree hides.
 pub struct DenyGroup {
     /// What the patterns are, for showing the user.
     pub what: &'static str,
@@ -211,6 +212,47 @@ pub const TOOL_DENY: &[ToolDeny] = &[
 /// everything, but still trackable (`~/.cargo/config.toml` is config). Kept short on purpose.
 pub const TOOLCHAINS: &[&str] = &[".cargo", ".rustup"];
 
+/// Names that are never config by intent, hidden in the track-more tree at any depth until it
+/// shows everything, but still trackable. `what` is how a row names them.
+pub const HIDDEN_PATTERNS: &[DenyGroup] = &[
+    DenyGroup {
+        what: "backup copy",
+        patterns: &["*.backup", "*.backup.*", "*.orig"],
+    },
+    DenyGroup {
+        what: "macOS file",
+        patterns: &[".CFUserTextEncoding", ".cups/"],
+    },
+];
+
+/// [`HIDDEN_PATTERNS`], compiled.
+pub(crate) struct HiddenNames {
+    home: PathBuf,
+    groups: Vec<(Gitignore, &'static str)>,
+}
+
+impl HiddenNames {
+    pub(crate) fn new(home: &Path) -> Result<HiddenNames> {
+        let groups = HIDDEN_PATTERNS
+            .iter()
+            .map(|group| Ok((compile(home, group.patterns)?, group.what)))
+            .collect::<Result<_>>()?;
+        Ok(HiddenNames {
+            home: home.to_path_buf(),
+            groups,
+        })
+    }
+
+    /// What `path` is when its own name is one the tree hides; what's inside such a folder isn't.
+    pub(crate) fn why(&self, path: &Path, is_dir: bool) -> Option<&'static str> {
+        let relative = relative_to(&self.home, path)?;
+        self.groups
+            .iter()
+            .find(|(matcher, _)| matcher.matched(relative, is_dir).is_ignore())
+            .map(|(_, what)| *what)
+    }
+}
+
 /// The compiled rules for one entry. Each matcher sees paths relative to its own root.
 pub(crate) struct Rules {
     /// Built-in deny lists, then the entry's `ignore`.
@@ -221,6 +263,7 @@ pub(crate) struct Rules {
     /// out. The decision itself is `excludes`'.
     reasons: Reasons,
     target: PathBuf,
+    home: PathBuf,
     /// The entry's `!` patterns, without the `!`.
     exceptions: Vec<String>,
     include: Option<(PathBuf, Gitignore)>,
@@ -267,6 +310,7 @@ impl Rules {
             built_in,
             reasons,
             target,
+            home: home.to_path_buf(),
             exceptions,
             include,
         })
@@ -281,6 +325,7 @@ impl Rules {
             excludes,
             reasons,
             target: home.to_path_buf(),
+            home: home.to_path_buf(),
             exceptions: Vec::new(),
             include: None,
         })
@@ -289,6 +334,16 @@ impl Rules {
     /// What the built-in list leaving this path out is (a generic group, or a tool's name);
     /// `None` when no built-in list leaves it out.
     pub(crate) fn built_in_reason(&self, path: &Path, is_dir: bool) -> Option<&'static str> {
+        self.built_in_reason_at(path, is_dir).map(|(what, _)| what)
+    }
+
+    /// [`Rules::built_in_reason`], with whether the list is an app's own, rooted at a folder
+    /// holding `path` (not home itself).
+    pub(crate) fn built_in_reason_at(
+        &self,
+        path: &Path,
+        is_dir: bool,
+    ) -> Option<(&'static str, bool)> {
         if !matches_any(&self.excludes[..self.built_in], path, is_dir) {
             return None;
         }
@@ -299,7 +354,10 @@ impl Rules {
                     .is_ignore()
             })
         });
-        Some(reason.map_or("built-in lists", |(_, _, what)| what))
+        Some(reason.map_or(("built-in lists", false), |(root, _, what)| {
+            let own = *root != self.home && TOOL_DENY.iter().any(|list| list.tool == *what);
+            (*what, own)
+        }))
     }
 
     /// True when the entry's own `ignore` list leaves this path out, whatever the built-in lists

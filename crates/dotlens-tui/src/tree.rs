@@ -27,7 +27,8 @@ pub(crate) struct Tree {
     pub open: BTreeSet<HomePath>,
     pub selected: usize,
     pub offset: usize,
-    /// Show what's hidden at home's top: what the built-in lists leave out, and toolchains.
+    /// Show what's hidden: what the built-in lists leave out, backup copies, macOS files and
+    /// toolchains.
     pub show_hidden: bool,
 }
 
@@ -99,11 +100,40 @@ impl Tree {
             .count()
     }
 
-    /// How many entries at home's top are hidden.
+    /// Shows or hides what's hidden, keeping the selection on its path; when that row hides,
+    /// on the closest shown row above it.
+    pub(crate) fn toggle_hidden(&mut self) {
+        let before: Vec<HomePath> = self.rows().iter().map(|r| r.node.path.clone()).collect();
+        self.show_hidden = !self.show_hidden;
+        let after: Vec<HomePath> = self.rows().iter().map(|r| r.node.path.clone()).collect();
+        let at = (self.selected + 1).min(before.len());
+        if let Some(index) = before[..at]
+            .iter()
+            .rev()
+            .find_map(|path| after.iter().position(|shown| shown == path))
+        {
+            self.selected = index;
+        }
+    }
+
+    /// How many hidden rows there are among home's top and the open folders.
     pub(crate) fn hidden_count(&self) -> usize {
-        self.listings
-            .get(&None)
-            .map_or(0, |home| home.nodes.iter().filter(|n| n.hidden).count())
+        let mut count = 0;
+        self.count_hidden(None, &mut count);
+        count
+    }
+
+    fn count_hidden(&self, dir: Option<&HomePath>, count: &mut usize) {
+        let Some(listing) = self.listings.get(&dir.cloned()) else {
+            return;
+        };
+        for node in &listing.nodes {
+            if node.hidden {
+                *count += 1;
+            } else if self.open.contains(&node.path) {
+                self.count_hidden(Some(&node.path), count);
+            }
+        }
     }
 }
 

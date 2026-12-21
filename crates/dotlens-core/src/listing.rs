@@ -13,7 +13,7 @@ use crate::context::Context;
 use crate::manifest::Entry;
 use crate::paths::HomePath;
 use crate::recipes::recipes;
-use crate::rules::{Rules, TOOLCHAINS};
+use crate::rules::{HiddenNames, Rules, TOOLCHAINS};
 use crate::scripts::is_script;
 use crate::{Error, Result};
 
@@ -35,9 +35,13 @@ pub struct Node {
     pub entry: Option<HomePath>,
     /// The built-in recipe whose folder this is.
     pub recipe: Option<String>,
-    /// Hidden until the frontend shows everything: at home's top, what the built-in lists leave
-    /// out and toolchain folders.
+    /// Hidden until the frontend shows everything: what the built-in lists leave out, at any
+    /// depth; and, when not tracked, toolchain folders at home's top and names that are never
+    /// config by intent (backup copies, macOS's own files).
     pub hidden: bool,
+    /// Why a path that isn't left out is hidden: "toolchain", or a hidden name's group ("backup
+    /// copy", "macOS file").
+    pub why_hidden: Option<String>,
     /// A file that's a script (see [`Context::scripts_in`] for a folder's).
     pub script: bool,
 }
@@ -71,6 +75,9 @@ pub enum NodeStatus {
     /// Left out by a built-in list; never tracked.
     LeftOut {
         reason: String,
+        /// The list is the app's own, rooted at a folder holding the path (`~/.claude`'s, for a
+        /// path in it), so a frontend there needn't name it.
+        own_folder: bool,
     },
     NotTracked,
 }
@@ -134,6 +141,7 @@ impl Context {
             }
         };
         let home_rules = Rules::for_home(home)?;
+        let hidden_names = HiddenNames::new(home)?;
         let mut entry_rules: Vec<(HomePath, Rules)> = Vec::new();
         let mut nodes = Vec::new();
         for child in read {
@@ -190,17 +198,23 @@ impl Context {
             } else if entries.iter().any(|entry| path.contains(&entry.target)) {
                 (NodeStatus::HoldsTracked, None)
             } else {
-                let status = match home_rules.built_in_reason(&live, is_dir) {
-                    Some(reason) => NodeStatus::LeftOut {
+                let status = match home_rules.built_in_reason_at(&live, is_dir) {
+                    Some((reason, own_folder)) => NodeStatus::LeftOut {
                         reason: reason.to_string(),
+                        own_folder,
                     },
                     None => NodeStatus::NotTracked,
                 };
                 (status, None)
             };
-            let hidden = dir.is_none()
-                && (matches!(status, NodeStatus::LeftOut { .. })
-                    || TOOLCHAINS.contains(&name.as_str()));
+            let why_hidden = if status != NodeStatus::NotTracked {
+                None
+            } else if dir.is_none() && TOOLCHAINS.contains(&name.as_str()) {
+                Some("toolchain".to_string())
+            } else {
+                hidden_names.why(&live, is_dir).map(String::from)
+            };
+            let hidden = why_hidden.is_some() || matches!(status, NodeStatus::LeftOut { .. });
             let recipe = recipe_folders
                 .iter()
                 .find(|(target, _)| *target == path)
@@ -213,6 +227,7 @@ impl Context {
                 entry,
                 recipe,
                 hidden,
+                why_hidden,
                 script,
             });
         }
@@ -236,9 +251,10 @@ impl Context {
         live: &Path,
         is_dir: bool,
     ) -> NodeStatus {
-        if let Some(reason) = rules.built_in_reason(live, is_dir) {
+        if let Some((reason, own_folder)) = rules.built_in_reason_at(live, is_dir) {
             return NodeStatus::LeftOut {
                 reason: reason.to_string(),
+                own_folder,
             };
         }
         let inside = &path.relative()[entry.target.relative().len() + 1..];
@@ -354,12 +370,18 @@ ignore = []
             .map(|node| {
                 let name = node.path.relative().rsplit('/').next().unwrap();
                 let status = match &node.status {
-                    NodeStatus::LeftOut { reason } => format!("left out ({reason})"),
+                    NodeStatus::LeftOut { reason, own_folder } => {
+                        let own = if *own_folder { ", own folder" } else { "" };
+                        format!("left out ({reason}{own})")
+                    }
                     other => format!("{other:?}"),
                 };
                 let mut line = format!("{name} {:?} {status}", node.kind);
                 if node.hidden {
                     line.push_str(" hidden");
+                }
+                if let Some(why) = &node.why_hidden {
+                    line.push_str(&format!(" ({why})"));
                 }
                 if let Some(recipe) = &node.recipe {
                     line.push_str(&format!(" recipe={recipe}"));
@@ -387,7 +409,7 @@ ignore = []
             summary(&listing),
             [
                 ".cache Folder left out (Logs, caches and runtime files) hidden",
-                ".cargo Folder NotTracked hidden",
+                ".cargo Folder NotTracked hidden (toolchain)",
                 ".claude Folder NotTracked recipe=claude",
                 ".config Folder HoldsTracked",
                 ".linkout Link NotTracked",
@@ -432,7 +454,7 @@ ignore = []
             [
                 "app Folder Tracked",
                 // This machine's own dotlens config, from the fixture.
-                "dotlens Folder left out (dotlens's own config and state)",
+                "dotlens Folder left out (dotlens's own config and state) hidden",
                 "gh Folder NotTracked",
                 "other Folder NotTracked"
             ]
@@ -440,9 +462,9 @@ ignore = []
         assert_eq!(
             summary(&list(&f, Some("~/.config/app"))),
             [
-                ".DS_Store File left out (Logs, caches and runtime files)",
+                ".DS_Store File left out (Logs, caches and runtime files) hidden",
                 "a.toml File Included",
-                "logs Folder left out (Logs, caches and runtime files)",
+                "logs Folder left out (Logs, caches and runtime files) hidden",
                 "skills Folder Ignored",
             ]
         );
@@ -456,7 +478,7 @@ ignore = []
             [
                 "extensions Folder NotTracked",
                 "prompts Folder Suggested",
-                "sessions Folder left out (pi)",
+                "sessions Folder left out (pi, own folder) hidden",
                 "settings.json File Included",
                 "themes Folder OptedIn",
             ]
@@ -487,7 +509,82 @@ ignore = []
 
         assert_eq!(
             summary(&list(&f, Some("~/.config/gh"))),
-            ["hosts.yml File left out (shell, git, gh, npm, ssh, gpg)"]
+            ["hosts.yml File left out (shell, git, gh, npm, ssh, gpg) hidden"]
+        );
+    }
+
+    #[test]
+    fn backup_copies_and_macos_files_are_hidden_at_any_depth_and_stay_trackable() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        for path in [
+            ".claude.json",
+            ".claude.json.backup",
+            ".claude.json.backup.1775066951",
+            ".zshrc.orig",
+            ".CFUserTextEncoding",
+            ".cups/lpoptions",
+            ".config/other/x.toml",
+            ".config/other/x.toml.orig",
+            ".config/app/a.toml",
+            ".config/app/a.toml.backup",
+        ] {
+            f.live(path, "x");
+        }
+
+        assert_eq!(
+            summary(&list(&f, None)),
+            [
+                ".CFUserTextEncoding File NotTracked hidden (macOS file)",
+                ".claude.json File NotTracked",
+                ".claude.json.backup File NotTracked hidden (backup copy)",
+                ".claude.json.backup.1775066951 File NotTracked hidden (backup copy)",
+                ".config Folder HoldsTracked",
+                ".cups Folder NotTracked hidden (macOS file)",
+                ".zshrc.orig File NotTracked hidden (backup copy)",
+            ]
+        );
+        assert_eq!(
+            summary(&list(&f, Some("~/.config/other"))),
+            [
+                "x.toml File NotTracked",
+                "x.toml.orig File NotTracked hidden (backup copy)"
+            ]
+        );
+        assert_eq!(
+            summary(&list(&f, Some("~/.cups"))),
+            ["lpoptions File NotTracked"],
+            "only the folder itself is the macOS file"
+        );
+        assert_eq!(
+            summary(&list(&f, Some("~/.config/app"))),
+            ["a.toml File Included", "a.toml.backup File Included"],
+            "a tracked copy is never hidden"
+        );
+    }
+
+    #[test]
+    fn a_left_out_path_in_the_folder_its_app_list_is_rooted_at_says_so() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        for path in [
+            ".claude/settings.json",
+            ".claude/projects/p.jsonl",
+            ".claude/skills/x/logs/a.log",
+        ] {
+            f.live(path, "x");
+        }
+
+        assert_eq!(
+            summary(&list(&f, Some("~/.claude"))),
+            [
+                "projects Folder left out (Claude Code, own folder) hidden",
+                "settings.json File NotTracked",
+                "skills Folder NotTracked",
+            ]
+        );
+        assert_eq!(
+            summary(&list(&f, Some("~/.claude/skills/x"))),
+            ["logs Folder left out (Logs, caches and runtime files) hidden"],
+            "a generic list isn't the app's own"
         );
     }
 }

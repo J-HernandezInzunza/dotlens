@@ -220,11 +220,19 @@ fn status_note(app: &App, node: &Node) -> Vec<(String, Color)> {
             parts
         }
         NodeStatus::Ignored => vec![detail("your choice"), ("ignored".into(), p.muted)],
-        NodeStatus::LeftOut { reason } => vec![detail(reason), ("left out".into(), p.muted)],
+        // In an app's own folder, its list's name says nothing new; the details still name it.
+        NodeStatus::LeftOut {
+            own_folder: true, ..
+        } => vec![("left out".into(), p.muted)],
+        NodeStatus::LeftOut { reason, .. } => {
+            vec![detail(reason), ("left out".into(), p.muted)]
+        }
         NodeStatus::NotTracked => {
             let mut parts = Vec::new();
             if let Some(recipe) = &node.recipe {
                 parts.push(detail(&format!("{recipe} recipe")));
+            } else if let Some(why) = &node.why_hidden {
+                parts.push(detail(why));
             } else if node.script {
                 parts.push(("script".into(), p.conflict));
                 parts.push((" · ".into(), p.muted));
@@ -326,6 +334,55 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     }
 }
 
+/// One child in a folder's details: its name on the left, what dotlens does with it at the right
+/// edge, so a reason never runs into the name. Short of room, the reason goes first, then the
+/// name is cut.
+fn child_line(app: &App, child: &Node, width: usize) -> Line<'static> {
+    let p = &app.palette;
+    let tracked = matches!(
+        child.status,
+        NodeStatus::Tracked | NodeStatus::Included | NodeStatus::OptedIn | NodeStatus::Exception
+    );
+    // The outcome, and the reason before it when there is one.
+    let (reason, outcome, color) = match &child.status {
+        _ if app.is_new(&child.path) => (None, "new", p.fresh),
+        _ if child.script => (None, "script", p.conflict),
+        NodeStatus::LeftOut {
+            reason,
+            own_folder: false,
+        } => (Some(reason.as_str()), "left out", p.muted),
+        NodeStatus::LeftOut { .. } => (None, "left out", p.muted),
+        _ if tracked => (None, "✓ tracked", p.fresh),
+        _ => (None, child.why_hidden.as_deref().unwrap_or_default(), p.muted),
+    };
+    let style = if child.hidden {
+        fg(p.muted)
+    } else {
+        Style::new()
+    };
+    let mut shown = format!("  {}", name(child));
+    let fits = |outcome: &str| shown.chars().count() + outcome.chars().count() + 2 <= width;
+    let outcome = match reason {
+        Some(reason) if fits(&format!("{reason} · {outcome}")) => format!("{reason} · {outcome}"),
+        _ => outcome.to_string(),
+    };
+    if outcome.is_empty() {
+        return Line::styled(shown, style);
+    }
+    let outcome_len = outcome.chars().count();
+    let room = width.saturating_sub(outcome_len + 2).max(4);
+    if shown.chars().count() > room {
+        shown = shown.chars().take(room - 1).chain(['…']).collect();
+    }
+    let gap = width
+        .saturating_sub(shown.chars().count() + outcome_len)
+        .max(1);
+    Line::from(vec![
+        Span::styled(shown, style),
+        Span::styled(format!("{}{outcome}", " ".repeat(gap)), fg(color)),
+    ])
+}
+
 /// The details pane for the selected row: its path, what it is, and what's in it once read.
 pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     let p = &app.palette;
@@ -387,6 +444,12 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
         )));
         lines.push(muted("The Undecided panel lists it too.".into()));
     } else {
+        if let Some(why) = &node.why_hidden {
+            lines.push(muted(format!(
+                "Hidden until you press . : a {why} is rarely config."
+            )));
+            lines.push(Line::raw(""));
+        }
         match &node.status {
             NodeStatus::Tracked => match (&node.recipe, node.kind) {
                 (Some(recipe), _) => {
@@ -428,7 +491,7 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
                     "You ignore this, in dotlens.toml, on every machine.".into(),
                 ));
             }
-            NodeStatus::LeftOut { reason } => {
+            NodeStatus::LeftOut { reason, .. } => {
                 lines.push(said(format!("dotlens always leaves this out (built-in list: {reason}).")));
                 lines.push(muted(
                     "No setting overrides it; `dotlens rules` in a shell shows the lists.".into(),
@@ -472,22 +535,20 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             if listing.nodes.is_empty() {
                 lines.push(muted("Empty.".into()));
             }
+            let show_hidden = app.tree.as_ref().is_some_and(|tree| tree.show_hidden);
+            let mut hidden = 0;
             for child in &listing.nodes {
-                let tail = match &child.status {
-                    NodeStatus::LeftOut { reason } => format!("  {reason} · left out"),
-                    _ if child.script => "  script".into(),
-                    _ => String::new(),
-                };
-                let style = match child.status {
-                    NodeStatus::LeftOut { .. } => fg(p.muted),
-                    _ => Style::new(),
-                };
+                if child.hidden && !show_hidden {
+                    hidden += 1;
+                    continue;
+                }
+                list.push(child_line(app, child, width as usize));
+            }
+            if hidden > 0 {
                 list.push(Line::from(vec![
-                    Span::styled(format!("  {}", name(child)), style),
-                    Span::styled(
-                        tail.clone(),
-                        fg(if child.script { p.conflict } else { p.muted }),
-                    ),
+                    Span::styled(format!("  {hidden} more hidden · "), fg(p.muted)),
+                    Span::styled(".", bold().fg(p.key)),
+                    Span::styled(" shows them", fg(p.muted)),
                 ]));
             }
             let scripts: Vec<String> = scripts_in(app, &node.path)

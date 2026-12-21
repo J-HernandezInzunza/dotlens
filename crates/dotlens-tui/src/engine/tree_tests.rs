@@ -91,7 +91,8 @@ fn space_offers_what_applies_to_each_row() {
 fn a_left_out_folder_cant_be_chosen_and_says_why() {
     let (_world, mut mini) = home();
     let (mut app, mut engine) = screen(&mut mini);
-    // dotlens's own config is always left out.
+    // dotlens's own config is always left out, and hidden until `.`.
+    keys(&mut app, &mut engine, "+.");
     go(&mut app, &mut engine, "~/.config/dotlens");
     let status = &app
         .tree

@@ -98,7 +98,6 @@ fn enter_opens_a_folder_once_listed_and_closes_it_again() {
         names(&app),
         [
             "~/.claude",
-            "  ~/.claude/.credentials.json",
             "  ~/.claude/CLAUDE.md",
             "  ~/.claude/commands",
             "  ~/.claude/settings.json",
@@ -115,7 +114,7 @@ fn enter_opens_a_folder_once_listed_and_closes_it_again() {
     // Opening it again needs no new listing.
     app.update(key(KeyCode::Enter));
     assert!(app.take_requests().is_empty());
-    assert_eq!(names(&app).len(), 11);
+    assert_eq!(names(&app).len(), 10);
 }
 
 #[test]
@@ -149,10 +148,58 @@ fn l_opens_h_closes_or_goes_to_the_parent() {
 fn dot_shows_and_hides_what_is_hidden() {
     let mut app = opened();
     press(&mut app, ".");
-    assert_eq!(names(&app).len(), 8);
+    assert_eq!(names(&app).len(), 9);
     assert_eq!(names(&app)[0], "~/.cargo");
     press(&mut app, ".");
     assert_eq!(names(&app).len(), 5);
+}
+
+#[test]
+fn left_out_rows_inside_a_folder_stay_hidden_until_dot() {
+    let mut app = opened();
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert!(!names(&app).iter().any(|n| n.contains(".credentials.json")));
+    press(&mut app, ".");
+    let shown = names(&app);
+    assert!(shown.contains(&"  ~/.claude/.credentials.json".to_string()));
+    assert!(shown.contains(&"  ~/.claude/.DS_Store".to_string()));
+}
+
+#[test]
+fn the_corner_counts_what_is_hidden_among_the_rows_shown() {
+    let mut app = opened();
+    assert_eq!(app.tree.as_ref().unwrap().hidden_count(), 4);
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert_eq!(
+        app.tree.as_ref().unwrap().hidden_count(),
+        6,
+        "an open folder's hidden rows count too"
+    );
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.tree.as_ref().unwrap().hidden_count(), 4);
+}
+
+#[test]
+fn dot_keeps_the_selection_on_its_path() {
+    let mut app = opened();
+    press(&mut app, "G");
+    let selected = |app: &App| {
+        let tree = app.tree.as_ref().unwrap();
+        tree.selected_row().unwrap().node.path.clone()
+    };
+    assert_eq!(selected(&app), path("~/.zshrc"));
+    press(&mut app, ".");
+    assert_eq!(selected(&app), path("~/.zshrc"));
+    press(&mut app, "j");
+    assert_eq!(selected(&app), path("~/.zshrc.orig"));
+    press(&mut app, ".");
+    assert_eq!(
+        selected(&app),
+        path("~/.zshrc"),
+        "a row that hides gives the selection to the row above it"
+    );
 }
 
 #[test]
@@ -233,8 +280,8 @@ fn the_tree_hints() {
     // A file: enter does nothing there, so no hint for it.
     press(&mut app, "j");
     assert_eq!(rest(&app), [(".", "show hidden"), ("esc", "back")]);
-    // With a choice made (CLAUDE.md, the next row), d discards.
-    press(&mut app, "j ");
+    // With a choice made (CLAUDE.md, the row selected), d discards.
+    press(&mut app, " ");
     assert_eq!(
         rest(&app),
         [("d", "discard"), (".", "show hidden"), ("esc", "back")]

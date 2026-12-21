@@ -422,6 +422,128 @@ fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
 }
 
 #[test]
+fn hidden_rows_say_why_and_an_apps_own_list_isnt_named_in_its_folder() {
+    let mut app = tree_with_claude_open(100, 30);
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('.')),
+    ));
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y).chars().take(54).collect())
+        .collect();
+    let find = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
+            .trim_end_matches([' ', '│'])
+            .to_string()
+    };
+    assert!(find(".zshrc.orig").ends_with("backup copy · not tracked"));
+    assert!(find(".cargo/").ends_with("toolchain · not tracked"));
+    let credentials = find(".credentials.json");
+    assert!(credentials.ends_with(" left out"), "{credentials}");
+    assert!(!credentials.contains("Claude Code"), "{credentials}");
+    assert!(
+        find(".ssh/").ends_with("SSH keys · left out"),
+        "home's own lists still say which"
+    );
+
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/.credentials.json"));
+    let (_, lines) = super::tree::details(&app, 40);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    assert!(
+        text.join(" ").contains("Claude Code"),
+        "the details name the list"
+    );
+
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.zshrc.orig"));
+    let (_, lines) = super::tree::details(&app, 40);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let text = text.join(" ");
+    assert!(
+        text.contains("Hidden until you press . : a backup copy is rarely config."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_folders_children_put_their_outcome_at_the_right_and_count_what_is_hidden() {
+    let mut app = tree_with_claude_open(100, 30);
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude"));
+    let children = |app: &App| -> Vec<String> {
+        let (_, lines) = super::tree::details(app, 40);
+        lines
+            .iter()
+            .map(|l| l.to_string())
+            .filter(|l| l.starts_with("  "))
+            .collect()
+    };
+    let shown = children(&app);
+    let statusline = shown.iter().find(|l| l.contains("statusline.sh")).unwrap();
+    assert_eq!(statusline.chars().count(), 40, "{statusline:?}");
+    assert!(statusline.ends_with("script"), "{statusline:?}");
+    let settings = shown.iter().find(|l| l.contains("settings.json")).unwrap();
+    assert!(settings.ends_with("✓ tracked"), "{settings:?}");
+    assert_eq!(shown.last().unwrap(), "  2 more hidden · . shows them");
+    assert!(!shown.iter().any(|l| l.contains(".credentials.json")));
+
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('.')),
+    ));
+    let shown = children(&app);
+    let credentials = shown
+        .iter()
+        .find(|l| l.contains(".credentials.json"))
+        .unwrap();
+    assert!(credentials.ends_with("  left out"), "{credentials:?}");
+    assert!(!shown.iter().any(|l| l.contains("more hidden")));
+    // "Logs, caches and runtime files · left out" doesn't fit beside the name: the reason goes
+    // before the name is cut.
+    let ds_store = shown.iter().find(|l| l.contains(".DS_Store")).unwrap();
+    assert!(ds_store.ends_with(" left out"), "{ds_store:?}");
+    assert!(ds_store.chars().count() <= 40, "{ds_store:?}");
+}
+
+#[test]
+fn a_new_file_among_a_folders_children_says_new() {
+    let mut app = crate::tree::tests::opened();
+    let key = |app: &mut App, code| {
+        app.update(crate::app::Msg::Key(
+            ratatui::crossterm::event::KeyEvent::from(code),
+        ))
+    };
+    use ratatui::crossterm::event::KeyCode;
+    for folder in ["~/.config", "~/.config/herdr"] {
+        app.tree
+            .as_mut()
+            .unwrap()
+            .select_path(&fixture::path(folder));
+        key(&mut app, KeyCode::Char('l'));
+        crate::tree::tests::answer(&mut app);
+    }
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.config/herdr"));
+    let (_, lines) = super::tree::details(&app, 40);
+    let keys = lines
+        .iter()
+        .map(|l| l.to_string())
+        .find(|l| l.contains("keys.toml"))
+        .unwrap();
+    assert!(keys.ends_with(" new"), "{keys:?}");
+}
+
+#[test]
 fn a_chosen_suggested_folder_no_longer_says_nothing_is_chosen() {
     let mut app = tree_with_claude_open(100, 30);
     app.tree

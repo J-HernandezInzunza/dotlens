@@ -332,7 +332,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ),
                 (
                     ".",
-                    "show or hide what's hidden at home's top: left-out folders, caches and toolchains",
+                    "show or hide what's hidden: what dotlens leaves out, backup copies, macOS files and toolchains",
                 ),
                 ("esc", "back to the panels"),
             ],

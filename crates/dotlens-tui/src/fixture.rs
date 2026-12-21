@@ -334,10 +334,11 @@ fn node(
     Node {
         path: path(path_),
         kind,
+        hidden: matches!(status, NodeStatus::LeftOut { .. }),
         status,
         entry: entry.map(path),
         recipe: recipe.map(str::to_string),
-        hidden: false,
+        why_hidden: None,
         script: false,
     }
 }
@@ -345,15 +346,34 @@ fn node(
 fn left_out(reason: &str) -> NodeStatus {
     NodeStatus::LeftOut {
         reason: reason.to_string(),
+        own_folder: false,
     }
+}
+
+/// Left out by the list of the app whose folder holds it.
+fn own_left_out(reason: &str) -> NodeStatus {
+    NodeStatus::LeftOut {
+        reason: reason.to_string(),
+        own_folder: true,
+    }
+}
+
+/// Hidden though not left out: a toolchain, a backup copy.
+fn hidden(mut node: Node, why: &str) -> Node {
+    node.hidden = true;
+    node.why_hidden = Some(why.to_string());
+    node
 }
 
 /// Home's top, as the engine lists it for the scenario.
 pub(crate) fn home() -> Listing {
     use NodeKind::{File, Folder};
     use NodeStatus::*;
-    let mut nodes = vec![
-        node("~/.cargo", Folder, NotTracked, None, None),
+    let nodes = vec![
+        hidden(
+            node("~/.cargo", Folder, NotTracked, None, None),
+            "toolchain",
+        ),
         node("~/.claude", Folder, Tracked, None, Some("claude")),
         node("~/.config", Folder, HoldsTracked, None, None),
         node("~/.gitconfig", File, Tracked, None, None),
@@ -361,11 +381,12 @@ pub(crate) fn home() -> Listing {
         node("~/.ssh", Folder, left_out("SSH keys"), None, None),
         node("~/.Trash", Folder, left_out("Trash"), None, None),
         node("~/.zshrc", File, Tracked, None, None),
+        hidden(
+            node("~/.zshrc.orig", File, NotTracked, None, None),
+            "backup copy",
+        ),
     ];
-    for hidden in [0, 5, 6] {
-        nodes[hidden].hidden = true;
-    }
-    Listing { count: 6, nodes }
+    Listing { count: 7, nodes }
 }
 
 /// `~/.claude`, a folder tracked with its recipe.
@@ -377,7 +398,14 @@ pub(crate) fn claude() -> Listing {
         node(
             "~/.claude/.credentials.json",
             File,
-            left_out("credentials"),
+            own_left_out("Claude Code"),
+            entry,
+            None,
+        ),
+        node(
+            "~/.claude/.DS_Store",
+            File,
+            left_out("Logs, caches and runtime files"),
             entry,
             None,
         ),
@@ -387,7 +415,7 @@ pub(crate) fn claude() -> Listing {
         node("~/.claude/skills", Folder, NotTracked, entry, None),
         node("~/.claude/statusline.sh", File, Included, entry, None),
     ];
-    nodes[5].script = true;
+    nodes[6].script = true;
     Listing { count: 5, nodes }
 }
 
