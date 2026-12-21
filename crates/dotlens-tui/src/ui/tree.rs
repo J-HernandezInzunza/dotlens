@@ -353,7 +353,11 @@ fn child_line(app: &App, child: &Node, width: usize) -> Line<'static> {
         } => (Some(reason.as_str()), "left out", p.muted),
         NodeStatus::LeftOut { .. } => (None, "left out", p.muted),
         _ if tracked => (None, "✓ tracked", p.fresh),
-        _ => (None, child.why_hidden.as_deref().unwrap_or_default(), p.muted),
+        _ => (
+            None,
+            child.why_hidden.as_deref().unwrap_or_default(),
+            p.muted,
+        ),
     };
     let style = if child.hidden {
         fg(p.muted)
