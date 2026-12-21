@@ -241,5 +241,16 @@ pub(crate) fn keys(app: &mut App, engine: &mut Engine, keys: &str) {
         };
         app.update(Msg::Key(KeyEvent::from(code)));
         engine.answer_all(app, |_| Ok(())).unwrap();
+        // A search runs away from the screen; here it's waited for, key by key.
+        loop {
+            let found = engine.wait_search();
+            if found.is_empty() {
+                break;
+            }
+            for msg in found {
+                app.update(msg);
+            }
+            engine.answer_all(app, |_| Ok(())).unwrap();
+        }
     }
 }

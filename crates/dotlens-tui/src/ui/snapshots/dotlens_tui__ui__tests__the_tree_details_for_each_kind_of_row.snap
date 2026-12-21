@@ -2,27 +2,6 @@
 source: crates/dotlens-tui/src/ui/tests.rs
 expression: "all.join(\"\\n\\n\")"
 ---
-[~/.claude/]
-Tracked with the claude recipe:
-dotlens's built-in setup for this app's
-folder, saying what to take and what to
-leave out.
-`dotlens rules claude` in a shell lists
-it.
-
-  CLAUDE.md                    ✓ tracked
-  commands/
-  settings.json                ✓ tracked
-  skills/
-  statusline.sh                   script
-  2 more hidden · . shows them
-
-Holds 1 script: statusline.sh. Scripts
-sync as they are to every machine that
-uses its profile. Read them first.
-
-space: stop tracking · nothing
-
 [~/.claude/CLAUDE.md]
 Tracked as part of ~/.claude/.
 
@@ -58,6 +37,27 @@ A script: it syncs as it is to every
 machine that uses its profile.
 
 space: ignore · nothing
+
+[~/.claude/]
+Tracked with the claude recipe:
+dotlens's built-in setup for this app's
+folder, saying what to take and what to
+leave out.
+`dotlens rules claude` in a shell lists
+it.
+
+  CLAUDE.md                    ✓ tracked
+  commands/
+  settings.json                ✓ tracked
+  skills/
+  statusline.sh                   script
+  2 more hidden · . shows them
+
+Holds 1 script: statusline.sh. Scripts
+sync as they are to every machine that
+uses its profile. Read them first.
+
+space: stop tracking · nothing
 
 [~/.config/]
 Not tracked itself; it holds tracked

@@ -127,6 +127,10 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
                 app.update(msg);
                 dirty = true;
             }
+            for msg in engine.poll_search() {
+                app.update(msg);
+                dirty = true;
+            }
             if expiry.due(app.notice.as_ref(), Instant::now()) {
                 app.update(Msg::ClearNotice);
                 dirty = true;

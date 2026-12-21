@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
-    Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, HomePath, LeftOutEntry,
-    Listing, MergeView, Overview, Pick, ProfileName, PushView, RepoState, RestoreView, Row, State,
-    Theme, TrackWarning, UndoView,
+    Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, Found, HomePath,
+    LeftOutEntry, Listing, MergeView, Overview, Pick, ProfileName, PushView, RepoState,
+    RestoreView, Row, SearchEnd, State, Theme, TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -17,7 +17,7 @@ use crate::layout;
 use crate::pane;
 use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
-use crate::tree::{Tree, TreeChoice};
+use crate::tree::{CameFrom, Filter, Tree, TreeChoice};
 
 /// A listed file as the screen shows it, to tell what a refresh changed.
 #[derive(Debug, PartialEq)]
@@ -156,6 +156,16 @@ pub(crate) enum Msg {
         dir: Option<HomePath>,
         listing: Result<Listing, String>,
     },
+    /// Matches a search found in one more folder.
+    Found {
+        generation: u64,
+        found: Found,
+    },
+    /// A search is done: how it ended, or why it couldn't start.
+    Searched {
+        generation: u64,
+        end: Result<SearchEnd, String>,
+    },
     /// What a write will do, or why it can't be planned.
     Planned(Result<Box<Planned>, String>),
     /// A plan was applied, or failed: what happened, and everything read again (`None` when the
@@ -278,6 +288,15 @@ pub(crate) enum WriteKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     List(Option<HomePath>),
+    /// Search below a folder (home when `None`) for paths holding each of the query's words.
+    Search {
+        generation: u64,
+        from: Option<HomePath>,
+        query: String,
+        show_hidden: bool,
+    },
+    /// Stop the search running, if one is.
+    StopSearch,
     Plan(Write),
     /// Merge a conflict with git alone; a plan if git can, else the question about the tool.
     Merge(String),
@@ -398,6 +417,17 @@ impl App {
             Msg::Click { column, row } => self.click(column, row),
             Msg::Wheel { column, row, down } => self.wheel(column, row, down),
             Msg::Listed { dir, listing } => self.listed(dir, listing),
+            Msg::Found { generation, found } => {
+                if let Some(tree) = &mut self.tree
+                    && tree
+                        .filter
+                        .as_ref()
+                        .is_some_and(|f| f.generation == generation)
+                {
+                    tree.add_found(found.nodes, found.left_out);
+                }
+            }
+            Msg::Searched { generation, end } => self.searched(generation, end),
             Msg::Planned(planned) => self.planned(planned),
             Msg::Applied { data, notice } => {
                 // A save took the tree's choices with it.
@@ -650,6 +680,8 @@ impl App {
             tree.listings.clear();
             self.requests.extend(dirs.into_iter().map(Request::List));
         }
+        // The filter's matches may have changed too.
+        self.search();
         if reason == Reason::Write {
             self.off_deletions(self.focus);
             self.diff_scroll = 0;
@@ -772,9 +804,34 @@ impl App {
                 }
             }
             Err(err) => {
-                if let Some(dir) = &dir {
-                    tree.open.remove(dir);
+                if dir.is_some() && dir == tree.zoom {
+                    let left = dir.clone().expect("checked");
+                    tree.zoom = left.parent();
+                    tree.came_from = None;
+                    tree.select_path(&left);
                 }
+                self.notice = Some(Notice {
+                    kind: NoticeKind::Error,
+                    text: err,
+                    warning: None,
+                });
+            }
+        }
+    }
+
+    fn searched(&mut self, generation: u64, end: Result<SearchEnd, String>) {
+        let Some(filter) = self
+            .tree
+            .as_mut()
+            .and_then(|tree| tree.filter.as_mut())
+            .filter(|f| f.generation == generation)
+        else {
+            return;
+        };
+        filter.searching = false;
+        match end {
+            Ok(end) => filter.capped = end.capped,
+            Err(err) => {
                 self.notice = Some(Notice {
                     kind: NoticeKind::Error,
                     text: err,
@@ -795,6 +852,10 @@ impl App {
         let Some(tree) = &mut self.tree else {
             return;
         };
+        if tree.typing() {
+            self.filter_key(key);
+            return;
+        }
         let selected = tree
             .selected_row()
             .map(|row| (row.node.path.clone(), row.opens()));
@@ -812,54 +873,196 @@ impl App {
             KeyCode::Char('i') => self.tree_choose(Some(TreeChoice::Ignore)),
             KeyCode::Char('s') => self.save(),
             KeyCode::Char('d') => self.ask_discard(),
-            KeyCode::Esc => self.tree = None,
+            KeyCode::Char('/') => {
+                let before = selected.map(|(path, _)| path);
+                match &mut tree.filter {
+                    Some(filter) => {
+                        filter.typing = true;
+                        filter.before = before;
+                    }
+                    None => {
+                        tree.came_from = None;
+                        tree.filter = Some(Filter::new(before));
+                    }
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
+                self.tree_back();
+            }
             KeyCode::Char('j') | KeyCode::Down => tree.selected += 1,
-            KeyCode::Char('k') | KeyCode::Up => tree.selected = tree.selected.saturating_sub(1),
+            KeyCode::Char('k') | KeyCode::Up => {
+                if tree.selected == 0
+                    && let Some(filter) = tree.filter.as_mut().filter(|f| f.active())
+                {
+                    filter.typing = true;
+                } else {
+                    tree.selected = tree.selected.saturating_sub(1);
+                }
+            }
             KeyCode::Char('g') => tree.selected = 0,
             KeyCode::Char('G') => tree.selected = usize::MAX,
-            KeyCode::Char('.') => tree.toggle_hidden(),
-            KeyCode::Enter => {
-                if let Some((path, true)) = selected {
-                    if tree.open.contains(&path) {
-                        tree.open.remove(&path);
-                    } else {
-                        self.open_folder(path);
-                    }
+            KeyCode::Char('.') => {
+                if tree.filter.as_ref().is_some_and(Filter::active) {
+                    tree.show_hidden = !tree.show_hidden;
+                    tree.reselect = selected.map(|(path, _)| path);
+                    self.search();
+                } else {
+                    tree.toggle_hidden();
                 }
             }
-            KeyCode::Char('l') | KeyCode::Right => {
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
                 if let Some((path, true)) = selected {
-                    self.open_folder(path);
-                }
-            }
-            KeyCode::Char('h') | KeyCode::Left => {
-                if let Some((path, _)) = selected {
-                    if tree.open.contains(&path) {
-                        tree.open.remove(&path);
-                    } else if let Some(parent) = tree
-                        .rows()
-                        .iter()
-                        .rev()
-                        .find(|row| row.node.path.contains(&path))
-                        .map(|row| row.node.path.clone())
-                    {
-                        tree.select_path(&parent);
-                    }
+                    self.go_into(path);
                 }
             }
             _ => {}
         }
     }
 
-    /// Opens a folder in the tree, asking for its listing the first time.
-    fn open_folder(&mut self, path: HomePath) {
+    /// Keys while typing into the tree's filter: text, except the ways out.
+    fn filter_key(&mut self, key: KeyEvent) {
         let Some(tree) = &mut self.tree else {
             return;
         };
-        if !tree.listings.contains_key(&Some(path.clone())) {
-            self.requests.push(Request::List(Some(path.clone())));
+        let Some(filter) = &mut tree.filter else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                let before = filter.before.clone();
+                self.stop_filter();
+                if let (Some(tree), Some(path)) = (&mut self.tree, before) {
+                    tree.select_path(&path);
+                }
+            }
+            KeyCode::Enter | KeyCode::Down if !filter.active() => self.stop_filter(),
+            KeyCode::Enter | KeyCode::Down => {
+                filter.typing = false;
+                tree.selected = 0;
+            }
+            KeyCode::Backspace => {
+                filter.query.pop();
+                self.search();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                filter.query.push(c);
+                self.search();
+            }
+            _ => {}
         }
-        tree.open.insert(path);
+    }
+
+    /// Searches again for the filter's query, below the folder shown; answers to earlier
+    /// searches are dropped.
+    fn search(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let Some(filter) = &mut tree.filter else {
+            return;
+        };
+        filter.found.clear();
+        filter.left_out = 0;
+        filter.capped = false;
+        if !filter.active() {
+            if filter.searching {
+                filter.searching = false;
+                self.requests.push(Request::StopSearch);
+            }
+            return;
+        }
+        tree.searches += 1;
+        filter.generation = tree.searches;
+        filter.searching = true;
+        if filter.typing {
+            tree.selected = 0;
+        }
+        self.requests.push(Request::Search {
+            generation: tree.searches,
+            from: tree.zoom.clone(),
+            query: filter.query.clone(),
+            show_hidden: tree.show_hidden,
+        });
+    }
+
+    /// Ends the filter, and its search if it's still running.
+    fn stop_filter(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if tree.filter.take().is_some_and(|f| f.searching) {
+            self.requests.push(Request::StopSearch);
+        }
+    }
+
+    /// One step back: the filter is cleared (its match staying selected, in its own folder),
+    /// then the search a folder was gone into from comes back, then up a folder, then out of
+    /// the tree.
+    fn tree_back(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if tree.filter.is_some() {
+            let kept = tree.selected_row().map(|row| row.node.path.clone());
+            self.stop_filter();
+            if let Some(path) = kept {
+                let folder = path.parent();
+                self.show_folder(folder, Some(path));
+            }
+            return;
+        }
+        if let Some(came_from) = tree
+            .came_from
+            .take_if(|came| tree.zoom.as_ref() == Some(&came.folder))
+        {
+            tree.zoom = came_from.from;
+            tree.filter = Some(came_from.filter);
+            tree.select_path(&came_from.folder);
+            return;
+        }
+        match tree.zoom.clone() {
+            Some(zoom) => self.show_folder(zoom.parent(), Some(zoom)),
+            None => self.tree = None,
+        }
+    }
+
+    /// Goes into a folder; from the filter's results, the search is remembered one step.
+    fn go_into(&mut self, path: HomePath) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if let Some(mut filter) = tree.filter.take() {
+            if filter.searching {
+                // Answers to it are dropped; the results so far come back with `esc`.
+                filter.searching = false;
+                self.requests.push(Request::StopSearch);
+            }
+            tree.came_from = Some(CameFrom {
+                filter,
+                from: tree.zoom.clone(),
+                folder: path.clone(),
+            });
+        }
+        self.show_folder(Some(path), None);
+    }
+
+    /// Shows a folder, asking for its listing the first time, and selects `select` in it (the
+    /// first row when `None`).
+    fn show_folder(&mut self, folder: Option<HomePath>, select: Option<HomePath>) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        tree.zoom = folder.clone();
+        tree.selected = 0;
+        tree.offset = 0;
+        if tree.listings.contains_key(&folder) {
+            if let Some(path) = &select {
+                tree.select_path(path);
+            }
+        } else {
+            tree.reselect = select;
+            self.requests.push(Request::List(folder));
+        }
     }
 
     fn tree_click(&mut self, column: u16, row: u16) {
@@ -869,10 +1072,22 @@ impl App {
         let Some(tree) = &mut self.tree else {
             return;
         };
-        if !areas.list.contains(Position::new(column, row)) {
+        let list = tree.rows_area(areas.list);
+        if !list.contains(Position::new(column, row)) {
             return;
         }
-        let index = tree.offset + (row - areas.list.y) as usize;
+        let index = tree.offset + (row - list.y) as usize;
+        if index >= tree.rows().len() {
+            return;
+        }
+        // A click on a result ends typing.
+        if let Some(filter) = &mut tree.filter
+            && filter.typing
+        {
+            filter.typing = false;
+            tree.selected = index;
+            return;
+        }
         let Some(clicked) = tree
             .rows()
             .get(index)
@@ -882,11 +1097,7 @@ impl App {
         };
         if index == tree.selected {
             if let (path, true) = clicked {
-                if tree.open.contains(&path) {
-                    tree.open.remove(&path);
-                } else {
-                    self.open_folder(path);
-                }
+                self.go_into(path);
             }
         } else {
             tree.selected = index;
@@ -1576,7 +1787,7 @@ impl App {
         self.diff_scroll = self.diff_scroll.min(lines.saturating_sub(visible));
         if let (Some(tree), Some(areas)) = (&mut self.tree, layout::tree(self.area)) {
             let len = tree.rows().len();
-            let visible = (areas.list.height as usize).max(1);
+            let visible = (tree.rows_area(areas.list).height as usize).max(1);
             tree.selected = tree.selected.min(len.saturating_sub(1));
             if tree.selected < tree.offset {
                 tree.offset = tree.selected;
@@ -1688,6 +1899,11 @@ impl App {
                 ("j/k", "scroll".into()),
             ];
         }
+        if self.dialog.is_none()
+            && let Some(tree) = &self.tree
+        {
+            return self.tree_hints(tree);
+        }
         let mut hints: Vec<(&'static str, String)> = self
             .fixed_hints()
             .into_iter()
@@ -1743,6 +1959,49 @@ impl App {
         hints
     }
 
+    /// The tree's keys: typing into the filter, its results, or a folder.
+    fn tree_hints(&self, tree: &Tree) -> Vec<(&'static str, String)> {
+        if tree.typing() {
+            return vec![
+                ("type", "to filter".into()),
+                ("↓ or enter", "to the results".into()),
+                ("esc", "cancel".into()),
+            ];
+        }
+        let filtering = tree.filter.is_some();
+        let mut hints: Vec<(&'static str, String)> = vec![
+            ("space", "choose".into()),
+            ("/", if filtering { "edit filter" } else { "search" }.into()),
+            ("s", "review and save".into()),
+        ];
+        if tree.selected_row().is_some_and(|row| row.opens()) {
+            hints.push(("enter", if filtering { "go to" } else { "open" }.into()));
+        }
+        if self.unsaved() > 0 {
+            hints.push(("d", "discard".into()));
+        }
+        // esc before `.`: when the row is short, the way out stays.
+        let back = match (&tree.filter, &tree.came_from, &tree.zoom) {
+            (Some(_), _, _) => "clear filter".to_string(),
+            (None, Some(came), Some(zoom)) if came.folder == *zoom => {
+                format!("back to \"{}\"", came.filter.query)
+            }
+            (None, _, Some(zoom)) => match zoom.parent() {
+                Some(parent) => format!("back to {}/", name_of(&parent)),
+                None => "back to home".into(),
+            },
+            (None, _, None) => "back".into(),
+        };
+        hints.push(("esc", back));
+        let dot = if tree.show_hidden {
+            "hide hidden"
+        } else {
+            "show hidden"
+        };
+        hints.push((".", dot.into()));
+        hints
+    }
+
     fn fixed_hints(&self) -> Vec<(&'static str, &'static str)> {
         match &self.dialog {
             Some(Dialog::Keys { .. }) => return vec![("j/k", "scroll"), ("esc", "close")],
@@ -1756,23 +2015,6 @@ impl App {
             }
             Some(Dialog::Plan(_)) => return vec![("esc", "close"), ("j/k", "scroll")],
             None => {}
-        }
-        if let Some(tree) = &self.tree {
-            let dot = if tree.show_hidden {
-                "hide hidden"
-            } else {
-                "show hidden"
-            };
-            let mut hints = vec![("space", "choose"), ("s", "review and save")];
-            if let Some(row) = tree.selected_row().filter(|row| row.opens()) {
-                let open = tree.open.contains(&row.node.path);
-                hints.push(("enter", if open { "close" } else { "open" }));
-            }
-            if self.unsaved() > 0 {
-                hints.push(("d", "discard"));
-            }
-            hints.extend([(".", dot), ("esc", "back")]);
-            return hints;
         }
         if self.diff {
             return vec![
@@ -1915,3 +2157,8 @@ fn deletes(panel: Panel, row: &Row) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A path's last part: `skills` for `~/.claude/skills`.
+pub(crate) fn name_of(path: &HomePath) -> &str {
+    path.relative().rsplit('/').next().unwrap_or_default()
+}
