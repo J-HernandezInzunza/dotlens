@@ -165,27 +165,37 @@ fn thousands(n: usize) -> String {
 
 /// A match's path from the folder shown, with `/` for a folder.
 fn result_label(node: &Node, zoom: Option<&HomePath>) -> String {
-    let skip = zoom.map_or(0, |zoom| zoom.relative().len() + 1);
-    let below = &node.path.relative()[skip..];
+    let path = node.path.relative();
+    let below = zoom
+        .and_then(|zoom| path.strip_prefix(zoom.relative())?.strip_prefix('/'))
+        .unwrap_or(path);
     match node.kind {
         NodeKind::Folder => format!("{below}/"),
         NodeKind::File | NodeKind::Link => below.to_string(),
     }
 }
 
-/// True when the character at `at` is part of one of `words` in `text`, ignoring case.
-fn matched(text: &str, words: &[String], at: usize) -> bool {
+/// For each character of `text`, whether it's part of one of `words`, ignoring case. When
+/// lowercasing changes the length (a few non-ASCII letters), nothing is marked rather than the
+/// wrong letters.
+fn matched(text: &str, words: &[String]) -> Vec<bool> {
     let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
-    if lower.len() != text.chars().count() {
-        return false;
+    let mut marked = vec![false; text.chars().count()];
+    if lower.len() != marked.len() {
+        return marked;
     }
-    words.iter().any(|word| {
+    for word in words {
         let word: Vec<char> = word.chars().collect();
-        let len = word.len();
-        len > 0
-            && (at.saturating_sub(len - 1)..=at)
-                .any(|start| lower.get(start..start + len) == Some(&word[..]))
-    })
+        if word.is_empty() || word.len() > lower.len() {
+            continue;
+        }
+        for start in 0..=lower.len() - word.len() {
+            if lower[start..start + word.len()] == word[..] {
+                marked[start..start + word.len()].fill(true);
+            }
+        }
+    }
+    marked
 }
 
 /// The node's own name: its last path component, with `/` for a folder.
@@ -435,10 +445,9 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     };
     buf.set_string(x, at.y, &shown, over(name_style));
     if let Some((_, filter)) = filter {
-        for (k, c) in shown.chars().enumerate() {
-            if matched(&shown, &filter.words(), k) {
-                buf.set_string(x + k as u16, at.y, c.to_string(), over(bold().fg(p.key)));
-            }
+        let marked = matched(&shown, &filter.words());
+        for ((k, c), _) in shown.chars().enumerate().zip(marked).filter(|(_, on)| *on) {
+            buf.set_string(x + k as u16, at.y, c.to_string(), over(bold().fg(p.key)));
         }
     }
     if note_x > x + 4 {

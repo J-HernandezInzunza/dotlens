@@ -458,22 +458,24 @@ pub(crate) fn listing(dir: Option<&str>) -> Option<Listing> {
     })
 }
 
-/// A search over the scenario's listings, as the engine answers it: every path below `from`
-/// holding each word, left-out ones counted unless showing everything.
-pub(crate) fn search(from: Option<&HomePath>, query: &str, show_hidden: bool) -> Found {
+/// A search over the scenario's listings, as the engine answers it: one batch per folder with
+/// matches, home's first; every path below `from` holding each word, left-out ones counted
+/// unless showing everything.
+pub(crate) fn search(from: Option<&HomePath>, query: &str, show_hidden: bool) -> Vec<Found> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let skip = from.map_or(0, |from| from.relative().len() + 1);
-    let mut found = Found {
-        nodes: Vec::new(),
-        left_out: 0,
-    };
+    let mut batches = Vec::new();
     for dir in [
         None,
         Some("~/.claude"),
-        Some("~/.claude/skills"),
         Some("~/.config"),
+        Some("~/.claude/skills"),
         Some("~/.config/herdr"),
     ] {
+        let mut found = Found {
+            nodes: Vec::new(),
+            left_out: 0,
+        };
         for node in listing(dir).unwrap().nodes {
             if from.is_some_and(|from| !from.contains(&node.path)) {
                 continue;
@@ -488,8 +490,11 @@ pub(crate) fn search(from: Option<&HomePath>, query: &str, show_hidden: bool) ->
                 found.nodes.push(node);
             }
         }
+        if !found.nodes.is_empty() || found.left_out > 0 {
+            batches.push(found);
+        }
     }
-    found
+    batches
 }
 
 /// `~/.config`, holding tracked entries.

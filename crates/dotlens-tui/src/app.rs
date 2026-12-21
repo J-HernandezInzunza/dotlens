@@ -798,17 +798,28 @@ impl App {
         };
         match listing {
             Ok(listing) => {
+                // Its rows are shown: the folder in view, with no filter's matches over it.
+                let shown = dir == tree.zoom && !tree.filter.as_ref().is_some_and(Filter::active);
                 tree.listings.insert(dir, listing);
-                if let Some(path) = tree.reselect.clone() {
+                if let Some(path) = tree.reselect.clone().filter(|_| shown) {
+                    let before = tree.selected;
                     tree.select_path(&path);
+                    if tree.rows().get(tree.selected).map(|r| &r.node.path) == Some(&path) {
+                        tree.reselect = None;
+                    } else {
+                        tree.selected = before;
+                    }
                 }
             }
             Err(err) => {
-                if dir.is_some() && dir == tree.zoom {
-                    let left = dir.clone().expect("checked");
-                    tree.zoom = left.parent();
+                // The folder shown can't be read: up onto it, reading that folder if it must;
+                // a filter searches from there.
+                if let Some(left) = dir.filter(|dir| tree.zoom.as_ref() == Some(dir)) {
                     tree.came_from = None;
-                    tree.select_path(&left);
+                    self.show_folder(left.parent(), Some(left));
+                    if self.tree.as_ref().is_some_and(|tree| tree.filter.is_some()) {
+                        self.search();
+                    }
                 }
                 self.notice = Some(Notice {
                     kind: NoticeKind::Error,
@@ -829,6 +840,12 @@ impl App {
             return;
         };
         filter.searching = false;
+        if filter.replace {
+            // Nothing matched this time.
+            filter.found.clear();
+            filter.left_out = 0;
+            filter.replace = false;
+        }
         match end {
             Ok(end) => filter.capped = end.capped,
             Err(err) => {
@@ -878,7 +895,7 @@ impl App {
                 match &mut tree.filter {
                     Some(filter) => {
                         filter.typing = true;
-                        filter.before = before;
+                        filter.kept = Some((filter.query.clone(), before));
                     }
                     None => {
                         tree.came_from = None;
@@ -928,16 +945,32 @@ impl App {
             return;
         };
         match key.code {
+            // Editing a kept filter: back to its results, as they were.
+            KeyCode::Esc if filter.kept.is_some() => {
+                let (query, row) = filter.kept.take().expect("checked");
+                filter.typing = false;
+                let edited = filter.query != query;
+                filter.query = query;
+                tree.reselect = row.clone();
+                if edited {
+                    self.search();
+                } else if let Some(row) = row {
+                    tree.select_path(&row);
+                }
+            }
             KeyCode::Esc => {
                 let before = filter.before.clone();
-                self.stop_filter();
+                self.take_filter();
                 if let (Some(tree), Some(path)) = (&mut self.tree, before) {
                     tree.select_path(&path);
                 }
             }
-            KeyCode::Enter | KeyCode::Down if !filter.active() => self.stop_filter(),
+            KeyCode::Enter | KeyCode::Down if !filter.active() => {
+                self.take_filter();
+            }
             KeyCode::Enter | KeyCode::Down => {
                 filter.typing = false;
+                filter.kept = None;
                 tree.selected = 0;
             }
             KeyCode::Backspace => {
@@ -961,9 +994,21 @@ impl App {
         let Some(filter) = &mut tree.filter else {
             return;
         };
-        filter.found.clear();
-        filter.left_out = 0;
         filter.capped = false;
+        if filter.typing || !filter.active() {
+            filter.found.clear();
+            filter.left_out = 0;
+        } else {
+            // Out of typing (`.`, a refresh): the matches shown stay until new ones come, and
+            // the selected row stays selected.
+            filter.replace = true;
+            if tree.reselect.is_none() {
+                tree.reselect = filter
+                    .found
+                    .get(tree.selected)
+                    .map(|node| node.path.clone());
+            }
+        }
         if !filter.active() {
             if filter.searching {
                 filter.searching = false;
@@ -986,13 +1031,12 @@ impl App {
     }
 
     /// Ends the filter, and its search if it's still running.
-    fn stop_filter(&mut self) {
-        let Some(tree) = &mut self.tree else {
-            return;
-        };
-        if tree.filter.take().is_some_and(|f| f.searching) {
+    fn take_filter(&mut self) -> Option<Filter> {
+        let filter = self.tree.as_mut()?.filter.take()?;
+        if filter.searching {
             self.requests.push(Request::StopSearch);
         }
+        Some(filter)
     }
 
     /// One step back: the filter is cleared (its match staying selected, in its own folder),
@@ -1004,7 +1048,7 @@ impl App {
         };
         if tree.filter.is_some() {
             let kept = tree.selected_row().map(|row| row.node.path.clone());
-            self.stop_filter();
+            self.take_filter();
             if let Some(path) = kept {
                 let folder = path.parent();
                 self.show_folder(folder, Some(path));
@@ -1015,9 +1059,14 @@ impl App {
             .came_from
             .take_if(|came| tree.zoom.as_ref() == Some(&came.folder))
         {
+            // Searched again: what was found then may have changed, or been cut short.
+            let mut filter = Filter::new(None);
+            filter.query = came_from.query;
+            filter.typing = false;
             tree.zoom = came_from.from;
-            tree.filter = Some(came_from.filter);
-            tree.select_path(&came_from.folder);
+            tree.filter = Some(filter);
+            tree.reselect = Some(came_from.folder);
+            self.search();
             return;
         }
         match tree.zoom.clone() {
@@ -1028,17 +1077,11 @@ impl App {
 
     /// Goes into a folder; from the filter's results, the search is remembered one step.
     fn go_into(&mut self, path: HomePath) {
-        let Some(tree) = &mut self.tree else {
-            return;
-        };
-        if let Some(mut filter) = tree.filter.take() {
-            if filter.searching {
-                // Answers to it are dropped; the results so far come back with `esc`.
-                filter.searching = false;
-                self.requests.push(Request::StopSearch);
-            }
+        if let Some(filter) = self.take_filter()
+            && let Some(tree) = &mut self.tree
+        {
             tree.came_from = Some(CameFrom {
-                filter,
+                query: filter.query,
                 from: tree.zoom.clone(),
                 folder: path.clone(),
             });
@@ -1984,7 +2027,7 @@ impl App {
         let back = match (&tree.filter, &tree.came_from, &tree.zoom) {
             (Some(_), _, _) => "clear filter".to_string(),
             (None, Some(came), Some(zoom)) if came.folder == *zoom => {
-                format!("back to \"{}\"", came.filter.query)
+                format!("back to \"{}\"", came.query)
             }
             (None, _, Some(zoom)) => match zoom.parent() {
                 Some(parent) => format!("back to {}/", name_of(&parent)),
@@ -2155,10 +2198,10 @@ fn deletes(panel: Panel, row: &Row) -> bool {
     )
 }
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 /// A path's last part: `skills` for `~/.claude/skills`.
-pub(crate) fn name_of(path: &HomePath) -> &str {
+fn name_of(path: &HomePath) -> &str {
     path.relative().rsplit('/').next().unwrap_or_default()
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

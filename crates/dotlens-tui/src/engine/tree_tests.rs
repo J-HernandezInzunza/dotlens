@@ -250,3 +250,52 @@ fn slash_searches_a_real_home_on_its_own_thread_and_esc_comes_back_to_the_result
     keys(&mut app, &mut engine, "⎋");
     assert_eq!(rows(&app).len(), 2, "back to the results");
 }
+
+#[test]
+fn saving_while_filtering_searches_again_and_keeps_the_match_selected() {
+    let (_world, mut mini) = home();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "+/ghostty⏎");
+    let selected = |app: &App| {
+        let tree = app.tree.as_ref().unwrap();
+        let row = tree.selected_row().unwrap();
+        (row.node.path.to_string(), row.node.status.clone())
+    };
+    keys(&mut app, &mut engine, "jt");
+    assert_eq!(selected(&app).0, "~/.config/ghostty/config");
+    keys(&mut app, &mut engine, "s⏎");
+    assert_eq!(
+        selected(&app),
+        ("~/.config/ghostty/config".to_string(), NodeStatus::Included),
+        "the match says what's true after the save"
+    );
+    let filter = app.tree.as_ref().unwrap().filter.as_ref().unwrap();
+    assert_eq!(filter.query, "ghostty");
+    assert!(!filter.searching);
+}
+
+#[test]
+fn a_new_search_drops_the_one_before_and_a_stopped_one_says_nothing() {
+    use crate::app::{Msg, Request};
+    let (_world, mut mini) = home();
+    let (_app, mut engine) = screen(&mut mini);
+    let search = |generation, query: &str| Request::Search {
+        generation,
+        from: None,
+        query: query.into(),
+        show_hidden: false,
+    };
+    engine.answer(search(1, "herdr"));
+    engine.answer(search(2, "ghostty"));
+    let answers = engine.wait_search();
+    assert!(!answers.is_empty());
+    assert!(answers.iter().all(|msg| matches!(
+        msg,
+        Msg::Found { generation: 2, .. } | Msg::Searched { generation: 2, .. }
+    )));
+
+    engine.answer(search(3, "herdr"));
+    engine.answer(Request::StopSearch);
+    assert!(engine.poll_search().is_empty());
+    assert!(engine.wait_search().is_empty());
+}

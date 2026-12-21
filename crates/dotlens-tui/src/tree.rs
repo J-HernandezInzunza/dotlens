@@ -22,7 +22,8 @@ pub(crate) enum TreeChoice {
 pub(crate) struct Tree {
     /// Choices by path, until saved or discarded. New files' choices live with Undecided's.
     pub marks: BTreeMap<HomePath, TreeChoice>,
-    /// The row to select once the folder it's in is read (after a save, or going back up).
+    /// The row to select once it's shown: in a folder being read (after a save, or going back
+    /// up), or among a search's matches as they come in. Cleared once selected, or by a key.
     pub reselect: Option<HomePath>,
     /// Each folder read so far; `None` is home.
     pub listings: BTreeMap<Option<HomePath>, Listing>,
@@ -59,6 +60,11 @@ pub(crate) struct Filter {
     pub generation: u64,
     /// The row selected when `/` was pressed, selected again when typing is cancelled.
     pub before: Option<HomePath>,
+    /// While editing a kept filter: its query and the row selected, which `esc` brings back.
+    pub kept: Option<(String, Option<HomePath>)>,
+    /// The matches shown are an earlier search's, kept on screen until this one's first
+    /// answer replaces them (so a refresh doesn't blank the list).
+    pub replace: bool,
 }
 
 impl Filter {
@@ -72,6 +78,8 @@ impl Filter {
             capped: false,
             generation: 0,
             before,
+            kept: None,
+            replace: false,
         }
     }
 
@@ -89,10 +97,11 @@ impl Filter {
     }
 }
 
-/// The search a folder was gone into from, and the folder.
+/// The search a folder was gone into from, and the folder: on the way back it runs again, so
+/// its matches say what's true then.
 #[derive(Debug, Clone)]
 pub(crate) struct CameFrom {
-    pub filter: Filter,
+    pub query: String,
     /// The folder the search ran in (`None` is home), shown again with its results.
     pub from: Option<HomePath>,
     /// The folder gone into, a match: selected again among the results.
@@ -161,22 +170,36 @@ impl Tree {
         }
     }
 
-    /// Adds a search's matches, keeping them in path order and the selection on its row.
+    /// Adds a search's matches in path order, keeping the selection on its row: the row to
+    /// select again (`reselect`) once it comes in, else the row selected.
     pub(crate) fn add_found(&mut self, nodes: Vec<Node>, left_out: usize) {
         let keep = self
-            .selected_row()
-            .map(|row| row.node.path.clone())
-            .or_else(|| self.reselect.clone());
+            .reselect
+            .clone()
+            .or_else(|| self.selected_row().map(|row| row.node.path.clone()));
         let Some(filter) = &mut self.filter else {
             return;
         };
+        if filter.replace {
+            filter.found.clear();
+            filter.left_out = 0;
+            filter.replace = false;
+        }
         filter.left_out += left_out;
-        filter.found.extend(nodes);
-        filter
-            .found
-            .sort_by_key(|node| (node.path.relative().to_lowercase(), node.path.clone()));
-        if let Some(path) = keep {
-            self.select_path(&path);
+        let order = |node: &Node| (node.path.relative().to_lowercase(), node.path.clone());
+        for node in nodes {
+            let key = order(&node);
+            let at = filter.found.partition_point(|other| order(other) < key);
+            filter.found.insert(at, node);
+        }
+        let Some(path) = keep else {
+            return;
+        };
+        if let Some(index) = filter.found.iter().position(|node| node.path == path) {
+            self.selected = index;
+            if self.reselect.as_ref() == Some(&path) {
+                self.reselect = None;
+            }
         }
     }
 
