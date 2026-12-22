@@ -88,10 +88,12 @@ Paths are from the top of the app's folder.
     backups/
     cache/
     stats-cache.json
-    remote-settings*.json
+    remote-settings*.json*
     policy-limits.json*
     jobs/
     daemon/
+    daemon-auth-cooldown
+    daemon-auth-status.json
     plugins/
     skills/.trash/
     ide/
@@ -99,6 +101,10 @@ Paths are from the top of the app's folder.
     state/
     transcripts/
     teams/
+    .last-cleanup
+    .last-update-result.json
+    gh-pr-status-cache.json
+    orca-agent-view.json
     **/*.tmp.*
     settings.json.bak*
     **/*.heapsnapshot
