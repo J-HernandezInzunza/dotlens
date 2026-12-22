@@ -54,7 +54,7 @@ pub(crate) struct Filter {
     pub query: String,
     /// Keys type into the query, and nothing in the list is selected.
     pub typing: bool,
-    /// Matches so far, by path.
+    /// Matches so far, best first (see [`Filter::rank`]).
     pub found: Vec<Node>,
     /// Matches a built-in list leaves out, shown only with everything.
     pub left_out: usize,
@@ -64,7 +64,7 @@ pub(crate) struct Filter {
     pub capped: bool,
     /// The search the matches come from.
     pub generation: u64,
-    /// The row selected when `/` was pressed, selected again when typing is cancelled.
+    /// The row selected when `/` was pressed, selected again when the filter ends.
     pub before: Option<HomePath>,
     /// While editing a kept filter: its query and the row selected, which `esc` brings back.
     pub kept: Option<(String, Option<HomePath>)>,
@@ -94,6 +94,28 @@ impl Filter {
         !self.query.trim().is_empty()
     }
 
+    /// Where a match goes among the results, lowest first: a name starting with a word of the
+    /// query, a name holding one, then paths that match by a folder above; nearer before
+    /// deeper; then by path. A home full of apps' own files has many deep matches, and the
+    /// config looked for is nearly always near the top.
+    fn rank(words: &[String], node: &Node) -> (u8, usize, String, HomePath) {
+        let path = node.path.relative().to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let bare = name.trim_start_matches('.');
+        let name_match = if words
+            .iter()
+            .any(|w| name.starts_with(w) || bare.starts_with(w))
+        {
+            0
+        } else if words.iter().any(|w| name.contains(w.as_str())) {
+            1
+        } else {
+            2
+        };
+        let depth = path.matches('/').count();
+        (name_match, depth, path, node.path.clone())
+    }
+
     /// The query's words, lowercase, as matched.
     pub(crate) fn words(&self) -> Vec<String> {
         self.query
@@ -112,6 +134,8 @@ pub(crate) struct CameFrom {
     pub from: Option<HomePath>,
     /// The folder gone into, a match: selected again among the results.
     pub folder: HomePath,
+    /// The row selected when the search started, for when it's cleared.
+    pub before: Option<HomePath>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -182,7 +206,7 @@ impl Tree {
         }
     }
 
-    /// Adds a search's matches in path order, keeping the selection on its row: the row to
+    /// Adds a search's matches, best first, keeping the selection on its row: the row to
     /// select again (`reselect`) once it comes in, else the row selected.
     pub(crate) fn add_found(&mut self, nodes: Vec<Node>, left_out: usize) {
         let keep = self
@@ -198,10 +222,12 @@ impl Tree {
             filter.replace = false;
         }
         filter.left_out += left_out;
-        let order = |node: &Node| (node.path.relative().to_lowercase(), node.path.clone());
+        let words = filter.words();
         for node in nodes {
-            let key = order(&node);
-            let at = filter.found.partition_point(|other| order(other) < key);
+            let rank = Filter::rank(&words, &node);
+            let at = filter
+                .found
+                .partition_point(|other| Filter::rank(&words, other) < rank);
             filter.found.insert(at, node);
         }
         let Some(path) = keep else {

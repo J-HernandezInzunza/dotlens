@@ -406,8 +406,9 @@ fn esc_while_typing_cancels_back_to_the_row_selected_before() {
 }
 
 #[test]
-fn esc_steps_back_through_the_folder_the_results_the_match_and_its_folders() {
+fn esc_steps_back_through_the_folder_the_results_and_where_the_search_started() {
     let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
     typed(&mut app, "/skills");
     app.update(key(KeyCode::Enter));
     assert_eq!(selected(&app), "~/.claude/skills");
@@ -430,16 +431,9 @@ fn esc_steps_back_through_the_folder_the_results_the_match_and_its_folders() {
     app.update(key(KeyCode::Esc));
     answer(&mut app);
     assert_eq!(filter(&app), None);
-    assert_eq!(
-        zoom(&app).as_deref(),
-        Some("~/.claude"),
-        "clearing keeps the match selected, in its own folder"
-    );
-    assert_eq!(selected(&app), "~/.claude/skills");
+    assert_eq!(zoom(&app), None, "the folder searched from");
+    assert_eq!(selected(&app), "~/.npmrc", "the row selected before `/`");
 
-    app.update(key(KeyCode::Esc));
-    assert_eq!(zoom(&app), None);
-    assert_eq!(selected(&app), "~/.claude");
     app.update(key(KeyCode::Esc));
     assert!(app.tree.is_none());
 }
@@ -607,7 +601,7 @@ fn the_filter_hints() {
             ("/", "edit filter"),
             ("s", "review and save"),
             ("enter", "go to"),
-            ("esc", "back to .claude/"),
+            ("esc", "clear filter"),
             (".", "show hidden")
         ]
     );
@@ -897,22 +891,56 @@ fn the_viewer_hints() {
 }
 
 #[test]
-fn esc_on_kept_results_says_where_it_goes() {
+fn esc_on_a_nested_result_only_moved_to_stays_in_the_folder_searched_from() {
     let mut app = opened();
-    typed(&mut app, "/npmrc");
-    app.update(key(KeyCode::Enter));
-    assert!(
-        hints(&app).contains(&("esc", "clear filter")),
-        "the match is in the folder shown: {:?}",
-        hints(&app)
-    );
-    app.update(key(KeyCode::Esc));
+    press(&mut app, "jl");
+    answer(&mut app);
+    go_to(&mut app, "~/.config/starship.toml");
     typed(&mut app, "/keys");
-    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Down));
     assert_eq!(selected(&app), "~/.config/herdr/keys.toml");
-    assert!(
-        hints(&app).contains(&("esc", "back to herdr/")),
-        "{:?}",
-        hints(&app)
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), None);
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+    assert_eq!(selected(&app), "~/.config/starship.toml");
+}
+
+#[test]
+fn the_nearest_paths_whose_name_matches_come_first() {
+    let mut app = opened();
+    typed(&mut app, "/skills");
+    assert_eq!(
+        names(&app)[0],
+        "~/.claude/skills",
+        "its own name matches; what's in it matches by path only"
     );
+    let mut app = opened();
+    typed(&mut app, "/s");
+    let shown = names(&app);
+    let at = |path: &str| shown.iter().position(|n| n == path).unwrap();
+    // A name starting with the word, then one holding it, then a path holding it; nearer first.
+    assert!(at("~/.claude/settings.json") < at("~/.zshrc"), "{shown:?}");
+    assert!(at("~/.zshrc") < at("~/.config/herdr/themes"), "{shown:?}");
+    assert!(
+        at("~/.config/herdr/themes") < at("~/.claude/skills/review.md"),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn leaving_the_tree_with_unsaved_choices_asks_first() {
+    let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
+    press(&mut app, " ");
+    app.update(key(KeyCode::Esc));
+    assert!(app.tree.is_some(), "still there, under the question");
+    assert!(app.dialog.is_some());
+    // esc again keeps them: pressing it over and over never drops a choice.
+    app.update(key(KeyCode::Esc));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.tree.as_ref().unwrap().marks.len(), 1);
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Enter));
+    assert!(app.tree.is_none());
+    assert_eq!(app.unsaved(), 0);
 }

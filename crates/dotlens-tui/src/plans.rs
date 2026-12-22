@@ -771,8 +771,38 @@ pub(crate) fn quit(p: &Palette, unsaved: usize, ahead: usize) -> Plan {
 
 /// Asked before dropping every unsaved choice.
 pub(crate) fn discard(p: &Palette, unsaved: usize) -> Plan {
+    drop_choices(
+        p,
+        "Discard choices",
+        unsaved,
+        "esc keeps them.",
+        "discard",
+        Then::DiscardChoices,
+    )
+}
+
+/// Closing the tree with choices made in it.
+pub(crate) fn leave_tree(p: &Palette, unsaved: usize) -> Plan {
+    drop_choices(
+        p,
+        "Leave track more",
+        unsaved,
+        "esc stays in the tree and keeps them; s there reviews and saves them.",
+        "discard them and leave",
+        Then::LeaveTree,
+    )
+}
+
+fn drop_choices(
+    p: &Palette,
+    title: &str,
+    unsaved: usize,
+    keep: &str,
+    label: &str,
+    then: Then,
+) -> Plan {
     Plan {
-        title: "Discard choices".into(),
+        title: title.into(),
         lines: vec![
             prose(Line::styled(
                 format!(
@@ -781,12 +811,12 @@ pub(crate) fn discard(p: &Palette, unsaved: usize) -> Plan {
                 ),
                 bold().fg(p.capture),
             )),
-            prose(Line::styled("esc keeps them.", fg(p.muted))),
+            prose(Line::styled(keep.to_string(), fg(p.muted))),
         ],
         confirm: Some(Confirm {
-            label: "discard".into(),
+            label: label.into(),
             danger: true,
-            then: Then::DiscardChoices,
+            then,
         }),
         scroll: 0,
     }

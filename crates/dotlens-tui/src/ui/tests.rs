@@ -898,3 +898,28 @@ fn a_tree_longer_than_its_box_says_where_it_is() {
     let bottom = text_row(&terminal, 8);
     assert!(bottom.contains(" 1–6 of 9 "), "{bottom}");
 }
+
+#[test]
+fn the_filter_line_never_covers_what_is_typed() {
+    let mut app = filtered("settings");
+    for (searching, capped) in [(false, false), (true, false), (false, true)] {
+        let filter = app.tree.as_mut().unwrap().filter.as_mut().unwrap();
+        filter.searching = searching;
+        filter.capped = capped;
+        for width in 40..=120 {
+            app.update(crate::app::Msg::Resize { width, height: 24 });
+            let line = text_row(&screen(&app, width, 24), 2);
+            assert!(line.contains("/ settings▏ "), "at {width}: {line}");
+            // A search that stopped early says so at every width, if only with a `+`.
+            assert_eq!(line.contains("1+"), capped, "at {width}: {line}");
+        }
+    }
+}
+
+#[test]
+fn a_query_longer_than_its_line_keeps_its_end() {
+    let app = filtered("a-very-long-query-that-goes-on-and-on-past-the-edge-of-the-list");
+    let line = text_row(&screen(&app, 80, 24), 2);
+    assert!(line.contains("…"), "{line}");
+    assert!(line.contains("edge-of-the-list▏"), "{line}");
+}

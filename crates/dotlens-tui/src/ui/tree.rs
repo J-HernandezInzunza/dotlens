@@ -139,41 +139,77 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     }
 }
 
-/// The filter's line, on the list's first row: the query (with the cursor while typing), and
-/// how many matches there are where.
+/// The filter's line, on the list's first row: the query (with the cursor while typing), then
+/// how many matches there are where. The query comes first: the count is shortened to the room
+/// left, and dropped before it covers a letter.
 fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
     let p = &app.palette;
     let Some(tree) = &app.tree else {
         return;
     };
-    let mut left = vec![
-        Span::styled("  / ", bold().fg(p.key)),
-        Span::raw(filter.query.clone()),
-    ];
-    if filter.typing {
-        left.push(Span::styled("▏", fg(p.key)));
-    }
-    Line::from(left).render(at, buf);
+    let lead = "  / ";
+    let cursor = if filter.typing { "▏" } else { "" };
+    let width = at.width as usize;
+    let room = width.saturating_sub(lead.len() + cursor.chars().count());
+    // A query longer than the line keeps its end, where the typing is.
+    let length = filter.query.chars().count();
+    let query: String = if length > room {
+        std::iter::once('…')
+            .chain(filter.query.chars().skip(length + 1 - room.max(1)))
+            .collect()
+    } else {
+        filter.query.clone()
+    };
+    let left = Line::from(vec![
+        Span::styled(lead, bold().fg(p.key)),
+        Span::raw(query),
+        Span::styled(cursor, fg(p.key)),
+    ]);
+    // A cell at the edge, and two between the query and the count.
+    let left_over = width.saturating_sub(left.width() + 3);
+    left.render(at, buf);
     if !filter.active() {
         return;
     }
-    let place = match &tree.zoom {
-        Some(zoom) => format!("{zoom}/"),
-        None => "home".into(),
-    };
-    let count = filter.found.len();
-    let matches = if count == 1 { "match" } else { "matches" };
-    let mut said = if filter.searching {
-        format!("searching · {count} {matches} so far in {place}")
-    } else {
-        format!("{count} {matches} in {place}")
-    };
-    if filter.capped {
-        said.push_str(&format!(" · stopped after {} paths", thousands(SEARCH_CAP)));
+    let said = count_said(filter, tree.zoom.as_ref())
+        .into_iter()
+        .find(|said| said.chars().count() <= left_over);
+    if let Some(said) = said {
+        Line::styled(format!("{said} "), fg(p.muted))
+            .right_aligned()
+            .render(at, buf);
     }
-    Line::styled(format!("{said} "), fg(p.muted))
-        .right_aligned()
-        .render(at, buf);
+}
+
+/// How many matches a filter has, longest wording first. A search that stopped at its cap says
+/// "77+" in every one, so no length passes for a whole count.
+fn count_said(filter: &Filter, zoom: Option<&HomePath>) -> Vec<String> {
+    let place = zoom.map_or("home".to_string(), |zoom| format!("{zoom}/"));
+    let count = filter.found.len();
+    let plus = if filter.capped { "+" } else { "" };
+    let matches = if count == 1 && !filter.capped {
+        "match"
+    } else {
+        "matches"
+    };
+    let counted = format!("{count}{plus} {matches}");
+    let mut said = Vec::new();
+    if filter.searching {
+        said.push(format!("searching · {counted} so far in {place}"));
+        said.push(format!("searching · {count}"));
+        said.push(format!("{count}…"));
+        return said;
+    }
+    if filter.capped {
+        said.push(format!(
+            "{counted} in {place} · stopped after {} paths",
+            thousands(SEARCH_CAP)
+        ));
+    }
+    said.push(format!("{counted} in {place}"));
+    said.push(counted);
+    said.push(format!("{count}{plus}"));
+    said
 }
 
 /// `50000` as `50,000`.

@@ -145,6 +145,8 @@ pub(crate) enum Then {
     Ask(Request),
     /// Drop every unsaved choice.
     DiscardChoices,
+    /// Close the tree, dropping the choices made in it.
+    LeaveTree,
     Quit,
 }
 

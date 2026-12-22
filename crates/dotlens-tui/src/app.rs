@@ -1099,20 +1099,22 @@ impl App {
         Some(filter)
     }
 
-    /// One step back: the filter is cleared (its match staying selected, in its own folder),
-    /// then the search a folder was gone into from comes back, then up a folder, then out of
-    /// the tree.
+    /// One step back: the filter is cleared, in the folder it searched from; then the search a
+    /// folder was gone into from comes back, then up a folder, then out of the tree. Moving over
+    /// the results goes nowhere: only `enter` goes into a folder.
     fn tree_back(&mut self) {
         let Some(tree) = &mut self.tree else {
             return;
         };
         if tree.filter.is_some() {
-            let kept = tree.selected_row().map(|row| row.node.path.clone());
-            self.take_filter();
-            if let Some(path) = kept {
-                let folder = path.parent();
-                self.show_folder(folder, Some(path));
-            }
+            let zoom = tree.zoom.clone();
+            // A match that's right here stays selected; else the row selected before.
+            let here = tree
+                .selected_row()
+                .map(|row| row.node.path.clone())
+                .filter(|path| path.parent() == zoom);
+            let before = self.take_filter().and_then(|filter| filter.before);
+            self.show_folder(zoom, here.or(before));
             return;
         }
         if let Some(came_from) = tree
@@ -1120,7 +1122,7 @@ impl App {
             .take_if(|came| tree.zoom.as_ref() == Some(&came.folder))
         {
             // Searched again: what was found then may have changed, or been cut short.
-            let mut filter = Filter::new(None);
+            let mut filter = Filter::new(came_from.before);
             filter.query = came_from.query;
             filter.typing = false;
             tree.zoom = came_from.from;
@@ -1131,6 +1133,11 @@ impl App {
         }
         match tree.zoom.clone() {
             Some(zoom) => self.show_folder(zoom.parent(), Some(zoom)),
+            // Closing the tree drops its choices: ask, as quitting does.
+            None if !tree.marks.is_empty() => {
+                let unsaved = tree.marks.len();
+                self.dialog = Some(Dialog::Plan(plans::leave_tree(&self.palette, unsaved)));
+            }
             None => self.tree = None,
         }
     }
@@ -1142,6 +1149,7 @@ impl App {
         {
             tree.came_from = Some(CameFrom {
                 query: filter.query,
+                before: filter.before,
                 from: tree.zoom.clone(),
                 folder: path.clone(),
             });
@@ -1266,6 +1274,7 @@ impl App {
                     match confirm {
                         Some(Then::Ask(request)) => self.requests.push(request),
                         Some(Then::DiscardChoices) => self.discard(),
+                        Some(Then::LeaveTree) => self.tree = None,
                         Some(Then::Quit) => self.quit = true,
                         None => {}
                     }
@@ -2099,17 +2108,8 @@ impl App {
             hints.push(("d", "discard".into()));
         }
         // esc before `.`: when the row is short, the way out stays.
-        // Clearing the filter keeps its match selected, in the match's own folder: say which.
         let back = match (&tree.filter, &tree.came_from, &tree.zoom) {
-            (Some(_), _, _) => match tree
-                .selected_row()
-                .map(|row| row.node.path.parent())
-                .filter(|folder| *folder != tree.zoom)
-            {
-                Some(Some(folder)) => format!("back to {}/", name_of(&folder)),
-                Some(None) => "back to home".into(),
-                None => "clear filter".into(),
-            },
+            (Some(_), _, _) => "clear filter".into(),
             (None, Some(came), Some(zoom)) if came.folder == *zoom => {
                 format!("back to \"{}\"", came.query)
             }
