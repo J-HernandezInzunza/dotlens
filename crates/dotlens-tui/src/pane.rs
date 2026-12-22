@@ -59,12 +59,13 @@ pub(crate) fn flow(lines: impl IntoIterator<Item = PaneLine>, width: u16) -> Vec
         .collect()
 }
 
-/// Wraps a line at spaces to `width` cells, keeping each word's style. A line that starts with
+/// Wraps a line at spaces to `width` cells, keeping its style and each word's. A line that starts with
 /// spaces (a list item) keeps that indent on every line it wraps to.
 pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     if line.width() <= width || width == 0 {
         return vec![line];
     }
+    let style = line.style;
     let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let indent = plain.len() - plain.trim_start_matches(' ').len();
     // A word longer than a line (a long path) breaks at the edge instead of being cut.
@@ -85,7 +86,7 @@ pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
     let mut used = 0;
-    for (word, style) in words {
+    for (word, word_style) in words {
         let len = word.chars().count();
         let fits = used + word.trim_end().chars().count() <= width;
         if !fits && used > indent {
@@ -96,7 +97,7 @@ pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
                 continue;
             }
         }
-        current.push(Span::styled(word, style));
+        current.push(Span::styled(word, word_style));
         used += len;
     }
     if !current.is_empty() {
@@ -104,6 +105,7 @@ pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     }
     // Spaces a line broke after are trailing; drop them.
     for line in &mut out {
+        line.style = style;
         if let Some(last) = line.spans.last_mut() {
             last.content = last.content.trim_end().to_string().into();
         }
