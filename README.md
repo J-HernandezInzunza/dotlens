@@ -155,7 +155,7 @@ writes the result here (after a backup) and captures it in one commit.
   profile = "base"
   target = "~/.claude"
   recipe = { name = "claude", version = 1 } # lists from the claude recipe; see it with `dotlens rules claude`
-  include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
+  include = ["CLAUDE.md", "settings.json", "keybindings.json"]
   added = ["skills/"]
   ignore = ["skills/synced/"]
   ```
@@ -170,7 +170,7 @@ writes the result here (after a backup) and captures it in one commit.
 
 Folders that apps rewrite as you use them (`~/.claude`, `~/.pi/agent`, VS Code's `User` folder)
 get a recipe: a short list of the config files worth sharing. Recipes start small. Tracking
-`~/.claude` takes `CLAUDE.md`, `settings.json`, `keybindings.json` and your status line script,
+`~/.claude` takes `CLAUDE.md`, `settings.json` and `keybindings.json`,
 and never `.credentials.json`, `projects/` or `history.jsonl`. Then it lists the folders you
 could add, such as `skills/` or `agents/`. Add one with `dotlens track ~/.claude/skills`; take it
 back with `dotlens ignore`.

@@ -242,12 +242,7 @@ fn rules_puts_each_path_on_its_own_line_and_a_blank_line_between_sections() {
     let claude = fresh.ok(&["rules", "claude"]);
     assert_eq!(
         section(&claude, "Tracking ~/.claude takes"),
-        [
-            "CLAUDE.md",
-            "settings.json",
-            "keybindings.json",
-            "statusline*.sh"
-        ]
+        ["CLAUDE.md", "settings.json", "keybindings.json"]
     );
     assert_eq!(
         section(&claude, "Also recommended"),

@@ -34,7 +34,7 @@ In the data repo's dotlens.toml:
      profile = "base"
      target = "~/.claude"
      recipe = { name = "claude", version = 1 } # lists from the claude recipe; see it with `dotlens rules claude`
-     include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
+     include = ["CLAUDE.md", "settings.json", "keybindings.json"]
     -added = []
     +added = ["commands/"]
      ignore = ["skills/synced/"]
