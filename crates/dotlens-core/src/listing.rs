@@ -35,8 +35,12 @@ pub struct Node {
     pub status: NodeStatus,
     /// The tracked folder the path is inside, when it's inside one.
     pub entry: Option<HomePath>,
-    /// The built-in recipe whose folder this is.
+    /// The built-in recipe whose folder this is; for a tracked folder, only when its entry uses
+    /// it.
     pub recipe: Option<String>,
+    /// A tracked folder whose entry takes only some of it: files picked one by one, or a recipe
+    /// without all of its list. More opted in, or something else ignored, isn't partial.
+    pub partial: bool,
     /// Hidden until the frontend shows everything: what the built-in lists leave out, at any
     /// depth; and, when not tracked, toolchain folders at home's top and names that are never
     /// config by intent (backup copies, macOS's own files).
@@ -363,11 +367,16 @@ impl Lister {
                 self.hidden_names.why(&live, is_dir).map(String::from)
             };
             let hidden = why_hidden.is_some() || matches!(status, NodeStatus::LeftOut { .. });
-            let recipe = self
-                .recipe_folders
-                .iter()
-                .find(|(target, _)| *target == path)
-                .map(|(_, name)| name.clone());
+            let own_entry = self.entries.iter().find(|entry| entry.target == path);
+            let recipe = match own_entry {
+                Some(entry) => entry.recipe.as_ref().map(|pin| pin.name.clone()),
+                None => self
+                    .recipe_folders
+                    .iter()
+                    .find(|(target, _)| *target == path)
+                    .map(|(_, name)| name.clone()),
+            };
+            let partial = is_dir && own_entry.is_some_and(takes_part);
             let script = scripts && kind == NodeKind::File && is_script(&live);
             nodes.push(Node {
                 path,
@@ -375,6 +384,7 @@ impl Lister {
                 status,
                 entry,
                 recipe,
+                partial,
                 hidden,
                 why_hidden,
                 script,
@@ -471,6 +481,23 @@ impl Lister {
         }
         Ok(end)
     }
+}
+
+/// See [`Node::partial`].
+fn takes_part(entry: &Entry) -> bool {
+    let Some(pin) = &entry.recipe else {
+        return !entry.include.is_empty();
+    };
+    let bare = |pattern: &str| pattern.trim_matches('/').to_string();
+    recipes()
+        .iter()
+        .find(|recipe| recipe.name == pin.name)
+        .is_some_and(|recipe| {
+            recipe.include.iter().any(|wanted| {
+                !entry.include.contains(wanted)
+                    || entry.ignore.iter().any(|p| bare(p) == bare(wanted))
+            })
+        })
 }
 
 /// What `entry`'s lists do with `path`, inside its folder.
@@ -1133,5 +1160,85 @@ target = "~/.zshrc"
             }
         );
         assert!(preview(&f, "~/.nothing-here").is_err());
+    }
+
+    /// Each path in `dir` with its recipe and whether its entry takes only part of it.
+    fn partly(f: &Fixture, dir: Option<&str>) -> Vec<(String, Option<String>, bool)> {
+        list(f, dir)
+            .nodes
+            .into_iter()
+            .map(|node| (node.path.to_string(), node.recipe, node.partial))
+            .collect()
+    }
+
+    #[test]
+    fn an_entry_that_takes_only_some_of_its_folder_says_so() {
+        let f = Fixture::new(
+            r#"version = 1
+[profiles.base]
+
+[[entry]]
+profile = "base"
+target = "~/.picked"
+include = ["config"]
+
+[[entry]]
+profile = "base"
+target = "~/.whole"
+ignore = ["scratch/"]
+"#,
+            &["base"],
+        );
+        f.live(".picked/config", "x").live(".whole/config", "x");
+
+        let nodes = partly(&f, None);
+        assert!(
+            nodes.contains(&("~/.picked".into(), None, true)),
+            "{nodes:?}"
+        );
+        assert!(
+            nodes.contains(&("~/.whole".into(), None, false)),
+            "ignoring something is a choice about the whole: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_recipe_folder_is_whole_with_its_list_and_partial_without_some_of_it() {
+        let claude = |lists: &str| {
+            let f = Fixture::new(
+                &format!(
+                    "version = 1\n[profiles.base]\n\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.claude\"\n{lists}"
+                ),
+                &["base"],
+            );
+            f.live(".claude/settings.json", "{}");
+            partly(&f, None)
+                .into_iter()
+                .find(|(path, ..)| path == "~/.claude")
+                .map(|(_, recipe, partial)| (recipe, partial))
+                .unwrap()
+        };
+        let pin = "recipe = { name = \"claude\", version = 1 }\n";
+        let all = "include = [\"CLAUDE.md\", \"settings.json\", \"keybindings.json\", \"statusline*.sh\"]\n";
+        let recipe = Some("claude".to_string());
+        assert_eq!(claude(&format!("{pin}{all}")), (recipe.clone(), false));
+        assert_eq!(
+            claude(&format!("{pin}{all}added = [\"skills/\"]\n")),
+            (recipe.clone(), false),
+            "more than the recipe is still all of it"
+        );
+        assert_eq!(
+            claude(&format!("{pin}{all}ignore = [\"/settings.json\"]\n")),
+            (recipe.clone(), true)
+        );
+        assert_eq!(
+            claude(&format!("{pin}include = [\"CLAUDE.md\"]\n")),
+            (recipe, true)
+        );
+        assert_eq!(
+            claude("include = [\"settings.json\"]\n"),
+            (None, true),
+            "an entry that doesn't use the recipe doesn't claim it"
+        );
     }
 }

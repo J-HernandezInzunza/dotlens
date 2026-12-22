@@ -340,6 +340,7 @@ fn node(
         recipe: recipe.map(str::to_string),
         why_hidden: None,
         script: false,
+        partial: false,
     }
 }
 

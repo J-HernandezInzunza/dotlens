@@ -4,7 +4,7 @@
 use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
@@ -147,10 +147,10 @@ fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
     let Some(tree) = &app.tree else {
         return;
     };
-    let lead = "  / ";
+    let lead = " / ";
     let cursor = if filter.typing { "▏" } else { "" };
     let width = at.width as usize;
-    let room = width.saturating_sub(lead.len() + cursor.chars().count());
+    let room = width.saturating_sub(lead.len() + 1 + cursor.chars().count());
     // A query longer than the line keeps its end, where the typing is.
     let length = filter.query.chars().count();
     let query: String = if length > room {
@@ -161,8 +161,10 @@ fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
         filter.query.clone()
     };
     let left = Line::from(vec![
-        Span::styled(lead, bold().fg(p.key)),
-        Span::raw(query),
+        // A filled badge at the edge: the list below is a search's, not a folder's.
+        Span::styled(lead, bold().fg(p.key).add_modifier(Modifier::REVERSED)),
+        Span::raw(" "),
+        Span::styled(query, bold()),
         Span::styled(cursor, fg(p.key)),
     ]);
     // A cell at the edge, and two between the query and the count.
@@ -175,7 +177,8 @@ fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
         .into_iter()
         .find(|said| said.chars().count() <= left_over);
     if let Some(said) = said {
-        Line::styled(format!("{said} "), fg(p.muted))
+        // The style goes on the words: on the line, it would gray the query too.
+        Line::from(Span::styled(format!("{said} "), fg(p.muted)))
             .right_aligned()
             .render(at, buf);
     }
@@ -368,18 +371,27 @@ fn status_note(app: &App, node: &Node) -> Vec<(String, Color)> {
     let p = &app.palette;
     let detail = |text: &str| (format!("{text} · "), p.muted);
     let tracked = || ("✓ tracked".to_string(), p.fresh);
+    let partly = || ("◐ partly tracked".to_string(), p.partly);
+    let recipe = |name: &str| {
+        [
+            (format!("{name} recipe"), p.recipe),
+            (" · ".to_string(), p.muted),
+        ]
+    };
     if app.is_new(&node.path) {
         return vec![("new".into(), p.fresh)];
     }
     match &node.status {
-        NodeStatus::Tracked => match &node.recipe {
-            Some(recipe) => vec![detail(&format!("{recipe} recipe")), tracked()],
-            None => vec![tracked()],
-        },
+        NodeStatus::Tracked => {
+            let mut parts: Vec<_> = node.recipe.iter().flat_map(|name| recipe(name)).collect();
+            parts.push(if node.partial { partly() } else { tracked() });
+            parts
+        }
         NodeStatus::Included => vec![tracked()],
         NodeStatus::OptedIn => vec![detail("opted in"), tracked()],
         NodeStatus::Exception => vec![detail("exception"), tracked()],
-        NodeStatus::HoldsTracked => vec![("holds tracked files".into(), p.muted)],
+        // Its recipe, if it has one, isn't in use: the details say there is one.
+        NodeStatus::HoldsTracked => vec![partly()],
         NodeStatus::Suggested => {
             let mut parts = Vec::new();
             if let Some(listing) = app
@@ -402,8 +414,8 @@ fn status_note(app: &App, node: &Node) -> Vec<(String, Color)> {
         }
         NodeStatus::NotTracked => {
             let mut parts = Vec::new();
-            if let Some(recipe) = &node.recipe {
-                parts.push(detail(&format!("{recipe} recipe")));
+            if let Some(name) = &node.recipe {
+                parts.extend(recipe(name));
             } else if let Some(why) = &node.why_hidden {
                 parts.push(detail(why));
             } else if node.script {
@@ -465,7 +477,8 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
         NodeStatus::Tracked
         | NodeStatus::Included
         | NodeStatus::OptedIn
-        | NodeStatus::Exception => bold(),
+        | NodeStatus::Exception
+        | NodeStatus::HoldsTracked => bold(),
         _ => Style::new(),
     };
     // In the filter's results, the path from the folder shown, its matches in the key color.
@@ -648,6 +661,14 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             lines.push(Line::raw(""));
         }
         match &node.status {
+            NodeStatus::Tracked if node.partial => {
+                let what = match &node.recipe {
+                    Some(recipe) => format!("Partly tracked: the {recipe} recipe, without all of its list."),
+                    None => "Partly tracked: only what was picked in it.".into(),
+                };
+                lines.push(said(what));
+                lines.push(muted("Its lists are in the data repo's dotlens.toml.".into()));
+            }
             NodeStatus::Tracked => match (&node.recipe, node.kind) {
                 (Some(recipe), _) => {
                     lines.push(said(format!(
@@ -672,7 +693,15 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
                 "Tracked as an exception inside a folder you ignore.".into(),
             )),
             NodeStatus::HoldsTracked => {
-                lines.push(said("Not tracked itself; it holds tracked files.".into()));
+                lines.push(said(
+                    "Partly tracked: some of what's in it is, not the folder itself.".into(),
+                ));
+                lines.push(muted("A new file directly in it isn't picked up.".into()));
+                if let Some(recipe) = &node.recipe {
+                    lines.push(muted(format!(
+                        "dotlens has a {recipe} recipe for this folder; what's tracked in it doesn't use it."
+                    )));
+                }
             }
             NodeStatus::Suggested => {
                 lines.push(said(format!(

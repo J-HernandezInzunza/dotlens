@@ -909,7 +909,7 @@ fn the_filter_line_never_covers_what_is_typed() {
         for width in 40..=120 {
             app.update(crate::app::Msg::Resize { width, height: 24 });
             let line = text_row(&screen(&app, width, 24), 2);
-            assert!(line.contains("/ settings▏ "), "at {width}: {line}");
+            assert!(line.contains("/  settings▏ "), "at {width}: {line}");
             // A search that stopped early says so at every width, if only with a `+`.
             assert_eq!(line.contains("1+"), capped, "at {width}: {line}");
         }
@@ -922,4 +922,109 @@ fn a_query_longer_than_its_line_keeps_its_end() {
     let line = text_row(&screen(&app, 80, 24), 2);
     assert!(line.contains("…"), "{line}");
     assert!(line.contains("edge-of-the-list▏"), "{line}");
+}
+
+/// The tree's row holding `needle`, and the color of the cell where `word` starts in it.
+fn row_color(app: &App, needle: &str, word: &str) -> (String, ratatui::style::Color) {
+    let terminal = screen(app, 100, 30);
+    let y = (2..28)
+        .find(|y| text_row(&terminal, *y).contains(needle))
+        .unwrap();
+    let text: String = text_row(&terminal, y).chars().take(54).collect();
+    let at = text.find(word).unwrap_or_else(|| panic!("{word}: {text}"));
+    let x = text[..at].chars().count() as u16;
+    (text, terminal.backend().buffer()[(x, y)].fg)
+}
+
+/// The scenario's home with `change` made to the node at `at`.
+fn home_with(at: &str, change: impl Fn(&mut dotlens_core::Node)) -> App {
+    let mut app = crate::tree::tests::opened();
+    // Off the row looked at: the selected one is in reverse video, without its colors.
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.npmrc"));
+    let listing = app.tree.as_mut().unwrap().listings.get_mut(&None).unwrap();
+    let node = listing
+        .nodes
+        .iter_mut()
+        .find(|node| node.path == fixture::path(at))
+        .unwrap();
+    change(node);
+    app
+}
+
+#[test]
+fn a_folder_with_only_some_of_it_tracked_stands_out_from_the_untracked() {
+    use dotlens_core::NodeStatus;
+    let green = crate::theme::Palette::of(Theme::Dark).partly;
+    // Holding tracked entries, and an entry that takes only what was picked, say the same.
+    let app = crate::tree::tests::opened();
+    let (_, color) = row_color(&app, ".config/", "◐ partly tracked");
+    assert_eq!(color, green);
+    let app = home_with("~/.config", |node| {
+        node.status = NodeStatus::Tracked;
+        node.partial = true;
+    });
+    let (_, color) = row_color(&app, ".config/", "◐ partly tracked");
+    assert_eq!(color, green);
+}
+
+#[test]
+fn a_recipe_has_its_own_color_and_gives_way_to_what_is_tracked_without_it() {
+    use dotlens_core::NodeStatus;
+    let palette = crate::theme::Palette::of(Theme::Dark);
+    assert_ne!(palette.recipe, palette.muted);
+    let row = |status: NodeStatus, partial: bool| {
+        home_with("~/.claude", move |node| {
+            node.status = status.clone();
+            node.partial = partial;
+        })
+    };
+    let (text, color) = row_color(
+        &row(NodeStatus::NotTracked, false),
+        ".claude/",
+        "claude recipe",
+    );
+    assert_eq!(color, palette.recipe);
+    assert!(text.contains("claude recipe · not tracked"), "{text}");
+    let (text, _) = row_color(
+        &row(NodeStatus::Tracked, false),
+        ".claude/",
+        "claude recipe",
+    );
+    assert!(text.contains("claude recipe · ✓ tracked"), "{text}");
+    let (text, _) = row_color(&row(NodeStatus::Tracked, true), ".claude/", "claude recipe");
+    assert!(text.contains("claude recipe · ◐ partly tracked"), "{text}");
+    // Files tracked in it on their own: the recipe isn't in use, so the row doesn't say it.
+    let (text, _) = row_color(&row(NodeStatus::HoldsTracked, false), ".claude/", "◐");
+    assert!(!text.contains("recipe"), "{text}");
+}
+
+#[test]
+fn an_active_search_keeps_its_badge_and_its_words_bright() {
+    use ratatui::style::Modifier;
+    let mut app = filtered("set");
+    for typing in [true, false] {
+        app.tree.as_mut().unwrap().filter.as_mut().unwrap().typing = typing;
+        let terminal = screen(&app, 100, 30);
+        let line = text_row(&terminal, 2);
+        assert!(line.starts_with("│ /  set"), "{line}");
+        let cell = |x: u16| terminal.backend().buffer()[(x, 2)].clone();
+        for x in 1..4 {
+            assert_eq!(cell(x).fg, app.palette.key, "the badge at {x}");
+            assert!(cell(x).modifier.contains(Modifier::REVERSED), "at {x}");
+        }
+        for x in 5..8 {
+            assert_ne!(
+                cell(x).fg,
+                app.palette.muted,
+                "the words, not the count's gray"
+            );
+            assert!(cell(x).modifier.contains(Modifier::BOLD), "at {x}");
+        }
+        let count = line.find("1 match").unwrap();
+        let x = line[..count].chars().count() as u16;
+        assert_eq!(cell(x).fg, app.palette.muted);
+    }
 }

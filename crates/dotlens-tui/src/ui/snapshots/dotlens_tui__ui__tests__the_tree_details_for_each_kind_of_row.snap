@@ -63,8 +63,10 @@ uses its profile. Read them first.
 space: stop tracking · nothing
 
 [~/.config/]
-Not tracked itself; it holds tracked
-files.
+Partly tracked: some of what's in it is,
+not the folder itself.
+A new file directly in it isn't picked
+up.
 
 enter opens it
 

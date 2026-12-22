@@ -4,7 +4,7 @@ expression: "screen(&app, 100, 30).backend()"
 ---
 " dotlens   mini · base                      ↑1 commit to push · none to pull · 3 of 9 files in sync "
 "╭ Track more · home's config ──────────────────────────────────────────────────────────────────────╮"
-"│  / s                             11 matches in home │ ~/.claude/settings.json                    │"
+"│ /  s                             11 matches in home │ ~/.claude/settings.json                    │"
 "│    .claude/settings.json                  ✓ tracked │                                            │"
 "│  ▸ .claude/skills/                      not tracked │ Tracked as part of ~/.claude/.             │"
 "│    .claude/statusline.sh                  ✓ tracked │                                            │"
