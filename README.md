@@ -54,7 +54,11 @@ git clone https://github.com/J-HernandezInzunza/dotlens
 cargo install --path dotlens/crates/dotlens
 ```
 
-It needs `git` on your `PATH`.
+It needs `git` on your `PATH`. To update it later, from inside the clone:
+
+```sh
+git pull && cargo install --path crates/dotlens
+```
 
 ## Quick start
 
