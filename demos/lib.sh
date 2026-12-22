@@ -35,6 +35,8 @@ put() { mkdir -p "$(dirname "$(at "$1" "$2")")"; printf '%b' "$3" > "$(at "$1" "
 
 world() {
   SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/dotlens-demo.XXXXXX")
+  # Its real path: macOS's temp folder is a link, and home wouldn't show as ~ through it.
+  SANDBOX=$(cd "$SANDBOX" && pwd -P)
   mkdir -p "$SANDBOX/bin" "$SANDBOX/mini" "$SANDBOX/laptop"
   : > "$SANDBOX/gitconfig"
   git init -q --bare -b main "$SANDBOX/hub.git"

@@ -80,7 +80,7 @@ dotlens apply                # shows what lands here, backs up, writes
 
 ## The full-screen view
 
-![Capture a change, push it past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
+![Capture a change with a new file, push them past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
 
 Run `dotlens` with no arguments, on a machine that's set up, to open it. Three panels hold what
 needs you, a fourth everything you track, and the selected file's diff sits beside them:
