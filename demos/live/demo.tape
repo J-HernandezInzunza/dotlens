@@ -11,6 +11,8 @@ Note "# leave it open: apps rewrite their settings all the time"
 Type "dotlens"
 Enter
 Sleep 7s
+Type "1"
+Sleep 1.5s
 Type "c"
 Sleep 2.5s
 Enter

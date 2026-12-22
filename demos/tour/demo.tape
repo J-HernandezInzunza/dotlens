@@ -6,6 +6,12 @@ Show
 Type "dotlens"
 Enter
 Sleep 3.5s
+Space
+Sleep 500ms
+Type "j"
+Sleep 500ms
+Space
+Sleep 1s
 Type "c"
 Sleep 2.5s
 Enter
