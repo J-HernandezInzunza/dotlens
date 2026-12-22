@@ -148,8 +148,11 @@ impl CaptureView {
             .iter()
             .map(|left_out| left_out_entry(status, left_out))
             .collect::<Result<_>>()?;
+        // Choices can leave it as it was: new files its lists take already.
         let manifest = match ctx.capture_manifest(plan)? {
-            Some(text) => Some(manifest_diff(ctx.repo(), &text)?),
+            Some(text) => {
+                Some(manifest_diff(ctx.repo(), &text)?).filter(|diff| !diff.hunks.is_empty())
+            }
             None => None,
         };
         Ok(CaptureView {

@@ -330,6 +330,19 @@ fn track_all_takes_the_rest_of_a_tracked_folder() {
 }
 
 #[test]
+fn track_all_shows_no_manifest_change_when_the_lists_take_the_files_already() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".tool/a", "a\n");
+    fx.ok(&["track", "~/.tool", "--yes"]);
+    fx.live(".tool/new/b", "b\n");
+
+    let out = fx.ok(&["track", "~/.tool/new", "--all", "--yes"]);
+
+    assert!(out.contains("captured 1 file"), "{out}");
+    assert!(!out.contains("dotlens.toml"), "{out}");
+}
+
+#[test]
 fn track_inside_an_ignored_folder_adds_an_exception() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
     fx.capture_on_track(false);

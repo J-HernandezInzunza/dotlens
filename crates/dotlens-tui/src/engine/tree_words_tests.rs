@@ -841,6 +841,14 @@ fn the_save_review_says_which_folders_are_tracked_whole() {
         text.contains("  ~/.plain\n  ~/.picked (all of it)"),
         "{text}"
     );
+    assert!(text.contains("In the data repo's dotlens.toml:"), "{text}");
+    // New files its lists take already change nothing there.
+    tree.press("⎋d⏎");
+    tree.space("~/.grown", 1);
+    tree.press("s");
+    let text = super::tests::plan_text(&tree.app);
+    assert!(text.contains("~/.grown/NEW.md"), "{text}");
+    assert!(!text.contains("dotlens.toml"), "{text}");
 }
 
 #[test]
