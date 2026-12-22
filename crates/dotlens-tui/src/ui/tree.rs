@@ -831,14 +831,15 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             "Saving stops tracking this file on every machine.".into(),
             Some("Each keeps its own copy.".into()),
         ),
-        (None, NodeStatus::Tracked) if is_folder => {
-            ("Tracked: every file in this folder.".into(), None)
-        }
-        (None, NodeStatus::Tracked) => ("Tracked.".into(), about(node)),
+        // Before any other: the row looks like ones that can be chosen.
         (None, _) if let Some(what) = holds => (
             format!("Holds {what} tracked on their own."),
             Some("Choose inside it.".into()),
         ),
+        (None, NodeStatus::Tracked) if is_folder => {
+            ("Tracked: every file in this folder.".into(), None)
+        }
+        (None, NodeStatus::Tracked) => ("Tracked.".into(), about(node)),
         // The list says it all.
         (None, NodeStatus::HasTracked) => (String::new(), None),
         (None, NodeStatus::New) => ("New: not captured yet.".into(), about(node)),
@@ -890,7 +891,10 @@ fn saving_tracks(app: &App, folder: &Node, files: Option<usize>) -> (String, Opt
             Some("None are here yet.".into()),
         );
     }
-    let more = if folder.rest { "more " } else { "" };
+    let more = match folder.status {
+        NodeStatus::HasTracked => "more ",
+        _ => "",
+    };
     let noun = if files == 1 { "file" } else { "files" };
     (format!("Saving tracks {files} {more}{noun}:"), None)
 }

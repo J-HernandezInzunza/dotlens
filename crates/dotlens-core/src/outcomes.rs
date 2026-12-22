@@ -70,9 +70,10 @@ fn outcome(node: &Node, after: Membership, covered: bool) -> Option<Outcome> {
         _ if matches!(node.status, NodeStatus::LeftOut { .. }) => None,
         (_, Entry | Taken) => {
             let taken_already = matches!(node.membership, Entry | Taken);
-            // Nothing is added to a folder tracked but for what's ignored in it.
-            let nothing_to_add = node.status == NodeStatus::Tracked
-                || (taken_already && node.status == NodeStatus::HasTracked && !node.rest);
+            // Nothing is added to a folder that's empty, or tracked but for what's ignored in it.
+            let folder = node.kind == NodeKind::Folder;
+            let nothing_to_add =
+                node.status == NodeStatus::Tracked || (folder && taken_already && !node.rest);
             let track = !nothing_to_add && node.too_large.is_none() && (!taken_already || covered);
             track.then_some(Outcome::Track)
         }
@@ -332,6 +333,7 @@ include = ["config", "deep/one"]
         );
         f.live(".tool/sub/a", "x").snapshot("base/.tool/sub/a", "x");
         f.live(".tool/sub/mine", "x").live(".tool/new", "x");
+        std::fs::create_dir_all(f.env.home.join(".tool/empty")).unwrap();
         assert_eq!(
             marks(&f, &whole(&["~/.tool"]), Some("~/.tool")),
             named(&[("new", Outcome::Track)])

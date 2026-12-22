@@ -2435,14 +2435,15 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
         _ if kept => vec![TreeChoice::Track],
         _ if comes_along && has_tracked => vec![TreeChoice::StopTracking],
         _ if comes_along => vec![TreeChoice::Ignore],
-        _ if node.rest => vec![TreeChoice::Whole, TreeChoice::StopTracking],
+        _ if has_tracked && node.rest => vec![TreeChoice::Whole, TreeChoice::StopTracking],
         _ if has_tracked => vec![TreeChoice::StopTracking],
         _ if recipe_applies(node) => vec![TreeChoice::Track, TreeChoice::Whole],
         Membership::Entry if node.status == NodeStatus::New => {
             vec![TreeChoice::Track, TreeChoice::StopTracking]
         }
         Membership::Entry => vec![TreeChoice::StopTracking],
-        // A new file.
+        // A new file, or a folder of them.
+        Membership::Taken if node.rest => vec![TreeChoice::Whole, TreeChoice::Ignore],
         Membership::Taken if node.kind != NodeKind::Folder => {
             vec![TreeChoice::Track, TreeChoice::Ignore]
         }
@@ -2466,11 +2467,10 @@ pub(crate) fn holds_own(tree: &Tree, node: &Node) -> Option<&'static str> {
     let (mut files, mut folders) = (false, false);
     for held in inside.iter().flat_map(|inside| &inside.nodes) {
         // A file in a tracked folder stands for that folder.
-        let itself = held.entry.as_ref() == Some(&held.path);
-        match held.kind {
-            _ if held.entry.is_none() => {}
-            NodeKind::File | NodeKind::Link if itself => files = true,
-            _ => folders = true,
+        match (held.membership, held.kind) {
+            (Membership::Entry, NodeKind::File | NodeKind::Link) => files = true,
+            (Membership::Entry, NodeKind::Folder) => folders = true,
+            _ => folders |= held.entry.is_some(),
         }
     }
     Some(match (files, folders) {
@@ -2490,8 +2490,9 @@ pub(crate) fn choice_word(node: &Node, choice: TreeChoice) -> &'static str {
     match choice {
         TreeChoice::Track if recipe_applies(node) => "track recommended",
         TreeChoice::Track => "track",
-        TreeChoice::Whole if node.rest => "track the rest",
-        TreeChoice::Whole => "track everything",
+        TreeChoice::Whole if node.status == NodeStatus::HasTracked => "track the rest",
+        TreeChoice::Whole if recipe_applies(node) => "track everything",
+        TreeChoice::Whole => "track",
         TreeChoice::Ignore => "ignore",
         TreeChoice::StopTracking => "stop tracking",
     }

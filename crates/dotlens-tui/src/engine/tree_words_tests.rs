@@ -743,6 +743,49 @@ fn a_folder_with_tracked_files_offers_the_rest_then_to_stop() {
 }
 
 #[test]
+fn a_folder_of_new_files_offers_what_a_new_file_does() {
+    let (world, mini) = home();
+    for path in [".grown/fresh/a", ".grown/fresh/sub/b"] {
+        set_live(&mini, path, "x\n");
+    }
+    set_live(&mini, ".grown/big/huge", &"a".repeat(1500));
+    std::fs::create_dir_all(mini.env().home.join(".grown/empty")).unwrap();
+    // Its files wait in Capture already, so the setting doesn't matter.
+    let mut mini = crate::world::capture_on_track(mini, false);
+    let mut tree = Tree::open(&mut mini);
+    let not_tracked = tree.says("~/.grown/fresh");
+    assert_eq!(not_tracked.0, "not tracked");
+    tree.space("~/.grown/fresh", 1);
+    tree.expect(
+        "first press",
+        "~/.grown/fresh",
+        "→ track",
+        &["Saving tracks 2 files:", "→ a", "→ sub/"],
+    );
+    tree.space("~/.grown/fresh", 1);
+    assert_eq!(tree.says("~/.grown/fresh").0, "→ ignore");
+    tree.space("~/.grown/fresh", 1);
+    assert_eq!(tree.says("~/.grown/fresh"), not_tracked);
+    // Nothing in these to track.
+    for at in ["~/.grown/empty", "~/.grown/big"] {
+        tree.space(at, 1);
+        assert_eq!(tree.says(at).0, "→ ignore", "{at}");
+        tree.space(at, 1);
+    }
+    tree.go("~/.grown/fresh");
+    tree.press("ts⏎");
+    assert_eq!(tree.says("~/.grown/fresh").0, "✓ tracked");
+    assert_eq!(tree.says("~/.grown/NEW.md").0, "new", "only that folder");
+    drop(tree);
+    let changed = world.git_at(mini.repo(), &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(
+        changed.lines().collect::<Vec<_>>(),
+        ["base/.grown/fresh/a", "base/.grown/fresh/sub/b"],
+        "dotlens.toml stays as it was"
+    );
+}
+
+#[test]
 fn the_rest_is_tracked_as_it_says_and_a_folder_with_picks_stops_whole() {
     let (_world, mut mini) = home();
     let mut tree = Tree::open(&mut mini);
@@ -806,6 +849,31 @@ fn a_folder_holding_others_tracked_on_their_own_says_to_choose_inside() {
         "~/.pi holds folders tracked on their own: choose inside it."
     );
     assert_eq!(tree.says("~/.pi").0, "has tracked files", "nothing chosen");
+}
+
+#[test]
+fn a_folder_holding_files_tracked_on_their_own_says_files() {
+    for (more, holds) in [("", "files"), ("~/.config/tool", "files and folders")] {
+        let (world, mini) = home();
+        let manifest = mini.repo().join("dotlens.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        for target in ["~/.config/starship.toml", more] {
+            if !target.is_empty() {
+                text += &format!("\n[[entry]]\nprofile = \"base\"\ntarget = \"{target}\"\n");
+            }
+        }
+        write(&manifest, &text);
+        for path in [".config/starship.toml", ".config/tool/a"] {
+            set_live(&mini, path, "x\n");
+            write(&mini.repo().join("base").join(path), "x\n");
+        }
+        world.git_at(mini.repo(), &["add", "-A"]);
+        world.git_at(mini.repo(), &["commit", "-qm", "track"]);
+        let mut mini = Context::load(mini.env().clone()).unwrap();
+        let mut tree = Tree::open(&mut mini);
+        let details = tree.says("~/.config").1;
+        assert_eq!(details[0], format!("Holds {holds} tracked on their own."));
+    }
 }
 
 #[test]

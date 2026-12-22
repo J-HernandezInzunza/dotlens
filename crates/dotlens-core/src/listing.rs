@@ -59,8 +59,9 @@ pub struct Node {
     pub too_large: Option<TooLarge>,
     /// Where a link points.
     pub link_to: Option<String>,
-    /// A folder with some of its files tracked, holding others that tracking all of it would
-    /// take: not just what the user ignores in it, or files too large.
+    /// A folder with some of its files tracked, or whose files its tracked folder takes, holding
+    /// others that tracking all of it would capture: not just what the user ignores in it, or
+    /// files too large.
     pub rest: bool,
 }
 
@@ -129,7 +130,7 @@ pub struct Inside {
     /// all but what an ignore list leaves out.
     pub takes: Option<Takes>,
     /// What tracking all of it takes that isn't tracked already, when that's a choice of its
-    /// own: a recipe's folder, or one with some of its files tracked. See [`Track::whole`].
+    /// own: a recipe's folder, or one with a [`Node::rest`]. See [`Track::whole`].
     pub whole: Option<Takes>,
 }
 
@@ -716,11 +717,12 @@ impl Lister {
             return (status, false);
         }
         let mut seen = Seen::default();
-        self.look(dir, tracked, &mut seen);
+        let may_have_rest = tracked || membership == Membership::Taken;
+        self.look(dir, may_have_rest, &mut seen);
         // Tracking a folder ignored itself takes that back; one holding whole entries can't be
         // tracked.
         let rest = seen.takeable || (seen.ignored && membership == Membership::Ignored);
-        let rest = tracked && rest && (in_entry || membership == Membership::Entry);
+        let rest = may_have_rest && rest && (in_entry || membership == Membership::Entry);
         let status = match (tracked, seen.ignored, seen.other) {
             (true, false, false) => NodeStatus::Tracked,
             (true, ..) => NodeStatus::HasTracked,
@@ -777,15 +779,21 @@ impl Lister {
         })
     }
 
-    /// Looks through the files in `dir` for one that isn't tracked, files before folders. With
-    /// something `tracked`, one that could be settles it; with nothing, any that isn't ignored.
-    fn look(&self, dir: &HomePath, tracked: bool, seen: &mut Seen) {
+    /// Looks through the files in `dir` for one that isn't tracked, files before folders. When
+    /// the folder `may_have_rest`, one that could be settles it; else any that isn't ignored.
+    fn look(&self, dir: &HomePath, may_have_rest: bool, seen: &mut Seen) {
         // What can't be read can't be said to be tracked.
         let Ok(read) = fs::read_dir(dir.under(&self.home)) else {
             seen.other = true;
             return;
         };
-        let settled = |seen: &Seen| if tracked { seen.takeable } else { seen.other };
+        let settled = |seen: &Seen| {
+            if may_have_rest {
+                seen.takeable
+            } else {
+                seen.other
+            }
+        };
         let mut folders = Vec::new();
         for child in read {
             let path = child.ok().and_then(|child| {
@@ -814,7 +822,7 @@ impl Lister {
                 _ => {
                     seen.other = true;
                     let live = path.under(&self.home);
-                    seen.takeable |= tracked && self.too_large(&live).is_none();
+                    seen.takeable |= may_have_rest && self.too_large(&live).is_none();
                 }
             }
             if settled(seen) {
@@ -822,7 +830,7 @@ impl Lister {
             }
         }
         for folder in folders {
-            self.look(&folder, tracked, seen);
+            self.look(&folder, may_have_rest, seen);
             if settled(seen) {
                 return;
             }
