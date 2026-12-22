@@ -224,6 +224,63 @@ fn rules_shows_the_built_in_lists_and_recipes_without_any_setup() {
     insta::assert_snapshot!(unknown.err.unwrap());
 }
 
+/// The lines under the heading starting with `heading`, up to the next blank line.
+fn section(text: &str, heading: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|line| !line.trim_start().starts_with(heading))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn rules_puts_each_path_on_its_own_line_and_a_blank_line_between_sections() {
+    let world = World::new();
+    let fresh = world.machine("fresh");
+
+    let claude = fresh.ok(&["rules", "claude"]);
+    assert_eq!(
+        section(&claude, "Tracking ~/.claude takes"),
+        [
+            "CLAUDE.md",
+            "settings.json",
+            "keybindings.json",
+            "statusline*.sh"
+        ]
+    );
+    assert_eq!(
+        section(&claude, "Also recommended"),
+        ["commands/   dotlens track ~/.claude/commands"],
+        "with the command that adds it"
+    );
+    assert_eq!(section(&claude, "Ignored"), ["skills/synced/"]);
+    assert_eq!(
+        section(&claude, "Never tracked")[..2],
+        [".credentials.json", "projects/"]
+    );
+
+    let all = fresh.ok(&["rules"]);
+    assert_eq!(
+        section(&all, "State databases")[..2],
+        ["*.sqlite", "*.sqlite3"]
+    );
+
+    // A section with nothing in it isn't shown.
+    assert!(!fresh.ok(&["rules", "pi"]).contains("Ignored"));
+}
+
+#[test]
+fn rules_headings_fit_an_80_column_terminal() {
+    let world = World::new();
+    let fresh = world.machine("fresh");
+    for args in [&["rules"][..], &["rules", "claude"], &["rules", "pi"]] {
+        for line in fresh.ok(args).lines() {
+            assert!(line.chars().count() <= 80, "{args:?}: {line}");
+        }
+    }
+}
+
 // Push
 
 #[test]

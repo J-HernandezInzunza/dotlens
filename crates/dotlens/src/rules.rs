@@ -6,9 +6,6 @@ use dotlens_core::{mixed_files, recipes};
 
 use crate::{CliError, Terminal};
 
-/// Lines are wrapped to this width.
-const WIDTH: usize = 100;
-
 pub(crate) fn rules(term: &mut Terminal, recipe: Option<String>) -> Result<(), CliError> {
     match recipe {
         Some(name) => one_recipe(term, &name),
@@ -18,63 +15,49 @@ pub(crate) fn rules(term: &mut Terminal, recipe: Option<String>) -> Result<(), C
 
 fn everything(term: &mut Terminal) -> Result<(), CliError> {
     let out = &mut *term.out;
-    writeln!(
-        out,
-        "Always left out, at any depth in every tracked folder (an entry's lists can't bring these back):"
-    )?;
+    writeln!(out, "NEVER TRACKED, IN ANY FOLDER")?;
+    writeln!(out, "Nothing in dotlens.toml brings these back.")?;
     for group in GENERIC_DENY {
-        writeln!(out, "  {}:", group.what)?;
-        wrapped(out, "    ", &patterns(group.patterns))?;
+        section(out, "  ", group.what, &patterns(group.patterns))?;
     }
 
-    writeln!(
-        out,
-        "\nAlso left out of each app's own folder (paths from its top):"
-    )?;
+    writeln!(out, "\nNEVER TRACKED, BY APP")?;
+    writeln!(out, "Paths are from the top of the app's folder.")?;
     for list in TOOL_DENY {
         let roots: Vec<String> = list.roots.iter().map(|root| folder(root)).collect();
-        writeln!(out, "  {} ({}):", list.tool, roots.join(", "))?;
-        wrapped(out, "    ", &patterns(list.patterns))?;
+        let heading = format!("{} ({})", list.tool, roots.join(", "));
+        section(out, "  ", &heading, &patterns(list.patterns))?;
     }
 
+    writeln!(out, "\nHIDDEN WHEN YOU BROWSE FOR MORE TO TRACK")?;
+    writeln!(out, "Press . there to show them. You can still track them.")?;
     let toolchains: Vec<String> = TOOLCHAINS.iter().map(|name| folder(name)).collect();
-    writeln!(
-        out,
-        "\nToolchains, hidden in the track-more tree until it shows everything (still trackable):\n  {}",
-        toolchains.join(", ")
-    )?;
-    writeln!(out, "Hidden there too, at any depth (still trackable):")?;
+    section(out, "  ", "toolchain", &toolchains)?;
     for group in HIDDEN_PATTERNS {
-        writeln!(
+        section(out, "  ", group.what, &patterns(group.patterns))?;
+    }
+
+    writeln!(out, "\nHOLDS CONFIG AND SECRETS TOGETHER")?;
+    writeln!(out, "Tracking one of these warns first.")?;
+    for mixed in mixed_files() {
+        section(
             out,
-            "  {}: {}",
-            group.what,
-            patterns(group.patterns).join(", ")
+            "  ",
+            &format!("~/{}", mixed.path),
+            std::slice::from_ref(&mixed.holds),
         )?;
     }
 
+    writeln!(out, "\nRECIPES")?;
     writeln!(
         out,
-        "\nRecipes, used when you track exactly their folder (see one with `dotlens rules <name>`):"
+        "What dotlens takes when you track one of these folders.\n"
     )?;
     let width = recipes().iter().map(|r| r.name.len()).max().unwrap_or(0);
     for recipe in recipes() {
-        writeln!(
-            out,
-            "  {:<width$}  version {}  {}",
-            recipe.name,
-            recipe.version,
-            folder(&recipe.target)
-        )?;
+        writeln!(out, "  {:<width$}  {}", recipe.name, folder(&recipe.target))?;
     }
-
-    writeln!(
-        out,
-        "\nFiles that hold config and secrets together, which warn when tracked:"
-    )?;
-    for mixed in mixed_files() {
-        writeln!(out, "  ~/{}: {}", mixed.path, mixed.holds)?;
-    }
+    writeln!(out, "\nSee one in full with `dotlens rules <name>`.")?;
     Ok(())
 }
 
@@ -88,46 +71,78 @@ fn one_recipe(term: &mut Terminal, name: &str) -> Result<(), CliError> {
     };
     let out = &mut *term.out;
     let target = folder(&recipe.target);
-    write!(
-        out,
-        "The {} recipe, version {}, for {target}",
-        recipe.name, recipe.version
-    )?;
-    match &recipe.target_linux {
-        Some(linux) => writeln!(out, " ({} on Linux)", folder(linux))?,
-        None => writeln!(out)?,
-    }
-    let none = || vec!["none".to_string()];
-    writeln!(out, "  Tracks:")?;
-    wrapped(out, "    ", &recipe.include)?;
     writeln!(
         out,
-        "  Offered, not tracked (add one with `dotlens track {target}/<folder>`):"
+        "The {} recipe, version {}",
+        recipe.name, recipe.version
     )?;
-    let offered = if recipe.optional.is_empty() {
-        none()
-    } else {
-        recipe.optional.clone()
-    };
-    wrapped(out, "    ", &offered)?;
-    writeln!(out, "  Ignores:")?;
-    let ignores = if recipe.ignore.is_empty() {
-        none()
-    } else {
-        recipe.ignore.clone()
-    };
-    wrapped(out, "    ", &ignores)?;
+    if let Some(linux) = &recipe.target_linux {
+        writeln!(out, "On Linux its folder is {}.", folder(linux))?;
+    }
+    section(
+        out,
+        "",
+        &format!("Tracking {target} takes:"),
+        &recipe.include,
+    )?;
+    // Each with the command that adds it.
+    let width = recipe.optional.iter().map(|f| f.len()).max().unwrap_or(0);
+    let recommended: Vec<String> = recipe
+        .optional
+        .iter()
+        .map(|path| {
+            let whole = shell_path(&format!("{target}/{}", path.trim_end_matches('/')));
+            format!("{path:<width$}   dotlens track {whole}")
+        })
+        .collect();
+    section(
+        out,
+        "",
+        "Also recommended, tracked only if you add it:",
+        &recommended,
+    )?;
+    section(
+        out,
+        "",
+        "Ignored, unless you change it in dotlens.toml:",
+        &recipe.ignore,
+    )?;
     if let Some(list) = TOOL_DENY
         .iter()
         .find(|list| list.roots.contains(&recipe.target.as_str()))
     {
+        section(out, "", "Never tracked:", &patterns(list.patterns))?;
         writeln!(
             out,
-            "  Always left out of this folder, on top of the lists every folder gets (`dotlens rules`):"
+            "\nSecrets, logs and caches are never tracked in any folder: `dotlens rules`."
         )?;
-        wrapped(out, "    ", &patterns(list.patterns))?;
     }
     Ok(())
+}
+
+/// A blank line, a heading, then each item on a line of its own; nothing when there are none.
+fn section(
+    out: &mut dyn std::io::Write,
+    indent: &str,
+    heading: &str,
+    items: &[String],
+) -> Result<(), CliError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\n{indent}{heading}")?;
+    for item in items {
+        writeln!(out, "{indent}  {item}")?;
+    }
+    Ok(())
+}
+
+/// A home path as a shell takes it: quoted after the `~/` when it holds a space.
+fn shell_path(path: &str) -> String {
+    match path.strip_prefix("~/") {
+        Some(rest) if rest.contains(' ') => format!("~/'{rest}'"),
+        _ => path.to_string(),
+    }
 }
 
 /// Patterns as a reader sees them: no leading `/`, and `!x` as "except x".
@@ -146,26 +161,4 @@ fn folder(relative: &str) -> String {
     } else {
         format!("~/{relative}")
     }
-}
-
-/// `items` joined with ", ", wrapped under `indent`.
-fn wrapped(out: &mut dyn std::io::Write, indent: &str, items: &[String]) -> Result<(), CliError> {
-    let mut line = String::new();
-    for (i, item) in items.iter().enumerate() {
-        let piece = if i + 1 < items.len() {
-            format!("{item},")
-        } else {
-            item.clone()
-        };
-        if !line.is_empty() && indent.len() + line.len() + 1 + piece.len() > WIDTH {
-            writeln!(out, "{indent}{line}")?;
-            line.clear();
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(&piece);
-    }
-    writeln!(out, "{indent}{line}")?;
-    Ok(())
 }
