@@ -70,19 +70,20 @@ pub(crate) fn capture(
 
     let mut ignores: Vec<HomePath> = Vec::new();
     let mut skipped_new = 0;
-    for group in &overview.undecided {
-        let files: Vec<&FileStatus> = group
-            .files
-            .iter()
-            .map(|row| &row.file)
+    // Without a terminal, or with --yes, nothing is asked: new files that came with a folder are
+    // left for later.
+    let ask = term.interactive && !yes;
+    for (folder, files) in new_files(&overview) {
+        let files: Vec<&FileStatus> = files
+            .into_iter()
             .filter(|file| in_scope(file) && !named(file))
             .collect();
-        if !term.interactive {
+        if !ask {
             skipped_new += files.len();
             continue;
         }
         // A folder with one new file left reads better as that file.
-        let files = match &group.folder {
+        let files = match folder {
             Some(folder) if files.len() > 1 => {
                 let question = format!(
                     "New folder {folder} ({}): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each?",
@@ -152,8 +153,10 @@ pub(crate) fn capture(
 
     let mut not_now = Vec::new();
     if skipped_new > 0 {
-        let hint = if term.interactive {
+        let hint = if ask {
             "skipped"
+        } else if term.interactive {
+            "name them, or leave out --yes to choose"
         } else {
             "name them, or run on a terminal to choose"
         };
@@ -214,6 +217,27 @@ pub(crate) fn capture(
         writeln!(term.out, "Ignoring {path} from now on.")?;
     }
     Ok(())
+}
+
+/// New files that only came with a tracked folder, together by the first folder below it; one
+/// directly in it is by itself.
+fn new_files(overview: &Overview) -> Vec<(Option<&HomePath>, Vec<&FileStatus>)> {
+    let mut groups: Vec<(Option<&HomePath>, Vec<&FileStatus>)> = Vec::new();
+    let new = overview
+        .capture
+        .iter()
+        .filter(|row| row.file.state == State::Untracked && row.capture.is_none());
+    for row in new {
+        let folder = row.folder.as_ref();
+        match groups
+            .iter_mut()
+            .find(|(of, _)| folder.is_some() && *of == folder)
+        {
+            Some((_, files)) => files.push(&row.file),
+            None => groups.push((folder, vec![&row.file])),
+        }
+    }
+    groups
 }
 
 /// Asks until the answer's first letter is one of `choices`; an empty answer or the end of

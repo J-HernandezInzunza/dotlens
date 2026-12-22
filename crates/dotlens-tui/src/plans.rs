@@ -217,7 +217,7 @@ pub(crate) struct Here<'a> {
     pub repo: &'a str,
 }
 
-/// Undecided's choices: what's tracked, captured and ignored, the `dotlens.toml` change, and
+/// The tree's choices: what's tracked, captured and ignored, the `dotlens.toml` change, and
 /// the one commit.
 pub(crate) fn choices(
     p: &Palette,

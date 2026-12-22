@@ -28,8 +28,8 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use dotlens_core::{
-    CaptureView, Context, Direction, MachineConfig, Overview, Pick, RepoState, State, Theme,
-    WatchRoot, git, view,
+    Action, CaptureView, Context, Direction, MachineConfig, Overview, Pick, RepoState, State,
+    Theme, WatchRoot, git, view,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use ratatui::crossterm::event::{
@@ -236,8 +236,8 @@ impl Drop for MouseCapture {
     }
 }
 
-/// Status, the panels, commits to push and pull, suggestions, every listed file's diff (both
-/// sides for a conflict), and what a capture of everything would leave out.
+/// Status, the panels, commits to push and pull, every listed file's diff (both sides for a
+/// conflict), and what a capture would leave out.
 fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
     let status = ctx.status()?;
     let overview = Overview::new(ctx, &status);
@@ -247,8 +247,7 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
         .capture
         .iter()
         .chain(&overview.restore)
-        .chain(&overview.conflicts)
-        .chain(overview.undecided.iter().flat_map(|group| &group.files));
+        .chain(&overview.conflicts);
     for row in listed {
         let path = row.file.path.clone();
         let direction = match row.file.state {
@@ -273,11 +272,9 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
     let picks: Vec<Pick> = overview
         .capture
         .iter()
-        .filter_map(|row| {
-            row.capture.map(|action| Pick {
-                repo_path: row.file.repo_path.clone(),
-                action,
-            })
+        .map(|row| Pick {
+            repo_path: row.file.repo_path.clone(),
+            action: row.capture.unwrap_or(Action::Track),
         })
         .collect();
     let mut held = BTreeMap::new();
@@ -289,7 +286,6 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
     }
     Ok(Data {
         upstream: view::upstream(ctx)?,
-        suggested: view::suggested(ctx)?,
         overview,
         diffs,
         conflicts,

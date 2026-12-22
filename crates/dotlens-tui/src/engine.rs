@@ -718,7 +718,7 @@ impl<'a> Engine<'a> {
                 });
                 Ok(Planned::Capture(view, kind))
             }
-            WriteKind::Choices => {
+            WriteKind::Choices | WriteKind::Ignore => {
                 let tracks = self.profiles(&write.tracks);
                 let planned = self.ctx.plan_choices(
                     &tracks,
@@ -737,6 +737,7 @@ impl<'a> Engine<'a> {
                     warnings: planned.warnings,
                     chosen: write.count,
                     capture_on_track: self.ctx.config().capture_on_track,
+                    ignoring: write.kind == WriteKind::Ignore,
                 })
             }
             WriteKind::Apply => {
@@ -929,6 +930,8 @@ fn left_out(view: &CaptureView) -> Option<String> {
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod new_file_tests;
+#[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod tests;
@@ -936,5 +939,3 @@ mod tests;
 mod tree_tests;
 #[cfg(test)]
 mod tree_words_tests;
-#[cfg(test)]
-mod undecided_tests;

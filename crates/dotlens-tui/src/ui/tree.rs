@@ -9,8 +9,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use super::{bold, fg, framed};
-use dotlens_core::view::Choice;
-
 use crate::app::{App, too_large_said};
 use crate::dialog::not_shown;
 use crate::layout::TreeAreas;
@@ -387,37 +385,20 @@ fn chosen(app: &App, node: &Node) -> Option<Chosen> {
     if let Some(choice) = tree.marks.get(&node.path) {
         return Some(Chosen::Own((*choice).into()));
     }
-    // A new file's choice is shared with the Undecided panel.
-    if let Some(choice) = app.choices.get(&node.path)
-        && app.is_new(&node.path)
-    {
-        return Some(Chosen::Own(match choice {
-            Choice::Track => Outcome::Track,
-            Choice::Ignore => Outcome::Ignore,
-        }));
-    }
     let outcome = tree.outcomes.get(&node.path).copied().flatten()?;
     let (folder, _) = tree.implied(&node.path)?;
     Some(Chosen::With(folder.clone(), outcome))
 }
 
-/// Paths chosen inside a folder, one by one: the tree's, and new files' from Undecided.
+/// Paths chosen inside a folder, one by one.
 fn chosen_inside(app: &App, folder: &HomePath) -> Vec<(HomePath, Outcome)> {
     let Some(tree) = &app.tree else {
         return Vec::new();
     };
-    let marks = tree
-        .marks
+    tree.marks
         .iter()
-        .map(|(path, choice)| (path, (*choice).into()));
-    let new = app.choices.iter().map(|(path, choice)| match choice {
-        Choice::Track => (path, Outcome::Track),
-        Choice::Ignore => (path, Outcome::Ignore),
-    });
-    marks
-        .chain(new)
         .filter(|(path, _)| folder.contains(path))
-        .map(|(path, outcome)| (path.clone(), outcome))
+        .map(|(path, choice)| (path.clone(), (*choice).into()))
         .collect()
 }
 

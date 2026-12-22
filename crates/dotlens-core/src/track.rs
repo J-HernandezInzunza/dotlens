@@ -2904,12 +2904,6 @@ include = ["settings.json", "old.json"]
 
         let entry = last_entry(&f);
         assert_eq!(ctx(&f).available(&entry), [home("~/.pi/agent/themes")]);
-        let suggested: Vec<HomePath> = crate::view::suggested(&ctx(&f))
-            .unwrap()
-            .into_iter()
-            .map(|s| s.folder)
-            .collect();
-        assert_eq!(suggested, [home("~/.pi/agent/themes")]);
     }
 
     /// A diff's changed lines, marked `-` or `+`.

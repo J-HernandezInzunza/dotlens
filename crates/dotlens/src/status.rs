@@ -53,14 +53,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
             .map(|row| (row.file.path.to_string(), state(&row.file)))
             .collect()
     };
-    // Status lists every new file to capture, decided or not, in path order.
-    let mut capture: Vec<&Row> = overview
-        .capture
-        .iter()
-        .chain(overview.undecided.iter().flat_map(|g| &g.files))
-        .collect();
-    capture.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
-    let to_capture = rows_of(capture);
+    let to_capture = rows_of(overview.capture.iter().collect());
     let to_restore = rows_of(overview.restore.iter().collect());
     let to_choose = rows_of(overview.conflicts.iter().collect());
     let clean = &overview.in_sync;

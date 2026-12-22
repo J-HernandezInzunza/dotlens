@@ -1,15 +1,13 @@
 //! What the right pane says about the selected row: its diff, both sides of a conflict, why a
 //! file is held back, or for a folder, what's in it. Prose wraps to the pane; diffs never do.
 
-use dotlens_core::view::{Choice, ChoiceSummary, Mark};
 use dotlens_core::{
-    BaseKind, FileDiff, HomePath, LeftOutEntry, LeftOutReason, LineKind, Row, Side, State,
-    mixed_files,
+    BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Row, Side, State, mixed_files,
 };
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::{App, Panel, UndecidedRow};
+use crate::app::{App, Panel, PanelRow, came_along};
 use crate::theme::Palette;
 use crate::ui::{bold, fg, row_text};
 
@@ -119,149 +117,32 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
             Panel::Capture => "Nothing to capture.",
             Panel::Apply => "Nothing to apply.",
             Panel::Conflicts => "No conflicts.",
-            Panel::Undecided => "Nothing new to track.",
         };
         (
             " Diff ".to_string(),
             vec![prose(Line::styled(empty, fg(p.muted)))],
         )
     };
-    match app.focus {
-        Panel::Undecided => match app.undecided_rows().get(selected) {
-            Some(UndecidedRow::File { row, .. }) => {
-                let (title, lines) = file_pane(app, row);
-                (title, chosen(app, &row.file.path, true, lines))
-            }
-            Some(UndecidedRow::Folder { group, .. }) => {
-                let group = &app.data.overview.undecided[*group];
-                let folder = group.folder.as_ref().expect("a folder group");
-                let folder_name = folder.to_string();
-                let (tracked, name) = folder_name.rsplit_once('/').unwrap_or(("~", &folder_name));
-                let mut lines = vec![prose(Line::styled(
-                    format!(
-                        "New files in {name}/, inside the tracked folder {tracked}/, waiting for a track or ignore decision:"
-                    ),
-                    fg(p.muted),
-                ))];
-                lines.extend(
-                    group.files.iter().map(|row| {
-                        prose(Line::styled(format!("  {}", row.file.path), fg(p.fresh)))
-                    }),
-                );
-                let paths: Vec<&HomePath> = group.files.iter().map(|row| &row.file.path).collect();
-                let lines = folder_chosen(app, &paths, lines);
-                (format!(" {folder}/ · {} new ", group.files.len()), lines)
-            }
-            Some(UndecidedRow::Suggested { index, .. }) => {
-                let suggested = &app.data.suggested[*index];
-                let summary = ChoiceSummary::of(&suggested.files, &app.choices);
-                let intro = if summary.mark() == Mark::None {
-                    "suggests this folder: it holds plain config. Nothing in it is tracked until you choose."
-                } else {
-                    "suggests this folder: it holds plain config."
-                };
-                let mut lines = vec![
-                    prose(Line::styled(
-                        format!(
-                            "The {} recipe (dotlens's built-in setup for that app's folder) {intro}",
-                            suggested.recipe
-                        ),
-                        fg(p.muted),
-                    )),
-                    blank(),
-                    prose(Line::styled("Its files here:", fg(p.muted))),
-                ];
-                lines.extend(suggested.files.iter().map(|path| {
-                    let path = path.to_string();
-                    prose(format!("  {}", path.rsplit('/').next().unwrap_or(&path)))
-                }));
-                let paths: Vec<&HomePath> = suggested.files.iter().collect();
-                let lines = folder_chosen(app, &paths, lines);
-                (
-                    format!(
-                        " {}/ · suggested by the {} recipe ",
-                        suggested.folder, suggested.recipe
-                    ),
-                    lines,
-                )
-            }
-            Some(UndecidedRow::SuggestedFile { path }) => {
-                // Once chosen, the choice says what happens; "not tracked" would contradict it.
-                let rest = if app.choices.contains_key(*path) {
-                    Vec::new()
-                } else {
-                    vec![prose(Line::styled(
-                        "Not tracked. Tracking its folder, or just this file, captures it.",
-                        fg(p.muted),
-                    ))]
-                };
-                (
-                    format!(" {path} · suggested "),
-                    chosen(app, path, false, rest),
-                )
-            }
-            None => nothing(),
-        },
-        panel => match app.rows(panel).get(selected) {
-            Some(row) => file_pane(app, row),
-            None => nothing(),
-        },
-    }
-}
-
-/// A file chosen in Undecided: the choice, and what saving does, above the rest of the pane.
-/// `new` is a new file in a tracked folder (always captured when tracked); otherwise a suggested
-/// folder's file, captured with `capture_on_track`.
-fn chosen(app: &App, path: &HomePath, new: bool, rest: Vec<PaneLine>) -> Vec<PaneLine> {
-    let p = &app.palette;
-    let (fact, then) = match app.choices.get(path) {
-        Some(Choice::Track) if new || app.data.settings.capture_on_track => (
-            "Chosen: track.",
-            "s saves it with your other choices: tracked, and captured in the same commit.",
-        ),
-        Some(Choice::Track) => (
-            "Chosen: track.",
-            "s saves it with your other choices: tracked; it then waits in Capture.",
-        ),
-        Some(Choice::Ignore) => (
-            "Chosen: ignore.",
-            "s saves it with your other choices: left out on every machine from now on.",
-        ),
-        None => return rest,
-    };
-    let mut lines = note(p, fact.into(), p.mark, then).to_vec();
-    lines.extend(rest);
-    lines
-}
-
-/// A folder in Undecided with choices inside: what's chosen, above the rest of the pane.
-fn folder_chosen(app: &App, files: &[&HomePath], rest: Vec<PaneLine>) -> Vec<PaneLine> {
-    let p = &app.palette;
-    let summary = ChoiceSummary::of(files.iter().copied(), &app.choices);
-    let all = |what: &str| match files.len() {
-        1 => format!("Chosen: {what} its file."),
-        n => format!("Chosen: {what} all {n} files."),
-    };
-    let fact = match summary.mark() {
-        Mark::None => return rest,
-        Mark::Track => all("track"),
-        Mark::Ignore => all("ignore"),
-        Mark::Mixed => {
-            let parts: Vec<String> = [
-                (summary.track, "track"),
-                (summary.ignore, "ignore"),
-                (summary.open, "not chosen"),
-            ]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-            format!("Chosen inside: {}.", parts.join(" · "))
+    match app.lines(app.focus).get(selected) {
+        Some(PanelRow::File { row, .. }) => file_pane(app, row),
+        Some(PanelRow::Folder { path, rows, .. }) => {
+            let count = rows.len();
+            let mut lines = note(
+                p,
+                format!("{count} new files, in a folder you track."),
+                p.fresh,
+                "c captures them, i ignores the folder. Choosing all skips them.",
+            )
+            .to_vec();
+            lines.extend(rows.iter().map(|row| {
+                let file = row.file.path.relative();
+                let below = file.strip_prefix(path.relative()).unwrap_or(file);
+                cut(format!("  {}", below.trim_start_matches('/')))
+            }));
+            (format!(" {path}/ · {count} new "), lines)
         }
-    };
-    let mut lines = note(p, fact, p.mark, "s saves the choices, all in one commit.").to_vec();
-    lines.extend(rest);
-    lines
+        None => nothing(),
+    }
 }
 
 /// A note above a file's contents: the fact in bold in the state's color, then what capture or
@@ -290,6 +171,12 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
             .map_or("in the data repo".to_string(), |m| format!("on {m}"))
     };
     match row.file.state {
+        State::Untracked if came_along(row) => lines.extend(note(
+            p,
+            "New, in a folder you track.".into(),
+            p.fresh,
+            "c captures it, i ignores it. Choosing all skips it.",
+        )),
         State::DeletedHere => lines.extend(note(
             p,
             "Deleted here.".into(),

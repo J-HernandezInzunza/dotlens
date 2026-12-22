@@ -19,6 +19,36 @@ Ways forward:
   the [[secrets.allow]] lines to add
   or stop tracking the file
 
+[ ~/.config/herdr/keys.toml · new ]
+New, in a folder you track.
+c captures it, i ignores it. Choosing all skips it.
+
+@@ -0,0 +1,2 @@
++[keys]
++next_tab = "ctrl-tab"
+
+[ ~/.config/herdr/themes/ · 2 new ]
+2 new files, in a folder you track.
+c captures them, i ignores the folder. Choosing all
+skips them.
+
+  dawn.toml
+  dusk.toml
+
+[ ~/.config/herdr/themes/dawn.toml · new ]
+New, in a folder you track.
+c captures it, i ignores it. Choosing all skips it.
+
+@@ -0,0 +1 @@
++name = "dawn"
+
+[ ~/.config/herdr/themes/dusk.toml · new ]
+New, in a folder you track.
+c captures it, i ignores it. Choosing all skips it.
+
+@@ -0,0 +1 @@
++name = "dusk"
+
 [ ~/.gitconfig · changed here ]
 @@ -1,2 +1,4 @@
  [core]
@@ -64,36 +94,3 @@ laptop's version, in the data repo
 +export EDITOR=code
  alias gs="git status"
 +alias gl="git log --oneline"
-
-[ ~/.config/herdr/keys.toml · new ]
-@@ -0,0 +1,2 @@
-+[keys]
-+next_tab = "ctrl-tab"
-
-[ ~/.config/herdr/themes/ · 2 new ]
-New files in themes/, inside the tracked folder
-~/.config/herdr/, waiting for a track or ignore
-decision:
-  ~/.config/herdr/themes/dawn.toml
-  ~/.config/herdr/themes/dusk.toml
-
-[ ~/.config/herdr/themes/dawn.toml · new ]
-@@ -0,0 +1 @@
-+name = "dawn"
-
-[ ~/.config/herdr/themes/dusk.toml · new ]
-@@ -0,0 +1 @@
-+name = "dusk"
-
-[ ~/.claude/commands/ · suggested by the claude recipe ]
-The claude recipe (dotlens's built-in setup for that
-app's folder) suggests this folder: it holds plain
-config. Nothing in it is tracked until you choose.
-
-Its files here:
-  review.md
-  ship.md
-
-[ ~/.claude/commands/review.md · suggested ]
-Not tracked. Tracking its folder, or just this file,
-captures it.

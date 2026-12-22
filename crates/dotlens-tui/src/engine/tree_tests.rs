@@ -193,6 +193,31 @@ fn a_file_in_a_folder_chosen_to_stop_tracking_can_stay_as_an_exception() {
 }
 
 #[test]
+fn with_capture_on_track_off_a_file_tracked_in_the_tree_waits_in_capture() {
+    let (world, mini) = home();
+    let mut mini = crate::world::capture_on_track(mini, false);
+    let (mut app, mut engine) = screen(&mut mini);
+    go(&mut app, &mut engine, "~/.config/ghostty/config");
+    keys(&mut app, &mut engine, "␣s");
+    let text = plan_text(&app);
+    assert!(text.contains("capture_on_track = false"), "{text}");
+    keys(&mut app, &mut engine, "⏎");
+    drop(engine);
+    assert_eq!(
+        world.subjects(&mini)[0],
+        "Track ~/.config/ghostty/config in base"
+    );
+    assert_eq!(snapshot(&mini, ".config/ghostty/config"), None);
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Done,
+            "Tracked 1 file; they wait in Capture.".into()
+        )
+    );
+}
+
+#[test]
 fn d_discards_the_choices_after_asking() {
     let (_world, mut mini) = home();
     let (mut app, mut engine) = screen(&mut mini);
