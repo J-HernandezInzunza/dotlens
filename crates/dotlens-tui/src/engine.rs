@@ -21,6 +21,7 @@ use crate::feedback::error_text;
 use crate::load;
 use crate::plans::{CaptureKind, count, kind_word};
 use crate::time::readable;
+use crate::tree::Unlisted;
 
 pub(crate) struct Engine<'a> {
     ctx: &'a mut Context,
@@ -227,6 +228,17 @@ impl<'a> Engine<'a> {
         error_text(err, &self.ctx.env().home)
     }
 
+    /// Why a folder can't be listed.
+    fn unlisted(&self, err: &Error) -> Unlisted {
+        match err {
+            Error::Read { source, .. } if source.kind() == io::ErrorKind::PermissionDenied => {
+                Unlisted::Unreadable("permission denied".into())
+            }
+            Error::Read { source, .. } => Unlisted::Unreadable(source.to_string()),
+            _ => Unlisted::Failed(self.say(err)),
+        }
+    }
+
     /// A plan for the screen, or why it couldn't be made.
     fn planned(&self, planned: dotlens_core::Result<Planned>) -> Msg {
         Msg::Planned(planned.map(Box::new).map_err(|err| self.say(&err)))
@@ -326,9 +338,23 @@ impl<'a> Engine<'a> {
                 listing: self
                     .ctx
                     .list_home(dir.as_ref())
-                    .map_err(|err| self.say(&err)),
+                    .map_err(|err| self.unlisted(&err)),
                 dir,
             },
+            Request::Look(path) => Msg::Looked {
+                inside: self.ctx.inside(&path).map_err(|err| self.say(&err)),
+                path,
+            },
+            Request::Weigh { choices, nodes } => {
+                let outcomes = self.ctx.outcomes(&choices, &nodes);
+                let paths = nodes.into_iter().map(|node| node.path);
+                Msg::Weighed {
+                    outcomes: outcomes
+                        .map(|outcomes| paths.zip(outcomes).collect())
+                        .map_err(|err| self.say(&err)),
+                    choices,
+                }
+            }
             Request::Plan(write) => {
                 let planned = self.plan(write);
                 self.planned(planned)
@@ -560,19 +586,11 @@ impl<'a> Engine<'a> {
     /// Each track's profile: as given, or the profile of the tracked folder around the path,
     /// or this machine's first.
     fn profiles(&self, tracks: &[(HomePath, Option<ProfileName>)]) -> Vec<(HomePath, ProfileName)> {
-        let config = self.ctx.config();
         tracks
             .iter()
             .map(|(path, profile)| {
-                let profile = profile.clone().unwrap_or_else(|| {
-                    self.ctx
-                        .manifest()
-                        .entries
-                        .iter()
-                        .filter(|entry| config.profiles.contains(&entry.profile))
-                        .find(|entry| entry.target.contains(path))
-                        .map_or_else(|| config.profiles[0].clone(), |e| e.profile.clone())
-                });
+                let profile = profile.clone();
+                let profile = profile.unwrap_or_else(|| self.ctx.profile_for(path));
                 (path.clone(), profile)
             })
             .collect()
@@ -916,5 +934,7 @@ mod sync_tests;
 mod tests;
 #[cfg(test)]
 mod tree_tests;
+#[cfg(test)]
+mod tree_words_tests;
 #[cfg(test)]
 mod undecided_tests;

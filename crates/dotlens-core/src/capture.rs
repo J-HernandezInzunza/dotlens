@@ -43,7 +43,8 @@ pub struct CapturePlan {
     left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
     ignores: Vec<IgnoreItem>,
-    /// Entries no longer tracked, with their snapshots removed in the same commit.
+    /// Entries, and paths inside one, no longer tracked, with their snapshots removed in the
+    /// same commit.
     untracks: Vec<IgnoreItem>,
     /// The manifest's text with the ignores in place; `None` when they change no list.
     manifest: Option<String>,
@@ -66,12 +67,12 @@ impl CapturePlan {
         &self.adopt
     }
 
-    /// Paths ignored from now on, in the same commit.
-    /// Entries the commit stops tracking; `removed` are their snapshots.
+    /// Entries, and paths inside one, the commit stops tracking; `removed` are their snapshots.
     pub fn untracks(&self) -> &[IgnoreItem] {
         &self.untracks
     }
 
+    /// Paths ignored from now on, in the same commit.
     pub fn ignores(&self) -> &[IgnoreItem] {
         &self.ignores
     }

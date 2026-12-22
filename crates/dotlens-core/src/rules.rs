@@ -15,6 +15,8 @@ use crate::{Error, Result};
 pub struct DenyGroup {
     /// What the patterns are, for showing the user.
     pub what: &'static str,
+    /// What one path they match is, in a few words, for a row in a list.
+    pub label: &'static str,
     pub patterns: &'static [&'static str],
 }
 
@@ -23,6 +25,7 @@ pub struct DenyGroup {
 pub const GENERIC_DENY: &[DenyGroup] = &[
     DenyGroup {
         what: "Secrets",
+        label: "secret",
         patterns: &[
             ".env",
             ".env.*",
@@ -47,10 +50,12 @@ pub const GENERIC_DENY: &[DenyGroup] = &[
     },
     DenyGroup {
         what: "A nested repo's own data (its files are tracked as plain files)",
+        label: "git data",
         patterns: &[".git"],
     },
     DenyGroup {
         what: "Logs, caches and runtime files",
+        label: "log or cache",
         patterns: &[
             "*.log",
             "*.log.[0-9]*",
@@ -66,6 +71,7 @@ pub const GENERIC_DENY: &[DenyGroup] = &[
     },
     DenyGroup {
         what: "State databases",
+        label: "database",
         patterns: &[
             "*.sqlite",
             "*.sqlite3",
@@ -78,6 +84,7 @@ pub const GENERIC_DENY: &[DenyGroup] = &[
     },
     DenyGroup {
         what: "Locks and temp files (bun.lock pins packages, so it stays)",
+        label: "temp file",
         patterns: &[
             "*.lock",
             "!bun.lock",
@@ -97,6 +104,8 @@ pub const GENERIC_DENY: &[DenyGroup] = &[
 /// at that folder's top level, so a skill's own `projects/` folder isn't caught by Claude's.
 pub struct ToolDeny {
     pub tool: &'static str,
+    /// See [`DenyGroup::label`].
+    pub label: &'static str,
     /// Home-relative folders the patterns are rooted at; `""` is home itself.
     pub roots: &'static [&'static str],
     pub patterns: &'static [&'static str],
@@ -105,6 +114,7 @@ pub struct ToolDeny {
 pub const TOOL_DENY: &[ToolDeny] = &[
     ToolDeny {
         tool: "Claude Code",
+        label: "app data",
         roots: &[".claude"],
         patterns: &[
             "/.credentials.json",
@@ -147,6 +157,7 @@ pub const TOOL_DENY: &[ToolDeny] = &[
     },
     ToolDeny {
         tool: "pi",
+        label: "app data",
         roots: &[".pi/agent"],
         patterns: &[
             "/auth.json",
@@ -165,6 +176,7 @@ pub const TOOL_DENY: &[ToolDeny] = &[
     },
     ToolDeny {
         tool: "VS Code",
+        label: "app data",
         roots: &["Library/Application Support/Code/User", ".config/Code/User"],
         patterns: &[
             "/globalStorage/",
@@ -177,6 +189,7 @@ pub const TOOL_DENY: &[ToolDeny] = &[
     },
     ToolDeny {
         tool: "shell, git, gh, npm, ssh, gpg",
+        label: "app data",
         roots: &[""],
         patterns: &[
             "/.zsh_history",
@@ -198,11 +211,13 @@ pub const TOOL_DENY: &[ToolDeny] = &[
     },
     ToolDeny {
         tool: "Trash",
+        label: "trash",
         roots: &[""],
         patterns: &["/.Trash/"],
     },
     ToolDeny {
         tool: "dotlens's own config and state",
+        label: "dotlens's own",
         roots: &[""],
         patterns: &["/.config/dotlens/", "/.local/state/dotlens/"],
     },
@@ -217,10 +232,12 @@ pub const TOOLCHAINS: &[&str] = &[".cargo", ".rustup"];
 pub const HIDDEN_PATTERNS: &[DenyGroup] = &[
     DenyGroup {
         what: "backup copy",
+        label: "backup copy",
         patterns: &["*.backup", "*.backup.*", "*.orig"],
     },
     DenyGroup {
         what: "macOS file",
+        label: "macOS file",
         patterns: &[".CFUserTextEncoding", ".cups/"],
     },
 ];
@@ -277,7 +294,6 @@ pub(crate) struct Rules {
     /// out. The decision itself is `excludes`'.
     reasons: Reasons,
     target: PathBuf,
-    home: PathBuf,
     /// The entry's `!` patterns, without the `!`.
     exceptions: Vec<String>,
     include: Option<(PathBuf, Gitignore)>,
@@ -324,7 +340,6 @@ impl Rules {
             built_in,
             reasons,
             target,
-            home: home.to_path_buf(),
             exceptions,
             include,
         })
@@ -339,7 +354,6 @@ impl Rules {
             excludes,
             reasons,
             target: home.to_path_buf(),
-            home: home.to_path_buf(),
             exceptions: Vec::new(),
             include: None,
         })
@@ -348,30 +362,32 @@ impl Rules {
     /// What the built-in list leaving this path out is (a generic group, or a tool's name);
     /// `None` when no built-in list leaves it out.
     pub(crate) fn built_in_reason(&self, path: &Path, is_dir: bool) -> Option<&'static str> {
-        self.built_in_reason_at(path, is_dir).map(|(what, _)| what)
+        self.left_out_by(path, is_dir).map(|(what, _)| what)
     }
 
-    /// [`Rules::built_in_reason`], with whether the list is an app's own, rooted at a folder
-    /// holding `path` (not home itself).
-    pub(crate) fn built_in_reason_at(
-        &self,
-        path: &Path,
-        is_dir: bool,
-    ) -> Option<(&'static str, bool)> {
+    /// [`Rules::built_in_reason`] in a few words: "secret", "log or cache".
+    pub(crate) fn built_in_label(&self, path: &Path, is_dir: bool) -> Option<&'static str> {
+        self.left_out_by(path, is_dir).map(|(_, label)| label)
+    }
+
+    /// What the built-in list leaving `path` out is, and its label.
+    fn left_out_by(&self, path: &Path, is_dir: bool) -> Option<(&'static str, &'static str)> {
         if !matches_any(&self.excludes[..self.built_in], path, is_dir) {
             return None;
         }
-        let reason = self.reasons.iter().find(|(root, matcher, _)| {
+        let reason = self.reasons.iter().find(|(root, matcher, ..)| {
             relative_to(root, path).is_some_and(|relative| {
                 matcher
                     .matched_path_or_any_parents(relative, is_dir)
                     .is_ignore()
             })
         });
-        Some(reason.map_or(("built-in lists", false), |(root, _, what)| {
-            let own = *root != self.home && TOOL_DENY.iter().any(|list| list.tool == *what);
-            (*what, own)
-        }))
+        // No list alone may leave out what they do together.
+        Some(
+            reason.map_or(("built-in lists", "app data"), |(_, _, what, label)| {
+                (*what, *label)
+            }),
+        )
     }
 
     /// True when the entry's own `ignore` list leaves this path out, whatever the built-in lists
@@ -432,8 +448,8 @@ impl Rules {
 /// The built-in lists for an entry whose generic list applies from `folder`: the combined
 /// matchers that decide, and each group and tool list on its own with what it is.
 type Matchers = Vec<(PathBuf, Gitignore)>;
-/// Matchers with what each is, for saying why.
-type Reasons = Vec<(PathBuf, Gitignore, &'static str)>;
+/// Matchers with what each is, and in a few words, for saying why.
+type Reasons = Vec<(PathBuf, Gitignore, &'static str, &'static str)>;
 fn built_in(folder: &Path, home: &Path) -> Result<(Matchers, Reasons)> {
     let generic: Vec<&str> = GENERIC_DENY
         .iter()
@@ -446,13 +462,14 @@ fn built_in(folder: &Path, home: &Path) -> Result<(Matchers, Reasons)> {
             folder.to_path_buf(),
             compile(folder, group.patterns)?,
             group.what,
+            group.label,
         ));
     }
     for list in TOOL_DENY {
         for root in list.roots {
             let root = home.join(root);
             let matcher = compile(&root, list.patterns)?;
-            reasons.push((root.clone(), matcher.clone(), list.tool));
+            reasons.push((root.clone(), matcher.clone(), list.tool, list.label));
             excludes.push((root, matcher));
         }
     }
@@ -477,14 +494,14 @@ fn relative_to<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
         .filter(|relative| !relative.as_os_str().is_empty())
 }
 
-fn anchor(pattern: &str) -> String {
+pub(crate) fn anchor(pattern: &str) -> String {
     match pattern.strip_prefix('!') {
         Some(rest) => format!("!/{}", rest.trim_start_matches('/')),
         None => format!("/{}", pattern.trim_start_matches('/')),
     }
 }
 
-fn compile(root: &Path, patterns: &[&str]) -> Result<Gitignore> {
+pub(crate) fn compile(root: &Path, patterns: &[&str]) -> Result<Gitignore> {
     let mut builder = GitignoreBuilder::new(root);
     for pattern in patterns {
         builder
@@ -503,6 +520,21 @@ fn compile(root: &Path, patterns: &[&str]) -> Result<Gitignore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_are_lowercase_singular_and_short() {
+        let labels = GENERIC_DENY
+            .iter()
+            .chain(HIDDEN_PATTERNS)
+            .map(|group| group.label)
+            .chain(TOOL_DENY.iter().map(|list| list.label));
+        for label in labels {
+            assert!(label.split(' ').count() <= 3, "{label}");
+            // Only a product's name keeps its capitals.
+            let words = label.replace("macOS", "macos");
+            assert_eq!(words, words.to_lowercase());
+        }
+    }
 
     #[test]
     fn built_in_patterns_compile() {

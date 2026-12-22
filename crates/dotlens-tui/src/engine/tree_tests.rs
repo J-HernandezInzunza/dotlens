@@ -72,7 +72,10 @@ fn space_offers_what_applies_to_each_row() {
     for (at, cycle) in [
         ("~/.npmrc", vec![TreeChoice::StopTracking]),
         ("~/.config/ghostty", vec![TreeChoice::Track]),
-        ("~/.config/herdr/config.toml", vec![TreeChoice::Ignore]),
+        (
+            "~/.config/herdr/config.toml",
+            vec![TreeChoice::StopTracking],
+        ),
         (
             "~/.claude/commands",
             vec![TreeChoice::Track, TreeChoice::Ignore],
@@ -108,10 +111,7 @@ fn a_left_out_folder_cant_be_chosen_and_says_why() {
     assert!(app.tree.as_ref().unwrap().marks.is_empty());
     let (kind, text) = notice(&app);
     assert_eq!(kind, NoticeKind::Info);
-    assert!(
-        text.contains("always leaves ~/.config/dotlens out"),
-        "{text}"
-    );
+    assert!(text.contains("never tracks ~/.config/dotlens"), "{text}");
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn s_saves_the_trees_choices_in_one_commit_and_the_tree_reads_again() {
     assert_eq!(status("~/.npmrc"), Some(NodeStatus::NotTracked));
     assert_eq!(
         status("~/.config/ghostty/config"),
-        Some(NodeStatus::Included)
+        Some(NodeStatus::Tracked)
     );
     drop(engine);
     assert_eq!(
@@ -168,11 +168,11 @@ fn s_saves_the_trees_choices_in_one_commit_and_the_tree_reads_again() {
 }
 
 #[test]
-fn a_file_under_a_folder_chosen_to_ignore_can_stay_as_an_exception() {
+fn a_file_in_a_folder_chosen_to_stop_tracking_can_stay_as_an_exception() {
     let (_world, mut mini) = home();
     let (mut app, mut engine) = screen(&mut mini);
     go(&mut app, &mut engine, "~/.config/herdr/themes");
-    keys(&mut app, &mut engine, "i");
+    keys(&mut app, &mut engine, "␣");
     go(&mut app, &mut engine, "~/.config/herdr/themes/dawn.toml");
     keys(&mut app, &mut engine, "␣");
     assert_eq!(
@@ -266,7 +266,7 @@ fn saving_while_filtering_searches_again_and_keeps_the_match_selected() {
     keys(&mut app, &mut engine, "s⏎");
     assert_eq!(
         selected(&app),
-        ("~/.config/ghostty/config".to_string(), NodeStatus::Included),
+        ("~/.config/ghostty/config".to_string(), NodeStatus::Tracked),
         "the match says what's true after the save"
     );
     let filter = app.tree.as_ref().unwrap().filter.as_ref().unwrap();

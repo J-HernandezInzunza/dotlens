@@ -4,7 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotlens_core::{HomePath, Listing, Node, NodeKind, NodeStatus, Preview};
+use dotlens_core::{
+    HomePath, Inside, Listing, Membership, Node, NodeKind, NodeStatus, Outcome, PathChoices,
+    Preview,
+};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 /// A choice on a row, until saved.
@@ -14,19 +18,47 @@ pub(crate) enum TreeChoice {
     Track,
     /// Leave it out of its tracked folder, on every machine.
     Ignore,
-    /// Stop tracking the entry; its files here stay.
+    /// Stop tracking it; its files here stay.
     StopTracking,
+}
+
+impl From<TreeChoice> for Outcome {
+    fn from(choice: TreeChoice) -> Outcome {
+        match choice {
+            TreeChoice::Track => Outcome::Track,
+            TreeChoice::Ignore => Outcome::Ignore,
+            TreeChoice::StopTracking => Outcome::StopTracking,
+        }
+    }
+}
+
+/// Why a folder has no listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unlisted {
+    /// It's there, but can't be read: why.
+    Unreadable(String),
+    /// Anything else, as a sentence: it's gone, or its entry's patterns are wrong.
+    Failed(String),
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
     /// Choices by path, until saved or discarded. New files' choices live with Undecided's.
     pub marks: BTreeMap<HomePath, TreeChoice>,
+    /// Each chosen path as its row said it when chosen.
+    pub chosen: BTreeMap<HomePath, Node>,
+    /// What saving the choices does to the rows and details shown, as the engine works it out;
+    /// cleared when a choice changes. `None` when nothing changes for the path.
+    pub outcomes: BTreeMap<HomePath, Option<Outcome>>,
     /// The row to select once it's shown: in a folder being read (after a save, or going back
     /// up), or among a search's matches as they come in. Cleared once selected, or by a key.
     pub reselect: Option<HomePath>,
     /// Each folder read so far; `None` is home.
     pub listings: BTreeMap<Option<HomePath>, Listing>,
+    /// Folders that can't be read, with why.
+    pub unreadable: BTreeMap<Option<HomePath>, String>,
+    /// What folders hold, looked at for the details; `None` for one that couldn't be.
+    pub insides: BTreeMap<HomePath, Option<Inside>>,
     /// The folder shown, as if cd'd into it; `None` is home.
     pub zoom: Option<HomePath>,
     pub selected: usize,
@@ -43,7 +75,7 @@ pub(crate) struct Tree {
     pub searches: u64,
     /// What files hold, read for the pane and the viewer, by path (or why they couldn't be).
     pub previews: BTreeMap<HomePath, Result<Preview, String>>,
-    /// Files asked for and not answered yet.
+    /// Files and folders asked for and not answered yet.
     pub reading: BTreeSet<HomePath>,
     /// A file `enter` was pressed on before it was read: the viewer opens once it is.
     pub view_when_read: Option<HomePath>,
@@ -52,9 +84,11 @@ pub(crate) struct Tree {
 #[derive(Debug, Clone)]
 pub(crate) struct Filter {
     pub query: String,
+    /// Where typing goes in the query, in characters from its start.
+    pub cursor: usize,
     /// Keys type into the query, and nothing in the list is selected.
     pub typing: bool,
-    /// Matches so far, by path.
+    /// Matches so far, best first (see [`Filter::rank`]).
     pub found: Vec<Node>,
     /// Matches a built-in list leaves out, shown only with everything.
     pub left_out: usize,
@@ -64,7 +98,7 @@ pub(crate) struct Filter {
     pub capped: bool,
     /// The search the matches come from.
     pub generation: u64,
-    /// The row selected when `/` was pressed, selected again when typing is cancelled.
+    /// The row selected when `/` was pressed, selected again when the filter ends.
     pub before: Option<HomePath>,
     /// While editing a kept filter: its query and the row selected, which `esc` brings back.
     pub kept: Option<(String, Option<HomePath>)>,
@@ -77,6 +111,7 @@ impl Filter {
     pub(crate) fn new(before: Option<HomePath>) -> Filter {
         Filter {
             query: String::new(),
+            cursor: 0,
             typing: true,
             found: Vec::new(),
             left_out: 0,
@@ -94,6 +129,83 @@ impl Filter {
         !self.query.trim().is_empty()
     }
 
+    /// Puts `query` in, with the cursor at its end.
+    pub(crate) fn set_query(&mut self, query: String) {
+        self.cursor = query.chars().count();
+        self.query = query;
+    }
+
+    /// The query's text before the cursor, and from it on.
+    pub(crate) fn around_cursor(&self) -> (&str, &str) {
+        let at = self
+            .query
+            .char_indices()
+            .nth(self.cursor)
+            .map_or(self.query.len(), |(at, _)| at);
+        self.query.split_at(at)
+    }
+
+    /// A key of the text box while typing; true when it changed the query.
+    pub(crate) fn edit(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let (before, after) = self.around_cursor();
+        let (before, after) = (before.to_string(), after.to_string());
+        let length = self.query.chars().count();
+        match key.code {
+            // Option-arrows, as themselves or as many terminals send them (alt-b, alt-f).
+            KeyCode::Left if alt => self.cursor = word_start(&before),
+            KeyCode::Char('b') if alt => self.cursor = word_start(&before),
+            KeyCode::Right if alt => self.cursor += word_length(&after),
+            KeyCode::Char('f') if alt => self.cursor += word_length(&after),
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(length),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = length,
+            KeyCode::Char('a') if ctrl => self.cursor = 0,
+            KeyCode::Char('e') if ctrl => self.cursor = length,
+            KeyCode::Backspace if self.cursor > 0 => {
+                let kept: String = before.chars().take(self.cursor - 1).collect();
+                self.query = kept + &after;
+                self.cursor -= 1;
+                return true;
+            }
+            KeyCode::Delete if self.cursor < length => {
+                self.query = before + &after.chars().skip(1).collect::<String>();
+                return true;
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.query = format!("{before}{c}{after}");
+                self.cursor += 1;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Where a match goes among the results, lowest first: a name starting with a word of the
+    /// query, a name holding one, then paths that match by a folder above; nearer before
+    /// deeper; then by path. A home full of apps' own files has many deep matches, and the
+    /// config looked for is nearly always near the top.
+    fn rank(words: &[String], node: &Node) -> (u8, usize, String, HomePath) {
+        let path = node.path.relative().to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let bare = name.trim_start_matches('.');
+        let name_match = if words
+            .iter()
+            .any(|w| name.starts_with(w) || bare.starts_with(w))
+        {
+            0
+        } else if words.iter().any(|w| name.contains(w.as_str())) {
+            1
+        } else {
+            2
+        };
+        let depth = path.matches('/').count();
+        (name_match, depth, path, node.path.clone())
+    }
+
     /// The query's words, lowercase, as matched.
     pub(crate) fn words(&self) -> Vec<String> {
         self.query
@@ -101,6 +213,20 @@ impl Filter {
             .map(str::to_lowercase)
             .collect()
     }
+}
+
+/// Where the word before the cursor starts, in characters.
+fn word_start(before: &str) -> usize {
+    let text = before.trim_end();
+    text.rfind(char::is_whitespace)
+        .map_or(0, |at| text[..at].chars().count() + 1)
+}
+
+/// How far the end of the next word is from the cursor, in characters.
+fn word_length(after: &str) -> usize {
+    let spaces = after.chars().take_while(|c| c.is_whitespace()).count();
+    let word = after.trim_start().chars();
+    spaces + word.take_while(|c| !c.is_whitespace()).count()
 }
 
 /// The search a folder was gone into from, and the folder: on the way back it runs again, so
@@ -112,6 +238,8 @@ pub(crate) struct CameFrom {
     pub from: Option<HomePath>,
     /// The folder gone into, a match: selected again among the results.
     pub folder: HomePath,
+    /// The row selected when the search started, for when it's cleared.
+    pub before: Option<HomePath>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -182,7 +310,7 @@ impl Tree {
         }
     }
 
-    /// Adds a search's matches in path order, keeping the selection on its row: the row to
+    /// Adds a search's matches, best first, keeping the selection on its row: the row to
     /// select again (`reselect`) once it comes in, else the row selected.
     pub(crate) fn add_found(&mut self, nodes: Vec<Node>, left_out: usize) {
         let keep = self
@@ -198,10 +326,12 @@ impl Tree {
             filter.replace = false;
         }
         filter.left_out += left_out;
-        let order = |node: &Node| (node.path.relative().to_lowercase(), node.path.clone());
+        let words = filter.words();
         for node in nodes {
-            let key = order(&node);
-            let at = filter.found.partition_point(|other| order(other) < key);
+            let rank = Filter::rank(&words, &node);
+            let at = filter
+                .found
+                .partition_point(|other| Filter::rank(&words, other) < rank);
             filter.found.insert(at, node);
         }
         let Some(path) = keep else {
@@ -215,24 +345,79 @@ impl Tree {
         }
     }
 
-    /// The closest folder above `path` chosen to track or ignore, and that choice: what
-    /// `path` gets with it.
+    /// The closest folder above `path` with a choice, and that choice.
     pub(crate) fn implied(&self, path: &HomePath) -> Option<(&HomePath, TreeChoice)> {
         self.marks
             .iter()
-            .filter(|(folder, choice)| {
-                folder.contains(path) && **choice != TreeChoice::StopTracking
-            })
+            .filter(|(folder, _)| folder.contains(path))
             .max_by_key(|(folder, _)| folder.relative().len())
             .map(|(folder, choice)| (folder, *choice))
     }
 
-    /// Choices made at or below `folder`, itself excluded.
-    pub(crate) fn chosen_inside(&self, folder: &HomePath) -> usize {
-        self.marks
+    /// Chooses for a row, or takes its choice back (`None`). Choices inside it that no longer
+    /// mean anything go: an exception to nothing, or an ignore in a folder not tracked.
+    pub(crate) fn choose(&mut self, node: &Node, choice: Option<TreeChoice>) {
+        match choice {
+            Some(choice) => {
+                self.marks.insert(node.path.clone(), choice);
+                self.chosen.insert(node.path.clone(), node.clone());
+            }
+            None => {
+                self.marks.remove(&node.path);
+            }
+        }
+        let inside: Vec<HomePath> = self
+            .marks
             .keys()
-            .filter(|path| folder.contains(path))
-            .count()
+            .filter(|path| node.path.contains(path))
+            .cloned()
+            .collect();
+        for path in inside {
+            let above = self.implied(&path).map(|(folder, choice)| {
+                let entry = self.chosen.get(folder).map(|node| node.membership);
+                (choice, entry == Some(Membership::Entry))
+            });
+            let Some(node) = self.chosen.get(&path) else {
+                continue;
+            };
+            let taken = matches!(node.membership, Membership::Entry | Membership::Taken);
+            let means_something = match (self.marks[&path], above) {
+                // The entry goes with everything in it.
+                (_, Some((TreeChoice::StopTracking, true))) => false,
+                (TreeChoice::Track, Some((TreeChoice::Track, _)) | None) => !taken,
+                (TreeChoice::Ignore, Some((TreeChoice::Track, _))) => true,
+                (TreeChoice::Ignore, _) => node.entry.is_some(),
+                _ => true,
+            };
+            if !means_something {
+                self.marks.remove(&path);
+            }
+        }
+        self.chosen.retain(|path, _| self.marks.contains_key(path));
+        self.outcomes.clear();
+    }
+
+    /// Drops every choice.
+    pub(crate) fn unchoose_all(&mut self) {
+        self.marks.clear();
+        self.chosen.clear();
+        self.outcomes.clear();
+    }
+
+    /// The choices, as the engine takes them.
+    pub(crate) fn choices(&self) -> PathChoices {
+        let with = |wanted: TreeChoice| {
+            self.marks
+                .iter()
+                .filter(|(_, choice)| **choice == wanted)
+                .map(|(path, _)| path.clone())
+                .collect()
+        };
+        PathChoices {
+            tracks: with(TreeChoice::Track),
+            ignores: with(TreeChoice::Ignore),
+            untracks: with(TreeChoice::StopTracking),
+        }
     }
 
     /// Shows or hides what's hidden, keeping the selection on its path; when that row hides,

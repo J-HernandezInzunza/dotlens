@@ -23,6 +23,12 @@ pub(crate) struct Palette {
     pub error: Color,
     pub info: Color,
     pub mark: Color,
+    /// A folder dotlens has a recipe for: told apart from gray, quieter than an outcome.
+    pub recipe: Color,
+    /// Some of a folder is tracked: `fresh`'s green, a step quieter.
+    pub partly: Color,
+    /// What the user ignores: a choice of theirs, quieter than a loss.
+    pub ignored: Color,
 }
 
 impl Palette {
@@ -55,6 +61,9 @@ impl Palette {
                 error: LightRed,
                 info: LightCyan,
                 mark: LightYellow,
+                recipe: Cyan,
+                partly: Green,
+                ignored: Red,
             },
             Theme::Light => Palette {
                 border: DarkGray,
@@ -73,6 +82,9 @@ impl Palette {
                 error: Red,
                 info: Cyan,
                 mark: Yellow,
+                recipe: Cyan,
+                partly: Green,
+                ignored: LightRed,
             },
         }
     }

@@ -8,8 +8,8 @@ use dotlens_core::secrets::Finding;
 use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
 use dotlens_core::{
     AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, Found, HomePath, Hunk,
-    LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Mode, Node, NodeKind, NodeStatus,
-    Overview, Preview, RepoState, Row, Side, State,
+    Inside, LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Membership, Mode, Node, NodeKind,
+    NodeStatus, Outcome, Overview, PathChoices, Preview, RepoState, Row, Side, State,
 };
 
 use crate::app::{Data, Settings};
@@ -331,30 +331,33 @@ fn node(
     entry: Option<&str>,
     recipe: Option<&str>,
 ) -> Node {
+    let membership = match status {
+        NodeStatus::Tracked | NodeStatus::New if entry.is_some() => Membership::Taken,
+        NodeStatus::Tracked | NodeStatus::New => Membership::Entry,
+        NodeStatus::HasTracked if recipe.is_some() => Membership::Entry,
+        NodeStatus::HasTracked => Membership::HoldsTaken,
+        NodeStatus::Ignored => Membership::Ignored,
+        NodeStatus::LeftOut { .. } | NodeStatus::NotTracked => Membership::Outside,
+    };
     Node {
         path: path(path_),
         kind,
         hidden: matches!(status, NodeStatus::LeftOut { .. }),
         status,
+        membership,
         entry: entry.map(path),
         recipe: recipe.map(str::to_string),
+        recommended: false,
         why_hidden: None,
         script: false,
+        too_large: None,
+        link_to: None,
     }
 }
 
-fn left_out(reason: &str) -> NodeStatus {
+fn left_out(label: &str) -> NodeStatus {
     NodeStatus::LeftOut {
-        reason: reason.to_string(),
-        own_folder: false,
-    }
-}
-
-/// Left out by the list of the app whose folder holds it.
-fn own_left_out(reason: &str) -> NodeStatus {
-    NodeStatus::LeftOut {
-        reason: reason.to_string(),
-        own_folder: true,
+        label: label.to_string(),
     }
 }
 
@@ -374,12 +377,12 @@ pub(crate) fn home() -> Listing {
             node("~/.cargo", Folder, NotTracked, None, None),
             "toolchain",
         ),
-        node("~/.claude", Folder, Tracked, None, Some("claude")),
-        node("~/.config", Folder, HoldsTracked, None, None),
+        node("~/.claude", Folder, HasTracked, None, Some("claude")),
+        node("~/.config", Folder, HasTracked, None, None),
         node("~/.gitconfig", File, Tracked, None, None),
         node("~/.npmrc", File, Tracked, None, None),
-        node("~/.ssh", Folder, left_out("SSH keys"), None, None),
-        node("~/.Trash", Folder, left_out("Trash"), None, None),
+        node("~/.ssh", Folder, left_out("app data"), None, None),
+        node("~/.Trash", Folder, left_out("trash"), None, None),
         node("~/.zshrc", File, Tracked, None, None),
         hidden(
             node("~/.zshrc.orig", File, NotTracked, None, None),
@@ -398,23 +401,26 @@ pub(crate) fn claude() -> Listing {
         node(
             "~/.claude/.credentials.json",
             File,
-            own_left_out("Claude Code"),
+            left_out("secret"),
             entry,
             None,
         ),
         node(
             "~/.claude/.DS_Store",
             File,
-            left_out("Logs, caches and runtime files"),
+            left_out("log or cache"),
             entry,
             None,
         ),
-        node("~/.claude/CLAUDE.md", File, Included, entry, None),
-        node("~/.claude/commands", Folder, Suggested, entry, None),
-        node("~/.claude/settings.json", File, Included, entry, None),
+        node("~/.claude/CLAUDE.md", File, Tracked, entry, None),
+        node("~/.claude/commands", Folder, NotTracked, entry, None),
+        node("~/.claude/settings.json", File, Tracked, entry, None),
         node("~/.claude/skills", Folder, NotTracked, entry, None),
-        node("~/.claude/statusline.sh", File, Included, entry, None),
+        node("~/.claude/statusline.sh", File, Tracked, entry, None),
     ];
+    for k in [2, 3, 4, 6] {
+        nodes[k].recommended = true;
+    }
     nodes[6].script = true;
     Listing { count: 5, nodes }
 }
@@ -456,6 +462,41 @@ pub(crate) fn listing(dir: Option<&str>) -> Option<Listing> {
         Some("~/.config/herdr") => herdr(),
         Some(_) => return None,
     })
+}
+
+/// What a folder of the scenario's holds, as the engine looks at it: of its top alone.
+pub(crate) fn inside(at: &HomePath) -> Inside {
+    let mut nodes = listing(Some(&at.to_string())).map_or(Vec::new(), |listing| listing.nodes);
+    nodes.retain(|node| match node.status {
+        NodeStatus::NotTracked => node.recommended || node.script,
+        NodeStatus::LeftOut { .. } => false,
+        _ => true,
+    });
+    nodes.sort_by_key(|node| node.status == NodeStatus::NotTracked);
+    Inside {
+        nodes,
+        ..Inside::default()
+    }
+}
+
+/// What saving `choices` does to `node`, as the engine works it out for the scenario, where
+/// folders are tracked and ignored whole.
+pub(crate) fn outcome(choices: &PathChoices, node: &Node) -> Option<Outcome> {
+    let holds = |paths: &[HomePath]| {
+        paths
+            .iter()
+            .any(|path| *path == node.path || path.contains(&node.path))
+    };
+    let tracked = node.status == NodeStatus::Tracked;
+    match node.status {
+        NodeStatus::LeftOut { .. } => None,
+        _ if choices.ignores.contains(&node.path) => Some(Outcome::Ignore),
+        _ if holds(&choices.tracks) => (!tracked).then_some(Outcome::Track),
+        _ if holds(&choices.untracks) || (tracked && holds(&choices.ignores)) => {
+            Some(Outcome::StopTracking)
+        }
+        _ => holds(&choices.ignores).then_some(Outcome::Ignore),
+    }
 }
 
 /// What the scenario's files hold, as the engine previews them.
@@ -527,7 +568,7 @@ pub(crate) fn config() -> Listing {
     Listing {
         count: 3,
         nodes: vec![
-            node("~/.config/gh", Folder, HoldsTracked, None, None),
+            node("~/.config/gh", Folder, HasTracked, None, None),
             node("~/.config/herdr", Folder, Tracked, None, None),
             node("~/.config/starship.toml", File, Tracked, None, None),
         ],
@@ -539,11 +580,14 @@ pub(crate) fn herdr() -> Listing {
     use NodeKind::{File, Folder};
     use NodeStatus::*;
     let entry = Some("~/.config/herdr");
+    let mut themes = node("~/.config/herdr/themes", Folder, NotTracked, entry, None);
+    // Only new files in it.
+    themes.membership = Membership::Taken;
     Listing {
         count: 2,
         nodes: vec![
-            node("~/.config/herdr/keys.toml", File, Included, entry, None),
-            node("~/.config/herdr/themes", Folder, Included, entry, None),
+            node("~/.config/herdr/keys.toml", File, New, entry, None),
+            themes,
         ],
     }
 }
