@@ -27,6 +27,8 @@ pub(crate) struct Palette {
     pub recipe: Color,
     /// Some of a folder is tracked: `fresh`'s green, a step quieter.
     pub partly: Color,
+    /// What the user ignores: a choice of theirs, quieter than a loss.
+    pub ignored: Color,
 }
 
 impl Palette {
@@ -61,6 +63,7 @@ impl Palette {
                 mark: LightYellow,
                 recipe: Cyan,
                 partly: Green,
+                ignored: Red,
             },
             Theme::Light => Palette {
                 border: DarkGray,
@@ -81,6 +84,7 @@ impl Palette {
                 mark: Yellow,
                 recipe: Cyan,
                 partly: Green,
+                ignored: LightRed,
             },
         }
     }

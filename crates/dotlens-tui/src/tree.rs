@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotlens_core::{HomePath, Listing, Node, NodeKind, NodeStatus, Preview};
+use dotlens_core::{
+    HomePath, Inside, Listing, Membership, Node, NodeKind, NodeStatus, Outcome, PathChoices,
+    Preview,
+};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
@@ -15,19 +18,47 @@ pub(crate) enum TreeChoice {
     Track,
     /// Leave it out of its tracked folder, on every machine.
     Ignore,
-    /// Stop tracking the entry; its files here stay.
+    /// Stop tracking it; its files here stay.
     StopTracking,
+}
+
+impl From<TreeChoice> for Outcome {
+    fn from(choice: TreeChoice) -> Outcome {
+        match choice {
+            TreeChoice::Track => Outcome::Track,
+            TreeChoice::Ignore => Outcome::Ignore,
+            TreeChoice::StopTracking => Outcome::StopTracking,
+        }
+    }
+}
+
+/// Why a folder has no listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unlisted {
+    /// It's there, but can't be read: why.
+    Unreadable(String),
+    /// Anything else, as a sentence: it's gone, or its entry's patterns are wrong.
+    Failed(String),
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
     /// Choices by path, until saved or discarded. New files' choices live with Undecided's.
     pub marks: BTreeMap<HomePath, TreeChoice>,
+    /// Each chosen path as its row said it when chosen.
+    pub chosen: BTreeMap<HomePath, Node>,
+    /// What saving the choices does to the rows and details shown, as the engine works it out;
+    /// cleared when a choice changes. `None` when nothing changes for the path.
+    pub outcomes: BTreeMap<HomePath, Option<Outcome>>,
     /// The row to select once it's shown: in a folder being read (after a save, or going back
     /// up), or among a search's matches as they come in. Cleared once selected, or by a key.
     pub reselect: Option<HomePath>,
     /// Each folder read so far; `None` is home.
     pub listings: BTreeMap<Option<HomePath>, Listing>,
+    /// Folders that can't be read, with why.
+    pub unreadable: BTreeMap<Option<HomePath>, String>,
+    /// What folders hold, looked at for the details; `None` for one that couldn't be.
+    pub insides: BTreeMap<HomePath, Option<Inside>>,
     /// The folder shown, as if cd'd into it; `None` is home.
     pub zoom: Option<HomePath>,
     pub selected: usize,
@@ -44,7 +75,7 @@ pub(crate) struct Tree {
     pub searches: u64,
     /// What files hold, read for the pane and the viewer, by path (or why they couldn't be).
     pub previews: BTreeMap<HomePath, Result<Preview, String>>,
-    /// Files asked for and not answered yet.
+    /// Files and folders asked for and not answered yet.
     pub reading: BTreeSet<HomePath>,
     /// A file `enter` was pressed on before it was read: the viewer opens once it is.
     pub view_when_read: Option<HomePath>,
@@ -314,24 +345,79 @@ impl Tree {
         }
     }
 
-    /// The closest folder above `path` chosen to track or ignore, and that choice: what
-    /// `path` gets with it.
+    /// The closest folder above `path` with a choice, and that choice.
     pub(crate) fn implied(&self, path: &HomePath) -> Option<(&HomePath, TreeChoice)> {
         self.marks
             .iter()
-            .filter(|(folder, choice)| {
-                folder.contains(path) && **choice != TreeChoice::StopTracking
-            })
+            .filter(|(folder, _)| folder.contains(path))
             .max_by_key(|(folder, _)| folder.relative().len())
             .map(|(folder, choice)| (folder, *choice))
     }
 
-    /// Choices made at or below `folder`, itself excluded.
-    pub(crate) fn chosen_inside(&self, folder: &HomePath) -> usize {
-        self.marks
+    /// Chooses for a row, or takes its choice back (`None`). Choices inside it that no longer
+    /// mean anything go: an exception to nothing, or an ignore in a folder not tracked.
+    pub(crate) fn choose(&mut self, node: &Node, choice: Option<TreeChoice>) {
+        match choice {
+            Some(choice) => {
+                self.marks.insert(node.path.clone(), choice);
+                self.chosen.insert(node.path.clone(), node.clone());
+            }
+            None => {
+                self.marks.remove(&node.path);
+            }
+        }
+        let inside: Vec<HomePath> = self
+            .marks
             .keys()
-            .filter(|path| folder.contains(path))
-            .count()
+            .filter(|path| node.path.contains(path))
+            .cloned()
+            .collect();
+        for path in inside {
+            let above = self.implied(&path).map(|(folder, choice)| {
+                let entry = self.chosen.get(folder).map(|node| node.membership);
+                (choice, entry == Some(Membership::Entry))
+            });
+            let Some(node) = self.chosen.get(&path) else {
+                continue;
+            };
+            let taken = matches!(node.membership, Membership::Entry | Membership::Taken);
+            let means_something = match (self.marks[&path], above) {
+                // The entry goes with everything in it.
+                (_, Some((TreeChoice::StopTracking, true))) => false,
+                (TreeChoice::Track, Some((TreeChoice::Track, _)) | None) => !taken,
+                (TreeChoice::Ignore, Some((TreeChoice::Track, _))) => true,
+                (TreeChoice::Ignore, _) => node.entry.is_some(),
+                _ => true,
+            };
+            if !means_something {
+                self.marks.remove(&path);
+            }
+        }
+        self.chosen.retain(|path, _| self.marks.contains_key(path));
+        self.outcomes.clear();
+    }
+
+    /// Drops every choice.
+    pub(crate) fn unchoose_all(&mut self) {
+        self.marks.clear();
+        self.chosen.clear();
+        self.outcomes.clear();
+    }
+
+    /// The choices, as the engine takes them.
+    pub(crate) fn choices(&self) -> PathChoices {
+        let with = |wanted: TreeChoice| {
+            self.marks
+                .iter()
+                .filter(|(_, choice)| **choice == wanted)
+                .map(|(path, _)| path.clone())
+                .collect()
+        };
+        PathChoices {
+            tracks: with(TreeChoice::Track),
+            ignores: with(TreeChoice::Ignore),
+            untracks: with(TreeChoice::StopTracking),
+        }
     }
 
     /// Shows or hides what's hidden, keeping the selection on its path; when that row hides,

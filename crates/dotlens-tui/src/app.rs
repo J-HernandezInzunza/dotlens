@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
-    Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, Found, HomePath,
-    LeftOutEntry, Listing, MergeView, Overview, Pick, Preview, ProfileName, PushView, RepoState,
-    RestoreView, Row, SearchEnd, State, Theme, TrackWarning, UndoView,
+    Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, Found, HomePath, Inside,
+    LeftOutEntry, Listing, Membership, MergeView, Node, NodeStatus, Outcome, Overview, PathChoices,
+    Pick, Preview, ProfileName, PushView, RepoState, RestoreView, Row, SearchEnd, State, Theme,
+    TooLarge, TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -17,7 +18,7 @@ use crate::layout;
 use crate::pane;
 use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
-use crate::tree::{CameFrom, Filter, Tree, TreeChoice};
+use crate::tree::{CameFrom, Filter, Tree, TreeChoice, Unlisted};
 
 /// A listed file as the screen shows it, to tell what a refresh changed.
 #[derive(Debug, PartialEq)]
@@ -154,7 +155,17 @@ pub(crate) enum Msg {
     /// The engine's listing of a folder (home when `None`), or why it couldn't be read.
     Listed {
         dir: Option<HomePath>,
-        listing: Result<Listing, String>,
+        listing: Result<Listing, Unlisted>,
+    },
+    /// What a folder holds, for its details.
+    Looked {
+        path: HomePath,
+        inside: Result<Inside, String>,
+    },
+    /// What saving the tree's choices does to each path asked about, or why they can't be saved.
+    Weighed {
+        choices: PathChoices,
+        outcomes: Result<Vec<(HomePath, Option<Outcome>)>, String>,
     },
     /// Matches a search found in one more folder.
     Found {
@@ -304,6 +315,13 @@ pub(crate) enum Request {
     StopSearch,
     /// What a file holds, for the pane and the viewer.
     Preview(HomePath),
+    /// What a folder holds, for its details.
+    Look(HomePath),
+    /// What saving `choices` does to each of `nodes`.
+    Weigh {
+        choices: PathChoices,
+        nodes: Vec<Node>,
+    },
     Plan(Write),
     /// Merge a conflict with git alone; a plan if git can, else the question about the tool.
     Merge(String),
@@ -436,13 +454,21 @@ impl App {
             }
             Msg::Searched { generation, end } => self.searched(generation, end),
             Msg::Previewed { path, preview } => self.previewed(path, preview),
+            Msg::Looked { path, inside } => {
+                if let Some(tree) = &mut self.tree {
+                    tree.reading.remove(&path);
+                    // One that can't be read says so when it's gone into.
+                    tree.insides.insert(path, inside.ok());
+                }
+            }
+            Msg::Weighed { choices, outcomes } => self.weighed(&choices, outcomes),
             Msg::Planned(planned) => self.planned(planned),
             Msg::Applied { data, notice } => {
                 // A save took the tree's choices with it.
                 if notice.kind == NoticeKind::Done
                     && let Some(tree) = &mut self.tree
                 {
-                    tree.marks.clear();
+                    tree.unchoose_all();
                 }
                 self.notice = Some(notice);
                 if let Some(data) = data {
@@ -474,22 +500,92 @@ impl App {
         }
         self.settle();
         self.read_selected();
+        self.weigh_shown();
     }
 
-    /// Asks for what the tree's selected file holds, for the pane, unless it's read already.
+    /// Asks for what the tree's selected file or folder holds, for the pane, unless it's read
+    /// already.
     fn read_selected(&mut self) {
         let Some(tree) = &mut self.tree else {
             return;
         };
-        let Some(path) = tree
-            .selected_row()
-            .filter(|row| row.readable())
-            .map(|row| row.node.path.clone())
-        else {
+        let Some(row) = tree.selected_row() else {
             return;
         };
-        if !tree.previews.contains_key(&path) && tree.reading.insert(path.clone()) {
-            self.requests.push(Request::Preview(path));
+        let path = row.node.path.clone();
+        let (read, request) = if row.opens() {
+            (
+                tree.insides.contains_key(&path),
+                Request::Look(path.clone()),
+            )
+        } else if row.readable() {
+            (
+                tree.previews.contains_key(&path),
+                Request::Preview(path.clone()),
+            )
+        } else {
+            return;
+        };
+        if !read && tree.reading.insert(path) {
+            self.requests.push(request);
+        }
+    }
+
+    /// Asks what saving the tree's choices does to the rows on screen and to what the details
+    /// list, for those not known yet.
+    fn weigh_shown(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if tree.marks.is_empty() {
+            return;
+        }
+        let height = layout::tree(self.area).map_or(0, |areas| areas.list.height as usize);
+        let rows = tree.rows();
+        let selected = tree.selected_row().map(|row| row.node.path.clone());
+        let inside = selected
+            .and_then(|path| tree.insides.get(&path))
+            .and_then(Option::as_ref);
+        let nodes: Vec<Node> = rows
+            .iter()
+            .skip(tree.offset)
+            .take(height)
+            .map(|row| row.node)
+            .chain(inside.iter().flat_map(|inside| &inside.nodes))
+            .filter(|node| !tree.outcomes.contains_key(&node.path))
+            .cloned()
+            .collect();
+        if nodes.is_empty() {
+            return;
+        }
+        // Until the answer comes, nothing is known to change, and nothing is asked twice.
+        for node in &nodes {
+            tree.outcomes.insert(node.path.clone(), None);
+        }
+        self.requests.push(Request::Weigh {
+            choices: tree.choices(),
+            nodes,
+        });
+    }
+
+    fn weighed(
+        &mut self,
+        choices: &PathChoices,
+        outcomes: Result<Vec<(HomePath, Option<Outcome>)>, String>,
+    ) {
+        let Some(tree) = self.tree.as_mut().filter(|tree| tree.choices() == *choices) else {
+            return;
+        };
+        match outcomes {
+            Ok(outcomes) => tree.outcomes.extend(outcomes),
+            // Saving would say the same.
+            Err(err) => {
+                self.notice = Some(Notice {
+                    kind: NoticeKind::Error,
+                    text: err,
+                    warning: None,
+                });
+            }
         }
     }
 
@@ -726,10 +822,14 @@ impl App {
         // The tree reads its folders again: their statuses may have changed.
         if let Some(tree) = &mut self.tree {
             tree.reselect = tree.selected_row().map(|row| row.node.path.clone());
-            let dirs: Vec<Option<HomePath>> = tree.listings.keys().cloned().collect();
+            let mut dirs: BTreeSet<Option<HomePath>> = tree.listings.keys().cloned().collect();
+            dirs.extend(tree.unreadable.keys().cloned());
             tree.listings.clear();
+            tree.unreadable.clear();
             // Files may have changed too: read again when shown.
             tree.previews.clear();
+            tree.insides.clear();
+            tree.outcomes.clear();
             tree.reading.clear();
             self.requests.extend(dirs.into_iter().map(Request::List));
         }
@@ -845,7 +945,7 @@ impl App {
         std::mem::take(&mut self.requests)
     }
 
-    fn listed(&mut self, dir: Option<HomePath>, listing: Result<Listing, String>) {
+    fn listed(&mut self, dir: Option<HomePath>, listing: Result<Listing, Unlisted>) {
         let Some(tree) = &mut self.tree else {
             return;
         };
@@ -864,8 +964,12 @@ impl App {
                     }
                 }
             }
-            Err(err) => {
-                // The folder shown can't be read: up onto it, reading that folder if it must;
+            // The list says so, in place of its rows.
+            Err(Unlisted::Unreadable(why)) => {
+                tree.unreadable.insert(dir, why);
+            }
+            Err(Unlisted::Failed(err)) => {
+                // The folder shown can't be listed: up onto it, reading that folder if it must;
                 // a filter searches from there.
                 if let Some(left) = dir.filter(|dir| tree.zoom.as_ref() == Some(dir)) {
                     tree.came_from = None;
@@ -1169,7 +1273,7 @@ impl App {
         tree.zoom = folder.clone();
         tree.selected = 0;
         tree.offset = 0;
-        if tree.listings.contains_key(&folder) {
+        if tree.listings.contains_key(&folder) || tree.unreadable.contains_key(&folder) {
             if let Some(path) = &select {
                 tree.select_path(path);
             }
@@ -1471,15 +1575,6 @@ impl App {
     }
 
     /// Every file waiting in Undecided: new ones, then suggested folders' files.
-    /// A new file its folder's lists take: it waits in Capture, not for a decision.
-    pub(crate) fn waits_in_capture(&self, path: &HomePath) -> bool {
-        self.data
-            .overview
-            .capture
-            .iter()
-            .any(|row| row.file.path == *path)
-    }
-
     fn undecided_files(&self) -> Vec<HomePath> {
         let new = self
             .data
@@ -1659,7 +1754,7 @@ impl App {
         let n = self.unsaved();
         self.choices.clear();
         if let Some(tree) = &mut self.tree {
-            tree.marks.clear();
+            tree.unchoose_all();
         }
         self.info(&format!("Discarded {}.", plans::count(n, "choice")));
     }
@@ -1673,50 +1768,47 @@ impl App {
         let Some(row) = tree.selected_row() else {
             return;
         };
-        let node = row.node;
-        let path = node.path.clone();
-        if self.is_new(&path) {
-            let next = match (set, self.choices.get(&path)) {
-                (Some(TreeChoice::Track), _) => Some(Choice::Track),
-                (Some(TreeChoice::Ignore), _) => Some(Choice::Ignore),
-                (Some(TreeChoice::StopTracking), _) => return,
-                (None, None) => Some(Choice::Track),
-                (None, Some(Choice::Track)) => Some(Choice::Ignore),
-                (None, Some(Choice::Ignore)) => None,
-            };
-            match next {
-                Some(choice) => self.choices.insert(path, choice),
-                None => self.choices.remove(&path),
-            };
-            return;
-        }
-        let options = match tree_options(tree, node) {
+        let node = row.node.clone();
+        let is_new = self.is_new(&node.path);
+        // A new file's choice is the Undecided panel's too.
+        let options = if is_new && node.too_large.is_none() {
+            Ok(vec![TreeChoice::Track, TreeChoice::Ignore])
+        } else {
+            tree_options(tree, &node)
+        };
+        let options = match options {
             Ok(options) => options,
             Err(why) => return self.info(&why),
         };
-        let current = tree.marks.get(&path).copied();
+        let current = if is_new {
+            self.choices.get(&node.path).map(|choice| match choice {
+                Choice::Track => TreeChoice::Track,
+                Choice::Ignore => TreeChoice::Ignore,
+            })
+        } else {
+            tree.marks.get(&node.path).copied()
+        };
         let next = match set {
             Some(choice) if options.contains(&choice) => Some(choice),
             Some(_) => {
-                let what = options
-                    .iter()
-                    .map(|o| choice_word(*o, node))
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                return self.info(&format!("For {path}, space chooses {what}."));
+                let words: Vec<&str> = options.iter().map(|o| choice_word(*o)).collect();
+                let what = words.join(" or ");
+                return self.info(&format!("For {}, space chooses {what}.", node.path));
             }
             None => match current.and_then(|c| options.iter().position(|o| *o == c)) {
                 None => options.first().copied(),
                 Some(at) => options.get(at + 1).copied(),
             },
         };
-        let Some(tree) = &mut self.tree else {
-            return;
-        };
-        match next {
-            Some(choice) => tree.marks.insert(path, choice),
-            None => tree.marks.remove(&path),
-        };
+        if is_new {
+            match next {
+                Some(TreeChoice::Track) => self.choices.insert(node.path, Choice::Track),
+                Some(_) => self.choices.insert(node.path, Choice::Ignore),
+                None => self.choices.remove(&node.path),
+            };
+        } else if let Some(tree) = &mut self.tree {
+            tree.choose(&node, next);
+        }
     }
 
     /// Asks git to merge the selected conflict, when its two sides can be merged.
@@ -2245,45 +2337,73 @@ impl App {
 }
 
 /// The choices `space` cycles through on a tree row, in order, or why the row can't be chosen.
-pub(crate) fn tree_options(
-    tree: &Tree,
-    node: &dotlens_core::Node,
-) -> Result<Vec<TreeChoice>, String> {
-    use dotlens_core::NodeStatus;
+pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, String> {
     let path = &node.path;
-    // Under a folder chosen to ignore, a row can stay: as an exception.
-    let under_ignore = matches!(tree.implied(path), Some((_, TreeChoice::Ignore)));
-    Ok(match &node.status {
-        NodeStatus::LeftOut { reason, .. } => {
-            return Err(format!("dotlens always leaves {path} out: {reason}."));
-        }
-        NodeStatus::HoldsTracked => {
-            return Err(format!(
-                "{path} holds tracked entries: choose what's inside it."
-            ));
-        }
-        _ if under_ignore => vec![TreeChoice::Track],
-        NodeStatus::Tracked => vec![TreeChoice::StopTracking],
-        NodeStatus::Included | NodeStatus::OptedIn | NodeStatus::Exception => {
+    if matches!(node.status, NodeStatus::LeftOut { .. }) {
+        return Err(format!("dotlens never tracks {path}."));
+    }
+    if node.membership == Membership::HoldsTaken {
+        return Err(format!(
+            "{path} holds tracked entries: choose what's inside it."
+        ));
+    }
+    let implied = tree.implied(path);
+    if let Some((folder, TreeChoice::StopTracking)) = implied
+        && tree
+            .chosen
+            .get(folder)
+            .is_some_and(|node| node.membership == Membership::Entry)
+    {
+        return Err(format!(
+            "{path} goes with {folder}/, which you chose to stop tracking."
+        ));
+    }
+    // Under a folder chosen to ignore or stop tracking, a row can stay; under one chosen to
+    // track, one that comes with it can be left out.
+    let kept = matches!(
+        implied,
+        Some((_, TreeChoice::Ignore | TreeChoice::StopTracking))
+    );
+    let comes_along = matches!(implied, Some((_, TreeChoice::Track)))
+        && tree.outcomes.get(path).copied().flatten() == Some(Outcome::Track);
+    if let Some(too_large) = node.too_large {
+        return match node.membership {
+            Membership::Taken if !kept => Ok(vec![TreeChoice::Ignore]),
+            _ => Err(too_large_said(too_large)),
+        };
+    }
+    let has_tracked = matches!(node.status, NodeStatus::Tracked | NodeStatus::HasTracked);
+    Ok(match node.membership {
+        _ if kept => vec![TreeChoice::Track],
+        _ if comes_along => vec![TreeChoice::Ignore],
+        Membership::Entry => vec![TreeChoice::StopTracking],
+        Membership::Taken if has_tracked => vec![TreeChoice::StopTracking],
+        Membership::Taken => vec![TreeChoice::Ignore],
+        Membership::Ignored => vec![TreeChoice::Track],
+        _ if tree.marks.get(path) == Some(&TreeChoice::Ignore) && node.entry.is_none() => {
             vec![TreeChoice::Ignore]
         }
-        NodeStatus::Ignored => vec![TreeChoice::Track],
-        NodeStatus::Suggested => vec![TreeChoice::Track, TreeChoice::Ignore],
-        NodeStatus::NotTracked if node.entry.is_some() => {
-            vec![TreeChoice::Track, TreeChoice::Ignore]
-        }
-        NodeStatus::NotTracked => vec![TreeChoice::Track],
+        _ if node.entry.is_some() => vec![TreeChoice::Track, TreeChoice::Ignore],
+        _ => vec![TreeChoice::Track],
     })
 }
 
-/// A choice as the row's cycle names it.
-pub(crate) fn choice_word(choice: TreeChoice, node: &dotlens_core::Node) -> &'static str {
-    match (choice, &node.status) {
-        (TreeChoice::Track, dotlens_core::NodeStatus::Ignored) => "stop ignoring",
-        (TreeChoice::Track, _) => "track",
-        (TreeChoice::Ignore, _) => "ignore",
-        (TreeChoice::StopTracking, _) => "stop tracking",
+/// A choice in words.
+pub(crate) fn choice_word(choice: TreeChoice) -> &'static str {
+    match choice {
+        TreeChoice::Track => "track",
+        TreeChoice::Ignore => "ignore",
+        TreeChoice::StopTracking => "stop tracking",
     }
+}
+
+/// Why a file is too large to track, and what raises the limit.
+pub(crate) fn too_large_said(TooLarge { bytes, limit }: TooLarge) -> String {
+    format!(
+        "Too large to track: {} KiB, the limit is {} KiB. max_file_kib in dotlens.toml raises it.",
+        bytes.div_ceil(1024),
+        limit / 1024
+    )
 }
 
 /// The row's default action in its panel deletes a file: here (an apply of a file deleted

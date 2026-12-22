@@ -690,7 +690,7 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     }
 }
 
-mod tree;
+pub(crate) mod tree;
 
 #[cfg(test)]
 pub(crate) mod tests;

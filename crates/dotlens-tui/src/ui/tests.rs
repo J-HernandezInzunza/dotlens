@@ -421,14 +421,13 @@ fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
             .clone()
     };
     select(&mut app, "~/.claude/CLAUDE.md");
-    key(&mut app, 'i');
+    key(&mut app, ' ');
     let claude_md = find(&rows(&app), "CLAUDE.md ");
-    assert!(claude_md.contains("→ ignore"), "{claude_md}");
+    assert!(claude_md.contains("→ stop tracking"), "{claude_md}");
     let (_, lines) = super::tree::details(&app, 40);
     let details: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let details = details.join("\n");
-    assert!(details.starts_with("Chosen: ignore."), "{details}");
-    assert!(details.contains("space: ignore · nothing"), "{details}");
+    assert!(details.starts_with("Saving stops tracking"), "{details}");
 
     back(&mut app);
     select(&mut app, "~/.npmrc");
@@ -443,114 +442,36 @@ fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
 }
 
 #[test]
-fn hidden_rows_say_why_and_an_apps_own_list_isnt_named_in_its_folder() {
+fn a_folders_details_put_labels_at_the_right_edge_and_cut_the_name_first() {
     let mut app = tree_with_claude_open(100, 30);
-    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
-    let rows = |app: &App| -> Vec<String> {
-        let terminal = screen(app, 100, 30);
-        (0..30)
-            .map(|y| text_row(&terminal, y).chars().take(54).collect())
-            .collect()
-    };
-    let find = |rows: &[String], needle: &str| {
-        rows.iter()
-            .find(|r| r.contains(needle))
-            .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
-            .trim_end_matches([' ', '│'])
-            .to_string()
-    };
-    let credentials = find(&rows(&app), ".credentials.json");
-    assert!(credentials.ends_with(" left out"), "{credentials}");
-    assert!(!credentials.contains("Claude Code"), "{credentials}");
-    app.tree
-        .as_mut()
-        .unwrap()
-        .select_path(&fixture::path("~/.claude/.credentials.json"));
-    let (_, lines) = super::tree::details(&app, 40);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    assert!(
-        text.join(" ").contains("Claude Code"),
-        "the details name the list"
-    );
-
     back(&mut app);
-    let home = rows(&app);
-    assert!(find(&home, ".zshrc.orig").ends_with("backup copy · not tracked"));
-    assert!(find(&home, ".cargo/").ends_with("toolchain · not tracked"));
-    assert!(
-        find(&home, ".ssh/").ends_with("SSH keys · left out"),
-        "home's own lists still say which"
-    );
-    app.tree
-        .as_mut()
-        .unwrap()
-        .select_path(&fixture::path("~/.zshrc.orig"));
-    let (_, lines) = super::tree::details(&app, 40);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    let text = text.join(" ");
-    assert!(
-        text.contains("Hidden until you press . : a backup copy is rarely config."),
-        "{text}"
-    );
-}
-
-#[test]
-fn a_folders_children_put_their_outcome_at_the_right_and_count_what_is_hidden() {
-    let mut app = tree_with_claude_open(100, 30);
-    // Back home, onto ~/.claude, its listing read.
-    back(&mut app);
-    let children = |app: &App| -> Vec<String> {
-        let (_, lines) = super::tree::details(app, 40);
-        lines
-            .iter()
-            .map(|l| l.to_string())
-            .filter(|l| l.starts_with("  "))
-            .collect()
+    let lines = |width: u16| -> Vec<String> {
+        let (_, lines) = super::tree::details(&app, width);
+        lines.iter().map(|l| l.to_string()).collect()
     };
-    let shown = children(&app);
-    let statusline = shown.iter().find(|l| l.contains("statusline.sh")).unwrap();
-    assert_eq!(statusline.chars().count(), 40, "{statusline:?}");
-    assert!(statusline.ends_with("script"), "{statusline:?}");
-    let settings = shown.iter().find(|l| l.contains("settings.json")).unwrap();
-    assert!(settings.ends_with("✓ tracked"), "{settings:?}");
-    assert_eq!(shown.last().unwrap(), "  2 more hidden · . shows them");
-    assert!(!shown.iter().any(|l| l.contains(".credentials.json")));
-
-    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
-    let shown = children(&app);
-    let credentials = shown
-        .iter()
-        .find(|l| l.contains(".credentials.json"))
-        .unwrap();
-    assert!(credentials.ends_with("  left out"), "{credentials:?}");
-    assert!(!shown.iter().any(|l| l.contains("more hidden")));
-    // "Logs, caches and runtime files · left out" doesn't fit beside the name: the reason goes
-    // before the name is cut.
-    let ds_store = shown.iter().find(|l| l.contains(".DS_Store")).unwrap();
-    assert!(ds_store.ends_with(" left out"), "{ds_store:?}");
-    assert!(ds_store.chars().count() <= 40, "{ds_store:?}");
-}
-
-#[test]
-fn a_new_file_among_a_folders_children_says_new() {
-    let mut app = crate::tree::tests::opened();
-    use ratatui::crossterm::event::KeyCode;
-    for folder in ["~/.config", "~/.config/herdr"] {
-        app.tree
-            .as_mut()
-            .unwrap()
-            .select_path(&fixture::path(folder));
-        tree_key(&mut app, KeyCode::Char('l'));
-        crate::tree::tests::answer(&mut app);
+    for width in [30, 40, 60] {
+        let shown = lines(width);
+        let statusline = shown.iter().find(|l| l.starts_with("✓ stat")).unwrap();
+        assert_eq!(statusline.chars().count(), width as usize, "{statusline:?}");
+        assert!(
+            statusline.ends_with("  recommended · script"),
+            "{statusline:?}"
+        );
+        assert_eq!(statusline.contains('…'), width == 30, "{statusline:?}");
     }
-    back(&mut app);
-    let (_, lines) = super::tree::details(&app, 40);
-    let keys = lines
-        .iter()
-        .map(|l| l.to_string())
-        .find(|l| l.contains("keys.toml"))
-        .unwrap();
-    assert!(keys.ends_with(" new"), "{keys:?}");
+}
+
+#[test]
+fn an_empty_list_doesnt_count_what_is_hidden_twice() {
+    let mut app = tree_with_claude_open(100, 30);
+    let tree = app.tree.as_mut().unwrap();
+    let listing = tree.listings.get_mut(&tree.zoom).unwrap();
+    listing.nodes.retain(|node| node.hidden);
+    let terminal = screen(&app, 100, 30);
+    let text: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    assert!(text[2].contains("2 hidden files."), "{text:#?}");
+    assert!(text[3].contains("Press . to show them."), "{text:#?}");
+    assert!(!text.join("\n").contains("2 hidden ·"), "{text:#?}");
 }
 
 /// The tree at home with `/` and `text` typed, the fixture's search answered.
@@ -606,23 +527,6 @@ fn matched_letters_are_in_the_key_color_and_a_long_path_keeps_its_end() {
         .unwrap();
     assert!(row.contains("…"), "{row}");
     assert!(row.contains("statusline.sh"), "{row}");
-}
-
-#[test]
-fn a_chosen_suggested_folder_no_longer_says_nothing_is_chosen() {
-    let mut app = tree_with_claude_open(100, 30);
-    app.tree
-        .as_mut()
-        .unwrap()
-        .select_path(&fixture::path("~/.claude/commands"));
-    app.update(crate::app::Msg::Key(
-        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('t')),
-    ));
-    let (_, lines) = super::tree::details(&app, 40);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    let text = text.join(" ");
-    assert!(text.contains("Chosen: track."), "{text}");
-    assert!(!text.contains("until you choose"), "{text}");
 }
 
 #[test]
@@ -792,14 +696,13 @@ fn the_pane_shows_the_top_of_a_file() {
 }
 
 #[test]
-fn the_pane_says_why_a_file_isnt_shown() {
+fn the_pane_says_once_why_a_file_isnt_shown() {
     // Joined as the words read, across the pane's wrapping.
     let said = |at: &str| pane_for(at).join(" ");
     assert!(said("~/.zshrc.orig").contains("Not shown: it isn't text."));
-    assert!(said("~/.gitconfig").contains(
-        "Not shown: 3125 KiB. dotlens tracks files up to 2048 KiB: raise max_file_kib under [limits] in dotlens.toml for bigger ones."
-    ));
-    assert!(said("~/.claude/.credentials.json").contains("Not shown: dotlens leaves it out."));
+    let credentials = said("~/.claude/.credentials.json");
+    assert!(credentials.contains("dotlens never tracks this."));
+    assert!(!credentials.contains("Not shown"), "{credentials}");
 }
 
 #[test]
@@ -840,29 +743,6 @@ fn the_pane_and_the_viewer_say_when_secrets_were_masked() {
         &Ok(fixture::preview(&path)),
     );
     assert_eq!(view.title, "~/.claude/settings.json · 4 lines · 1 masked");
-}
-
-#[test]
-fn a_new_file_its_lists_take_says_it_waits_in_capture() {
-    let mut app = crate::tree::tests::opened();
-    app.data.overview.capture.push(fixture::row(
-        "~/.claude/settings.json",
-        dotlens_core::State::Untracked,
-        None,
-    ));
-    let at = fixture::path("~/.claude");
-    app.tree.as_mut().unwrap().select_path(&at);
-    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
-    crate::tree::tests::answer(&mut app);
-    app.tree
-        .as_mut()
-        .unwrap()
-        .select_path(&fixture::path("~/.claude/settings.json"));
-    let (_, lines) = super::tree::details(&app, 40);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    let text = text.join(" ");
-    assert!(text.contains("it waits in Capture"), "{text}");
-    assert!(!text.contains("Undecided"), "{text}");
 }
 
 #[test]
@@ -1009,50 +889,54 @@ fn home_with(at: &str, change: impl Fn(&mut dotlens_core::Node)) -> App {
 }
 
 #[test]
-fn a_folder_with_only_some_of_it_tracked_stands_out_from_the_untracked() {
+fn each_word_on_a_row_has_its_color() {
     use dotlens_core::NodeStatus;
-    let green = crate::theme::Palette::of(Theme::Dark).partly;
-    // Holding tracked entries, and an entry that takes only what was picked, say the same.
-    let app = crate::tree::tests::opened();
-    let (_, color) = row_color(&app, ".config/", "◐ partly tracked");
-    assert_eq!(color, green);
-    let app = home_with("~/.config", |node| {
-        node.status = NodeStatus::Tracked;
-        node.partial = true;
-    });
-    let (_, color) = row_color(&app, ".config/", "◐ partly tracked");
-    assert_eq!(color, green);
-}
-
-#[test]
-fn a_recipe_has_its_own_color_and_gives_way_to_what_is_tracked_without_it() {
-    use dotlens_core::NodeStatus;
-    let palette = crate::theme::Palette::of(Theme::Dark);
-    assert_ne!(palette.recipe, palette.muted);
-    let row = |status: NodeStatus, partial: bool| {
-        home_with("~/.claude", move |node| {
-            node.status = status.clone();
-            node.partial = partial;
-        })
+    let p = crate::theme::Palette::of(Theme::Dark);
+    let left_out = NodeStatus::LeftOut {
+        label: "secret".into(),
     };
-    let (text, color) = row_color(
-        &row(NodeStatus::NotTracked, false),
-        ".claude/",
-        "claude recipe",
-    );
-    assert_eq!(color, palette.recipe);
-    assert!(text.contains("claude recipe · not tracked"), "{text}");
-    let (text, _) = row_color(
-        &row(NodeStatus::Tracked, false),
-        ".claude/",
-        "claude recipe",
-    );
-    assert!(text.contains("claude recipe · ✓ tracked"), "{text}");
-    let (text, _) = row_color(&row(NodeStatus::Tracked, true), ".claude/", "claude recipe");
-    assert!(text.contains("claude recipe · ◐ partly tracked"), "{text}");
-    // Files tracked in it on their own: the recipe isn't in use, so the row doesn't say it.
-    let (text, _) = row_color(&row(NodeStatus::HoldsTracked, false), ".claude/", "◐");
-    assert!(!text.contains("recipe"), "{text}");
+    for (status, word, color) in [
+        (NodeStatus::Tracked, "✓ tracked", p.fresh),
+        (NodeStatus::HasTracked, "has tracked files", p.partly),
+        (NodeStatus::New, "new", p.fresh),
+        (NodeStatus::Ignored, "× ignored", p.ignored),
+        (NodeStatus::NotTracked, "not tracked", p.muted),
+        (left_out.clone(), "left out", p.muted),
+        (left_out, "secret", p.muted),
+    ] {
+        let app = home_with("~/.gitconfig", |node| node.status = status.clone());
+        assert_eq!(row_color(&app, ".gitconfig", word).1, color, "{word}");
+    }
+    let app = home_with("~/.gitconfig", |node| {
+        node.recommended = true;
+        node.script = true;
+        node.link_to = Some("/etc/hosts".into());
+    });
+    assert_eq!(row_color(&app, ".gitconfig", "recommended").1, p.recipe);
+    assert_eq!(row_color(&app, ".gitconfig", "script").1, p.conflict);
+    assert_eq!(row_color(&app, ".claude/", "claude recipe").1, p.recipe);
+    let others = [p.fresh, p.partly, p.ignored, p.muted, p.mark, p.conflict];
+    assert!(!others.contains(&p.recipe), "a recipe's color is its own");
+
+    // Chosen, not saved: yellow, whatever the choice.
+    for (at, keys, word) in [
+        ("~/.zshrc", " ", "→ stop tracking"),
+        ("~/.claude/commands", "t", "→ track"),
+        ("~/.claude/commands", "i", "→ ignore"),
+    ] {
+        let mut app = tree_with_claude_open(100, 30);
+        if at == "~/.zshrc" {
+            tree_key(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        }
+        app.tree.as_mut().unwrap().select_path(&fixture::path(at));
+        for c in keys.chars() {
+            tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char(c));
+        }
+        // Off the row: the selected one is in reverse video.
+        tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('g'));
+        let name = at.rsplit('/').next().unwrap();
+        assert_eq!(row_color(&app, name, word).1, p.mark, "{word}");
+    }
 }
 
 #[test]

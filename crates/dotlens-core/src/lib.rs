@@ -15,6 +15,7 @@ pub mod listing;
 pub mod machine;
 pub mod manifest;
 pub mod merge;
+mod outcomes;
 pub mod paths;
 pub mod recipes;
 pub mod restore;
@@ -41,11 +42,13 @@ pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
 pub use listing::{
-    Found, Lister, Listing, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP, SearchEnd,
+    Found, Inside, Lister, Listing, Membership, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP,
+    SearchEnd, TooLarge,
 };
 pub use machine::{MachineConfig, MachineName, RepoPath, Theme};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use merge::{MergeItem, MergeOutcome, MergePlan};
+pub use outcomes::{Outcome, PathChoices};
 pub use paths::{HomePath, Mode, ProfileName};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};

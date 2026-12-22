@@ -391,11 +391,11 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             vec![
                 (
                     "+",
-                    "browse home's config: what's tracked, suggested, ignored or left out",
+                    "browse home's config: what's tracked, recommended, ignored or left out",
                 ),
                 (
                     "space",
-                    "choose for the row: track, ignore, stop ignoring, stop tracking, or an exception inside a folder you ignore; again for the next, then nothing",
+                    "choose for the row: track, ignore or stop tracking, whichever applies; again for the next, then nothing",
                 ),
                 ("t / i", "choose track / ignore"),
                 (

@@ -1,7 +1,7 @@
 //! Draws the home tree: each row's name with what dotlens does with it at the right edge, and
 //! beside the rows, details on the selected one.
 
-use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP};
+use dotlens_core::{HomePath, Inside, Node, NodeKind, NodeStatus, Outcome, Preview, SEARCH_CAP};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -11,12 +11,12 @@ use ratatui::widgets::Widget;
 use super::{bold, fg, framed};
 use dotlens_core::view::Choice;
 
-use crate::app::{App, choice_word, tree_options};
+use crate::app::{App, too_large_said};
 use crate::dialog::not_shown;
 use crate::layout::TreeAreas;
 use crate::pane::wrap;
 use crate::tree::TreeRow;
-use crate::tree::{Filter, TreeChoice};
+use crate::tree::{Filter, Tree};
 
 pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     let p = &app.palette;
@@ -37,7 +37,8 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
             .filter(|hidden| *hidden > 0 && !tree.show_hidden)
             .map(|hidden| format!(" {hidden} hidden · . shows them ")),
     };
-    if let Some(corner) = corner {
+    // An empty list says it itself.
+    if let Some(corner) = corner.filter(|_| !tree.rows().is_empty()) {
         block = block.title_bottom(Line::styled(corner, fg(p.focus)).right_aligned());
     }
     // Where the rows shown sit in a list longer than the box.
@@ -70,21 +71,17 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     }
     let rows = tree.rows();
     if rows.is_empty() {
-        let said = match &tree.filter {
-            Some(filter) if filter.active() && filter.searching => "Searching…",
-            Some(filter) if filter.active() => "No matches.",
-            _ if tree.listings.contains_key(&tree.zoom) => "Empty.",
-            _ if tree.zoom.is_none() => "Reading home…",
-            _ => "Reading…",
-        };
-        Span::styled(said, fg(p.muted)).render(
-            Rect {
+        for (k, line) in nothing_listed(app, tree).into_iter().enumerate() {
+            let at = Rect {
                 x: list.x + 2,
+                y: list.y + k as u16,
+                width: list.width.saturating_sub(3),
                 height: 1,
-                ..list
-            },
-            buf,
-        );
+            };
+            if at.y < list.bottom() {
+                line.render(at, buf);
+            }
+        }
     }
     let typing = tree.typing();
     for (k, row) in rows
@@ -136,6 +133,84 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
                 buf,
             );
         }
+    }
+}
+
+/// What an empty list says: what was found, then which key helps.
+pub(crate) fn nothing_listed(app: &App, tree: &Tree) -> Vec<Line<'static>> {
+    let p = &app.palette;
+    let found = |text: String| Line::raw(text);
+    // Words in backticks are keys.
+    let help = |text: &str| {
+        let spans = text.split('`').enumerate().map(|(k, part)| {
+            let style = if k % 2 == 1 {
+                bold().fg(p.key)
+            } else {
+                fg(p.muted)
+            };
+            Span::styled(part.to_string(), style)
+        });
+        Line::from(spans.collect::<Vec<_>>())
+    };
+    let wait = |text: &str| vec![Line::styled(text.to_string(), fg(p.muted))];
+    if let Some(filter) = tree.filter.as_ref().filter(|f| f.active()) {
+        if filter.searching {
+            return wait("Searching…");
+        }
+        let (said, then) = match filter.left_out {
+            0 if filter.capped => (
+                format!("No matches in the nearest {} paths.", thousands(SEARCH_CAP)),
+                "Go into a folder to search deeper.",
+            ),
+            0 => (
+                match &tree.zoom {
+                    Some(zoom) => format!("No matches in {zoom}/."),
+                    None => "No matches in home.".to_string(),
+                },
+                "Press `/` to change the search, `esc` to clear it.",
+            ),
+            1 => (
+                "1 match, left out by dotlens.".to_string(),
+                "Press `.` to show it.",
+            ),
+            n => (
+                format!("{n} matches, left out by dotlens."),
+                "Press `.` to show them.",
+            ),
+        };
+        let mut lines = vec![found(said)];
+        // While typing, those keys are text.
+        if !filter.typing {
+            lines.push(help(then));
+        }
+        return lines;
+    }
+    if let Some(why) = tree.unreadable.get(&tree.zoom) {
+        return vec![
+            found(format!("Can't read this folder: {why}.")),
+            help("Press `esc` to go back."),
+        ];
+    }
+    if !tree.listings.contains_key(&tree.zoom) {
+        return wait(if tree.zoom.is_none() {
+            "Reading home…"
+        } else {
+            "Reading…"
+        });
+    }
+    match tree.hidden_count() {
+        0 => vec![
+            found("This folder is empty.".into()),
+            help("Press `esc` to go back."),
+        ],
+        1 => vec![
+            found("1 hidden file.".into()),
+            help("Press `.` to show it."),
+        ],
+        n => vec![
+            found(format!("{n} hidden files.")),
+            help("Press `.` to show them."),
+        ],
     }
 }
 
@@ -291,180 +366,150 @@ fn name(node: &Node) -> String {
     }
 }
 
-/// What happens to the node on save, when anything does: its own choice, or the choice of a
-/// folder above it.
+/// What saving does to the node, when anything.
+enum Chosen {
+    /// Its own choice.
+    Own(Outcome),
+    /// What the choice of a folder above it does to it.
+    With(HomePath, Outcome),
+}
+
+impl Chosen {
+    fn outcome(&self) -> Outcome {
+        match self {
+            Chosen::Own(outcome) | Chosen::With(_, outcome) => *outcome,
+        }
+    }
+}
+
 fn chosen(app: &App, node: &Node) -> Option<Chosen> {
     let tree = app.tree.as_ref()?;
-    if app.is_new(&node.path) {
-        return app.choices.get(&node.path).map(|choice| match choice {
-            Choice::Track => Chosen::Own(TreeChoice::Track),
-            Choice::Ignore => Chosen::Own(TreeChoice::Ignore),
-        });
-    }
     if let Some(choice) = tree.marks.get(&node.path) {
-        return Some(Chosen::Own(*choice));
+        return Some(Chosen::Own((*choice).into()));
     }
-    if matches!(node.status, NodeStatus::LeftOut { .. }) {
-        return None;
+    // A new file's choice is shared with the Undecided panel.
+    if let Some(choice) = app.choices.get(&node.path)
+        && app.is_new(&node.path)
+    {
+        return Some(Chosen::Own(match choice {
+            Choice::Track => Outcome::Track,
+            Choice::Ignore => Outcome::Ignore,
+        }));
     }
-    tree.implied(&node.path)
-        .map(|(folder, choice)| Chosen::With(folder.clone(), choice))
+    let outcome = tree.outcomes.get(&node.path).copied().flatten()?;
+    let (folder, _) = tree.implied(&node.path)?;
+    Some(Chosen::With(folder.clone(), outcome))
 }
 
-enum Chosen {
-    Own(TreeChoice),
-    /// Chosen with a folder above it.
-    With(HomePath, TreeChoice),
-}
-
-/// Choices made inside a folder: the tree's, and new files' from Undecided.
-fn chosen_inside(app: &App, node: &Node) -> usize {
+/// Paths chosen inside a folder, one by one: the tree's, and new files' from Undecided.
+fn chosen_inside(app: &App, folder: &HomePath) -> Vec<(HomePath, Outcome)> {
     let Some(tree) = &app.tree else {
-        return 0;
+        return Vec::new();
     };
-    tree.chosen_inside(&node.path)
-        + app
-            .choices
-            .keys()
-            .filter(|path| node.path.contains(path))
-            .count()
+    let marks = tree
+        .marks
+        .iter()
+        .map(|(path, choice)| (path, (*choice).into()));
+    let new = app.choices.iter().map(|(path, choice)| match choice {
+        Choice::Track => (path, Outcome::Track),
+        Choice::Ignore => (path, Outcome::Ignore),
+    });
+    marks
+        .chain(new)
+        .filter(|(path, _)| folder.contains(path))
+        .map(|(path, outcome)| (path.clone(), outcome))
+        .collect()
 }
 
-/// The mark before a row's name and its color: + to track, × to ignore, − to stop tracking, ±
-/// a folder with choices inside.
-fn glyph(app: &App, node: &Node) -> Option<(&'static str, Color)> {
-    let p = &app.palette;
-    match chosen(app, node) {
-        Some(Chosen::Own(TreeChoice::Track) | Chosen::With(_, TreeChoice::Track)) => {
-            Some(("+", p.fresh))
-        }
-        Some(Chosen::Own(TreeChoice::StopTracking)) => Some(("−", p.gone)),
-        Some(Chosen::Own(_) | Chosen::With(..)) => Some(("×", p.gone)),
-        None if chosen_inside(app, node) > 0 => Some(("±", p.mark)),
+/// The mark before a row's name while a choice isn't saved: + to track, × to ignore, − to stop
+/// tracking, ± a folder with choices inside.
+fn glyph(app: &App, node: &Node) -> Option<&'static str> {
+    match chosen(app, node).map(|chosen| chosen.outcome()) {
+        Some(Outcome::Track) => Some("+"),
+        Some(Outcome::StopTracking) => Some("−"),
+        Some(Outcome::Ignore) => Some("×"),
+        None if !chosen_inside(app, &node.path).is_empty() => Some("±"),
         None => None,
     }
 }
 
-/// What dotlens does with the node, as parts: details first, the outcome last.
-fn note(app: &App, node: &Node) -> Vec<(String, Color)> {
+/// What a row says of its node: labels first, the outcome last, each with its color.
+pub(crate) fn words(app: &App, node: &Node) -> Vec<(String, Color)> {
     let p = &app.palette;
-    let detail = |text: &str| (format!("{text} · "), p.muted);
-    let then = |text: &str| (text.to_string(), p.mark);
-    let under_ignore = app
-        .tree
-        .as_ref()
-        .is_some_and(|tree| matches!(tree.implied(&node.path), Some((_, TreeChoice::Ignore))));
-    match chosen(app, node) {
-        Some(Chosen::Own(TreeChoice::Track)) if under_ignore => {
-            return vec![detail("exception"), then("→ track")];
-        }
-        Some(Chosen::Own(TreeChoice::Track)) if node.status == NodeStatus::Ignored => {
-            return vec![then("→ stop ignoring")];
-        }
-        Some(Chosen::Own(TreeChoice::Track)) => return vec![then("→ track")],
-        Some(Chosen::Own(TreeChoice::Ignore)) => return vec![then("→ ignore")],
-        Some(Chosen::Own(TreeChoice::StopTracking)) => {
-            return vec![("→ stop tracking".into(), p.gone)];
-        }
-        Some(Chosen::With(_, TreeChoice::Track)) => {
-            return vec![detail("with its folder"), then("→ track")];
-        }
-        Some(Chosen::With(folder, _)) => {
-            let name = folder.to_string();
-            let name = name.rsplit('/').next().unwrap_or(&name).to_string();
-            return vec![detail(&format!("with {name}/")), then("→ ignore")];
-        }
-        None => {}
-    }
-    let mut parts = status_note(app, node);
-    let inside = chosen_inside(app, node);
+    let mut words = Vec::new();
+    let inside = chosen_inside(app, &node.path).len();
     if inside > 0 {
-        parts.insert(0, detail(&format!("{inside} chosen inside")));
+        words.push((format!("{inside} chosen inside"), p.mark));
     }
-    parts
-}
-
-/// What dotlens does with the node now, as parts.
-fn status_note(app: &App, node: &Node) -> Vec<(String, Color)> {
-    let p = &app.palette;
-    let detail = |text: &str| (format!("{text} · "), p.muted);
-    let tracked = || ("✓ tracked".to_string(), p.fresh);
-    let partly = || ("◐ partly tracked".to_string(), p.partly);
-    let recipe = |name: &str| {
-        [
-            (format!("{name} recipe"), p.recipe),
-            (" · ".to_string(), p.muted),
-        ]
+    words.extend(labels(app, node));
+    if let Some(chosen) = chosen(app, node) {
+        let then = match chosen.outcome() {
+            Outcome::Track => "→ track",
+            Outcome::Ignore => "→ ignore",
+            Outcome::StopTracking => "→ stop tracking",
+        };
+        words.push((then.into(), p.mark));
+        return words;
+    }
+    let (outcome, color) = match &node.status {
+        NodeStatus::Tracked => ("✓ tracked", p.fresh),
+        NodeStatus::HasTracked => ("has tracked files", p.partly),
+        NodeStatus::New => ("new", p.fresh),
+        NodeStatus::Ignored => ("× ignored", p.ignored),
+        NodeStatus::LeftOut { .. } => ("left out", p.muted),
+        NodeStatus::NotTracked => ("not tracked", p.muted),
     };
-    if app.is_new(&node.path) {
-        return vec![("new".into(), p.fresh)];
-    }
-    match &node.status {
-        NodeStatus::Tracked => {
-            let mut parts: Vec<_> = node.recipe.iter().flat_map(|name| recipe(name)).collect();
-            parts.push(if node.partial { partly() } else { tracked() });
-            parts
-        }
-        NodeStatus::Included => vec![tracked()],
-        NodeStatus::OptedIn => vec![detail("opted in"), tracked()],
-        NodeStatus::Exception => vec![detail("exception"), tracked()],
-        // Its recipe, if it has one, isn't in use: the details say there is one.
-        NodeStatus::HoldsTracked => vec![partly()],
-        NodeStatus::Suggested => {
-            let mut parts = Vec::new();
-            if let Some(listing) = app
-                .tree
-                .as_ref()
-                .and_then(|t| t.listings.get(&Some(node.path.clone())))
-            {
-                parts.push(detail(&files(listing.count)));
-            }
-            parts.push(("suggested".into(), Color::Reset));
-            parts
-        }
-        NodeStatus::Ignored => vec![detail("your choice"), ("ignored".into(), p.muted)],
-        // In an app's own folder, its list's name says nothing new; the details still name it.
-        NodeStatus::LeftOut {
-            own_folder: true, ..
-        } => vec![("left out".into(), p.muted)],
-        NodeStatus::LeftOut { reason, .. } => {
-            vec![detail(reason), ("left out".into(), p.muted)]
-        }
-        NodeStatus::NotTracked => {
-            let mut parts = Vec::new();
-            if let Some(name) = &node.recipe {
-                parts.extend(recipe(name));
-            } else if let Some(why) = &node.why_hidden {
-                parts.push(detail(why));
-            } else if node.script {
-                parts.push(("script".into(), p.conflict));
-                parts.push((" · ".into(), p.muted));
-            } else if !scripts_in(app, &node.path).is_empty() {
-                parts.push(("has scripts".into(), p.conflict));
-                parts.push((" · ".into(), p.muted));
-            }
-            parts.push(("not tracked".into(), p.muted));
-            parts
-        }
-    }
+    words.push((outcome.into(), color));
+    words
 }
 
-fn files(count: usize) -> String {
-    if count == 1 {
-        "1 file".into()
-    } else {
-        format!("{count} files")
+/// What kind of thing a node is, whatever dotlens does with it.
+fn labels(app: &App, node: &Node) -> Vec<(String, Color)> {
+    let p = &app.palette;
+    let mut labels = Vec::new();
+    if let NodeStatus::LeftOut { label } = &node.status {
+        labels.push((label.clone(), p.muted));
+        return labels;
     }
+    if let Some(recipe) = &node.recipe {
+        labels.push((format!("{recipe} recipe"), p.recipe));
+    }
+    if node.recommended {
+        labels.push(("recommended".into(), p.recipe));
+    }
+    if let Some(why) = &node.why_hidden {
+        labels.push((why.clone(), p.muted));
+    }
+    if node.too_large.is_some() {
+        labels.push(("too large".into(), p.muted));
+    }
+    if node.kind == NodeKind::Link {
+        labels.push(("link".into(), p.muted));
+    }
+    if node.script {
+        labels.push(("script".into(), p.conflict));
+    }
+    let untracked_folder = node.kind == NodeKind::Folder && node.status == NodeStatus::NotTracked;
+    if untracked_folder && node.recipe.is_none() && holds_scripts(app, &node.path) {
+        labels.push(("has scripts".into(), p.conflict));
+    }
+    labels
 }
 
-/// Scripts directly in a folder that's been read.
-fn scripts_in<'a>(app: &'a App, folder: &HomePath) -> Vec<&'a Node> {
-    app.tree
-        .as_ref()
-        .and_then(|tree| tree.listings.get(&Some(folder.clone())))
-        .map_or(Vec::new(), |listing| {
-            listing.nodes.iter().filter(|n| n.script).collect()
-        })
+/// Scripts sit at the top of a folder that's been looked at.
+fn holds_scripts(app: &App, folder: &HomePath) -> bool {
+    let Some(tree) = &app.tree else {
+        return false;
+    };
+    let listed = tree.listings.get(&Some(folder.clone()));
+    let inside = tree.insides.get(folder).and_then(Option::as_ref);
+    let nodes = listed
+        .iter()
+        .flat_map(|listing| &listing.nodes)
+        .chain(inside.iter().flat_map(|inside| &inside.nodes));
+    nodes
+        .filter(|node| node.path.parent().as_ref() == Some(folder))
+        .any(|node| node.script)
 }
 
 fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool) {
@@ -485,18 +530,14 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     // video.
     let lead = format!("  {fold}");
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
-    if let Some((glyph, color)) = glyph(app, node) {
-        buf.set_string(at.x, at.y, glyph, over(bold().fg(color)));
+    if let Some(glyph) = glyph(app, node) {
+        buf.set_string(at.x, at.y, glyph, over(bold().fg(p.mark)));
     }
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {
         _ if node.hidden => fg(p.muted),
         NodeStatus::LeftOut { .. } | NodeStatus::Ignored => fg(p.muted),
-        NodeStatus::Tracked
-        | NodeStatus::Included
-        | NodeStatus::OptedIn
-        | NodeStatus::Exception
-        | NodeStatus::HoldsTracked => bold(),
+        NodeStatus::Tracked | NodeStatus::HasTracked => bold(),
         _ => Style::new(),
     };
     // In the filter's results, the path from the folder shown, its matches in the key color.
@@ -511,20 +552,19 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
         None => name(node),
     };
     let name_len = name.chars().count();
-    // The name comes first: when it doesn't fit, the note drops the detail nearest its outcome,
-    // keeping the outcome at the end.
-    let mut parts = note(app, node);
-    let width =
-        |parts: &[(String, Color)]| parts.iter().map(|(s, _)| s.chars().count()).sum::<usize>();
+    // The name comes first: when it doesn't fit, the labels go, the one nearest the outcome
+    // first; the outcome stays at the end.
+    const DOT: &str = " · ";
+    let mut parts = words(app, node);
+    let width = |parts: &[(String, Color)]| {
+        let words: usize = parts.iter().map(|(s, _)| s.chars().count()).sum();
+        words + DOT.chars().count() * parts.len().saturating_sub(1)
+    };
     let room = |parts: &[(String, Color)]| {
         (at.right().saturating_sub(1) as usize).saturating_sub(width(parts) + 1 + x as usize)
     };
     while parts.len() > 1 && room(&parts) < name_len {
         parts.remove(parts.len() - 2);
-        // A detail goes with its separator ("script", " · "), never one without the other.
-        while parts.len() > 1 && !parts[parts.len() - 2].0.ends_with("· ") {
-            parts.remove(parts.len() - 2);
-        }
     }
     let note_x = at.right().saturating_sub(1 + width(&parts) as u16);
     let name_room = (note_x.saturating_sub(1 + x) as usize).max(4);
@@ -545,315 +585,304 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     }
     if note_x > x + 4 {
         let mut nx = note_x;
-        for (text, color) in parts {
+        for (k, (text, color)) in parts.into_iter().enumerate() {
+            if k > 0 {
+                buf.set_string(nx, at.y, DOT, over(fg(p.muted)));
+                nx += DOT.chars().count() as u16;
+            }
             buf.set_string(nx, at.y, &text, over(fg(color)));
             nx += text.chars().count() as u16;
         }
     }
 }
 
-/// One child in a folder's details: its name on the left, what dotlens does with it at the right
-/// edge, so a reason never runs into the name. Short of room, the reason goes first, then the
-/// name is cut.
-fn child_line(app: &App, child: &Node, width: usize) -> Line<'static> {
-    let p = &app.palette;
-    let tracked = matches!(
-        child.status,
-        NodeStatus::Tracked | NodeStatus::Included | NodeStatus::OptedIn | NodeStatus::Exception
-    );
-    // The outcome, and the reason before it when there is one.
-    let (reason, outcome, color) = match &child.status {
-        _ if app.is_new(&child.path) => (None, "new", p.fresh),
-        _ if child.script => (None, "script", p.conflict),
-        NodeStatus::LeftOut {
-            reason,
-            own_folder: false,
-        } => (Some(reason.as_str()), "left out", p.muted),
-        NodeStatus::LeftOut { .. } => (None, "left out", p.muted),
-        _ if tracked => (None, "✓ tracked", p.fresh),
-        _ => (
-            None,
-            child.why_hidden.as_deref().unwrap_or_default(),
-            p.muted,
-        ),
-    };
-    let style = if child.hidden {
-        fg(p.muted)
-    } else {
-        Style::new()
-    };
-    let mut shown = format!("  {}", name(child));
-    let fits = |outcome: &str| shown.chars().count() + outcome.chars().count() + 2 <= width;
-    let outcome = match reason {
-        Some(reason) if fits(&format!("{reason} · {outcome}")) => format!("{reason} · {outcome}"),
-        _ => outcome.to_string(),
-    };
-    if outcome.is_empty() {
-        return Line::styled(shown, style);
-    }
-    let outcome_len = outcome.chars().count();
-    let room = width.saturating_sub(outcome_len + 2).max(4);
-    if shown.chars().count() > room {
-        shown = shown.chars().take(room - 1).chain(['…']).collect();
-    }
-    let gap = width
-        .saturating_sub(shown.chars().count() + outcome_len)
-        .max(1);
-    Line::from(vec![
-        Span::styled(shown, style),
-        Span::styled(format!("{}{outcome}", " ".repeat(gap)), fg(color)),
-    ])
+/// One line of a folder's details: a mark, a path from the folder, and labels at the right edge.
+struct Item {
+    mark: &'static str,
+    color: Color,
+    name: String,
+    labels: Vec<(String, Color)>,
 }
 
-/// The details pane for the selected row: its path, what it is, and what's in it once read.
+impl Item {
+    /// Short of room, the name is cut: the labels say why it's listed.
+    fn line(self, p: &crate::theme::Palette, width: usize) -> Line<'static> {
+        let mut name = self.name;
+        let labels: usize = self
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(k, (text, _))| text.chars().count() + if k > 0 { 3 } else { 0 })
+            .sum();
+        let lead = self.mark.chars().count() + 1;
+        let gap_after = if labels > 0 { 2 } else { 0 };
+        let room = width.saturating_sub(lead + labels + gap_after).max(4);
+        if name.chars().count() > room {
+            name = name.chars().take(room - 1).chain(['…']).collect();
+        }
+        let gap = width.saturating_sub(lead + name.chars().count() + labels);
+        let mut spans = vec![
+            Span::styled(format!("{} ", self.mark), bold().fg(self.color)),
+            Span::raw(name),
+        ];
+        for (k, (text, color)) in self.labels.into_iter().enumerate() {
+            let before = if k > 0 {
+                " · ".to_string()
+            } else {
+                " ".repeat(gap.max(2))
+            };
+            spans.push(Span::styled(before, fg(p.muted)));
+            spans.push(Span::styled(text, fg(color)));
+        }
+        Line::from(spans)
+    }
+}
+
+/// What a folder's details list: what's chosen in it, then what the engine names in it.
+fn items(app: &App, folder: &Node, inside: Option<&Inside>) -> Vec<Item> {
+    let p = &app.palette;
+    let below = |path: &HomePath, kind: NodeKind| {
+        let path = path.relative();
+        let name = path
+            .strip_prefix(folder.path.relative())
+            .map_or(path, |rest| rest.trim_start_matches('/'));
+        match kind {
+            NodeKind::Folder => format!("{name}/"),
+            NodeKind::File | NodeKind::Link => name.to_string(),
+        }
+    };
+    let own = match chosen(app, folder) {
+        Some(Chosen::Own(outcome)) => Some(outcome),
+        _ => None,
+    };
+    let known = |path: &HomePath| {
+        let tree = app.tree.as_ref()?;
+        let named = inside.iter().flat_map(|inside| &inside.nodes);
+        let listed = tree
+            .listings
+            .get(&path.parent())
+            .into_iter()
+            .flat_map(|listing| &listing.nodes);
+        tree.chosen
+            .get(path)
+            .or_else(|| named.chain(listed).find(|node| node.path == *path))
+            .cloned()
+    };
+    let item = |node: &Node, outcome: Option<Outcome>| {
+        // A recipe is for the folder's own row; here only what's in this one matters.
+        let mut labels = labels(
+            app,
+            &Node {
+                recipe: None,
+                ..node.clone()
+            },
+        );
+        let (mark, color) = match (outcome, &node.status) {
+            (Some(Outcome::Track), _) => ("→", p.mark),
+            (Some(Outcome::Ignore), _) => {
+                labels.push(("→ ignore".into(), p.mark));
+                ("×", p.mark)
+            }
+            (Some(Outcome::StopTracking), _) => ("−", p.mark),
+            (None, NodeStatus::Tracked) => ("✓", p.fresh),
+            (None, NodeStatus::New) => {
+                labels.push(("new".into(), p.fresh));
+                (" ", p.fresh)
+            }
+            (None, NodeStatus::Ignored) => {
+                labels.push(("ignored".into(), p.ignored));
+                ("×", p.ignored)
+            }
+            (None, _) => (" ", p.muted),
+        };
+        Item {
+            mark,
+            color,
+            name: below(&node.path, node.kind),
+            labels,
+        }
+    };
+
+    let chosen_here = chosen_inside(app, &folder.path);
+    let is_chosen = |node: &Node| chosen_here.iter().any(|(path, _)| *path == node.path);
+    let mut items: Vec<Item> = chosen_here
+        .iter()
+        .map(|(path, outcome)| match known(path) {
+            Some(node) => item(&node, Some(*outcome)),
+            None => Item {
+                mark: match outcome {
+                    Outcome::Track => "→",
+                    Outcome::Ignore => "×",
+                    Outcome::StopTracking => "−",
+                },
+                color: p.mark,
+                name: below(path, NodeKind::File),
+                labels: Vec::new(),
+            },
+        })
+        .collect();
+    let Some(inside) = inside else {
+        return items;
+    };
+    let rest = || inside.nodes.iter().filter(|node| !is_chosen(node));
+    match own {
+        Some(Outcome::Track) => {
+            let takes = inside
+                .takes
+                .iter()
+                .flatten()
+                .filter(|node| !is_chosen(node));
+            items.extend(takes.map(|node| item(node, Some(Outcome::Track))));
+            return items;
+        }
+        Some(Outcome::StopTracking) => {
+            let tracked = rest().filter(|node| node.status == NodeStatus::Tracked);
+            items.extend(tracked.map(|node| item(node, Some(Outcome::StopTracking))));
+            return items;
+        }
+        Some(Outcome::Ignore) => return items,
+        None => {}
+    }
+    match folder.status {
+        NodeStatus::Tracked | NodeStatus::Ignored | NodeStatus::LeftOut { .. } => return items,
+        NodeStatus::NotTracked if folder.recipe.is_some() => {
+            let takes = inside
+                .takes
+                .iter()
+                .flatten()
+                .filter(|node| !is_chosen(node));
+            items.extend(takes.map(|node| item(node, None)));
+            return items;
+        }
+        _ => {}
+    }
+    let untracked = folder.status == NodeStatus::NotTracked;
+    let worth_naming = |node: &&Node| {
+        // A script only says something about a folder nothing in is tracked yet.
+        untracked
+            || node.status != NodeStatus::NotTracked
+            || node.recommended
+            || node.too_large.is_some()
+    };
+    items.extend(rest().filter(worth_naming).map(|node| {
+        let outcome = chosen(app, node).map(|chosen| chosen.outcome());
+        item(node, outcome)
+    }));
+    items.extend(inside.ignored.iter().map(|(at, count)| Item {
+        mark: "×",
+        color: p.ignored,
+        name: if *at == folder.path {
+            format!("{count} others")
+        } else {
+            format!("{count} others in {}", below(at, NodeKind::Folder))
+        },
+        labels: vec![("ignored".into(), p.ignored)],
+    }));
+    items
+}
+
+/// The details pane for the selected row: its path, what's true of it or what saving does to
+/// it, and for a folder, what in it is worth naming.
 pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     let p = &app.palette;
     let Some(row) = app.tree.as_ref().and_then(|tree| tree.selected_row()) else {
         return (String::new(), Vec::new());
     };
     let node = row.node;
-    let title = match node.kind {
-        NodeKind::Folder => format!("{}/", node.path),
-        _ => node.path.to_string(),
-    };
-    let said = |text: String| Line::raw(text);
-    let muted = |text: String| Line::styled(text, fg(p.muted));
-    let entry = node.entry.as_ref().map(|e| format!("{e}/"));
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    // What's chosen comes first: a fact, then what saving does with it.
-    let capture = if app.data.settings.capture_on_track {
-        ", and its files captured in the same commit"
+    let is_folder = node.kind == NodeKind::Folder;
+    let title = if is_folder {
+        format!("{}/", node.path)
     } else {
-        "; its files then wait in Capture"
+        node.path.to_string()
     };
-    let choice = match chosen(app, node) {
-        Some(Chosen::Own(TreeChoice::Track)) => Some((
-            "Chosen: track.".to_string(),
-            format!("On save it's tracked{capture}."),
-        )),
-        Some(Chosen::Own(TreeChoice::Ignore)) => Some((
-            "Chosen: ignore.".to_string(),
-            "On save it's left out on every machine; anything of it in the data repo leaves it."
-                .to_string(),
-        )),
-        Some(Chosen::Own(TreeChoice::StopTracking)) => Some((
-            "Chosen: stop tracking.".to_string(),
-            "On save dotlens stops syncing it: the files stay, here and on other machines; its copies leave the data repo."
-                .to_string(),
-        )),
-        Some(Chosen::With(folder, choice)) => Some((
-            format!(
-                "Chosen with {folder}/: {}.",
-                if choice == TreeChoice::Track { "track" } else { "ignore" }
-            ),
-            "s saves it with the rest of the choices.".to_string(),
-        )),
-        None => None,
-    };
-    let choice_made = choice.is_some();
-    if let Some((fact, then)) = choice {
-        lines.push(Line::styled(fact, bold().fg(p.mark)));
-        lines.push(muted(then));
-        lines.push(Line::raw(""));
-    }
-    // A folder's file list, after the prose; cut at the edge, never wrapped.
-    let mut list: Vec<Line<'static>> = Vec::new();
-    let mut after: Vec<Line<'static>> = Vec::new();
-    if app.is_new(&node.path) {
-        let folder = entry.as_deref().unwrap_or("a tracked folder");
-        if app.waits_in_capture(&node.path) {
-            lines.push(said(format!(
-                "New in {folder}: its lists take it, so it waits in Capture."
-            )));
-        } else {
-            lines.push(said(format!(
-                "New in {folder}, waiting for a track or ignore decision."
-            )));
-            lines.push(muted("The Undecided panel lists it too.".into()));
-        }
-    } else {
-        if let Some(why) = &node.why_hidden {
-            lines.push(muted(format!(
-                "Hidden until you press . : a {why} is rarely config."
-            )));
-            lines.push(Line::raw(""));
-        }
-        match &node.status {
-            NodeStatus::Tracked if node.partial => {
-                let what = match &node.recipe {
-                    Some(recipe) => format!("Partly tracked: the {recipe} recipe, without all of its list."),
-                    None => "Partly tracked: only what was picked in it.".into(),
-                };
-                lines.push(said(what));
-                lines.push(muted("Its lists are in the data repo's dotlens.toml.".into()));
-            }
-            NodeStatus::Tracked => match (&node.recipe, node.kind) {
-                (Some(recipe), _) => {
-                    lines.push(said(format!(
-                        "Tracked with the {recipe} recipe: dotlens's built-in setup for this app's folder, saying what to take and what to leave out."
-                    )));
-                    lines.push(muted(format!("`dotlens rules {recipe}` in a shell lists it.")));
-                }
-                (None, NodeKind::Folder) => lines.push(said(
-                    "Tracked: everything inside that isn't ignored or left out.".into(),
-                )),
-                _ => lines.push(said("Tracked, as its own entry.".into())),
-            },
-            NodeStatus::Included => lines.push(said(format!(
-                "Tracked as part of {}.",
-                entry.as_deref().unwrap_or("its folder")
-            ))),
-            NodeStatus::OptedIn => lines.push(said(format!(
-                "Tracked as part of {}: you opted in to it.",
-                entry.as_deref().unwrap_or("its folder")
-            ))),
-            NodeStatus::Exception => lines.push(said(
-                "Tracked as an exception inside a folder you ignore.".into(),
-            )),
-            NodeStatus::HoldsTracked => {
-                lines.push(said(
-                    "Partly tracked: some of what's in it is, not the folder itself.".into(),
-                ));
-                lines.push(muted("A new file directly in it isn't picked up.".into()));
-                if let Some(recipe) = &node.recipe {
-                    lines.push(muted(format!(
-                        "dotlens has a {recipe} recipe for this folder; what's tracked in it doesn't use it."
-                    )));
-                }
-            }
-            NodeStatus::Suggested => {
-                lines.push(said(format!(
-                    "The recipe for {} suggests this folder: it holds plain config.",
-                    entry.as_deref().unwrap_or("its folder")
-                )));
-                if !choice_made {
-                    lines.push(muted("Nothing in it is tracked until you choose.".into()));
-                }
-            }
-            NodeStatus::Ignored => {
-                lines.push(said(
-                    "You ignore this, in dotlens.toml, on every machine.".into(),
-                ));
-            }
-            NodeStatus::LeftOut { reason, .. } => {
-                lines.push(said(format!("dotlens always leaves this out (built-in list: {reason}).")));
-                lines.push(muted(
-                    "No setting overrides it; `dotlens rules` in a shell shows the lists.".into(),
-                ));
-            }
-            NodeStatus::NotTracked => match (&node.recipe, &entry) {
-                (Some(recipe), _) => lines.push(said(format!(
-                    "Not tracked. Tracking it uses the {recipe} recipe, dotlens's built-in setup for this app's folder, starting small."
-                ))),
-                (None, Some(entry)) => {
-                    lines.push(said(format!("Not tracked: {entry}'s lists leave it out.")))
-                }
-                (None, None) => lines.push(said("Not tracked.".into())),
-            },
-        }
-    }
-    if node.script {
-        lines.push(Line::raw(""));
-        let tracked = matches!(
-            node.status,
-            NodeStatus::Tracked
-                | NodeStatus::Included
-                | NodeStatus::OptedIn
-                | NodeStatus::Exception
-        );
-        lines.push(Line::styled(
-            format!(
-                "A script: it {} as it is to every machine that uses its profile.",
-                if tracked { "syncs" } else { "would sync" }
-            ),
-            fg(p.conflict),
-        ));
-    }
-    let listing = app
+    let inside = app
         .tree
         .as_ref()
-        .and_then(|tree| tree.listings.get(&Some(node.path.clone())));
-    match (node.kind, listing) {
-        (NodeKind::Folder, Some(listing)) => {
-            lines.push(Line::raw(""));
-            if listing.nodes.is_empty() {
-                lines.push(muted("Empty.".into()));
-            }
-            let show_hidden = app.tree.as_ref().is_some_and(|tree| tree.show_hidden);
-            let mut hidden = 0;
-            for child in &listing.nodes {
-                if child.hidden && !show_hidden {
-                    hidden += 1;
-                    continue;
-                }
-                list.push(child_line(app, child, width as usize));
-            }
-            if hidden > 0 {
-                list.push(Line::from(vec![
-                    Span::styled(format!("  {hidden} more hidden · "), fg(p.muted)),
-                    Span::styled(".", bold().fg(p.key)),
-                    Span::styled(" shows them", fg(p.muted)),
-                ]));
-            }
-            let scripts: Vec<String> = scripts_in(app, &node.path)
-                .iter()
-                .map(|n| name(n))
-                .collect();
-            if !scripts.is_empty() {
-                after.push(Line::raw(""));
-                after.push(Line::styled(
-                    format!(
-                        "Holds {}: {}. Scripts sync as they are to every machine that uses its profile. Read them first.",
-                        if scripts.len() == 1 { "1 script".to_string() } else { format!("{} scripts", scripts.len()) },
-                        scripts.join(", ")
-                    ),
-                    fg(p.conflict),
-                ));
-            }
+        .and_then(|tree| tree.insides.get(&node.path))
+        .and_then(Option::as_ref);
+    // Only some of what's in it: listed below.
+    let takes = inside.and_then(|inside| inside.takes.as_ref());
+    let what = if is_folder { "folder" } else { "file" };
+
+    // A fact, then what goes with it, quieter.
+    let (fact, then): (String, Option<String>) = match (chosen(app, node), &node.status) {
+        (Some(Chosen::With(folder, _)), _) => {
+            let folder = folder.relative().rsplit('/').next().unwrap_or_default();
+            (format!("Chosen with {folder}/."), None)
         }
-        (NodeKind::Folder, None) if row.opens() => {
-            lines.push(Line::raw(""));
-            lines.push(Line::from(vec![
-                Span::styled("enter", bold().fg(p.key)),
-                Span::styled(" opens it", fg(p.muted)),
-            ]));
+        (Some(Chosen::Own(Outcome::Track)), _) if is_folder && takes.is_some() => {
+            ("Saving tracks:".into(), None)
         }
-        (NodeKind::Link, _) => {
-            lines.push(muted(
-                "A link: dotlens stores it as a link, never following it.".into(),
-            ));
+        (Some(Chosen::Own(Outcome::Track)), _) if is_folder => {
+            ("Saving tracks every file in this folder.".into(), None)
         }
-        _ => {}
+        (Some(Chosen::Own(Outcome::Track)), status) => (
+            "Saving tracks this file.".into(),
+            (*status == NodeStatus::Ignored).then(|| "You ignore it now.".into()),
+        ),
+        (Some(Chosen::Own(Outcome::Ignore)), _) => (
+            format!("Saving ignores this {what} on every machine."),
+            Some(if is_folder {
+                "Each keeps its own files.".into()
+            } else {
+                "Each keeps its own copy.".into()
+            }),
+        ),
+        (Some(Chosen::Own(Outcome::StopTracking)), _) if is_folder => {
+            ("Saving stops tracking:".into(), None)
+        }
+        (Some(Chosen::Own(Outcome::StopTracking)), _) => (
+            "Saving stops tracking this file on every machine.".into(),
+            Some("Each keeps its own copy.".into()),
+        ),
+        (None, NodeStatus::Tracked) if is_folder => {
+            ("Tracked: every file in this folder.".into(), None)
+        }
+        (None, NodeStatus::Tracked) => ("Tracked.".into(), about(node)),
+        // The list says it all.
+        (None, NodeStatus::HasTracked) => (String::new(), None),
+        (None, NodeStatus::New) => ("New: not captured yet.".into(), about(node)),
+        (None, NodeStatus::Ignored) => (format!("You ignore this {what}, on every machine."), None),
+        (None, NodeStatus::LeftOut { .. }) => ("dotlens never tracks this.".into(), None),
+        (None, NodeStatus::NotTracked) => match (node.too_large, takes) {
+            (Some(too_large), _) => (too_large_said(too_large), None),
+            (None, Some(takes)) if node.recipe.is_some() && !takes.is_empty() => {
+                ("Not tracked. Tracking it takes:".into(), None)
+            }
+            _ => ("Not tracked.".into(), about(node)),
+        },
+    };
+    let fact_style = if chosen(app, node).is_some() {
+        bold().fg(p.mark)
+    } else {
+        Style::new()
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if !fact.is_empty() {
+        lines.push(Line::styled(fact, fact_style));
     }
-    // The row's cycle, or why it has none.
-    after.push(Line::raw(""));
-    match app.tree.as_ref().map(|tree| tree_options(tree, node)) {
-        _ if app.is_new(&node.path) => {
-            after.push(muted("space: track · ignore · nothing".into()));
-        }
-        Some(Ok(options)) => {
-            let words: Vec<&str> = options.iter().map(|o| choice_word(*o, node)).collect();
-            after.push(muted(format!("space: {} · nothing", words.join(" · "))));
-        }
-        // A left-out row says why above already.
-        Some(Err(_)) if matches!(node.status, NodeStatus::LeftOut { .. }) => {
-            after.pop();
-        }
-        Some(Err(why)) => after.push(muted(why)),
-        None => {}
-    }
+    lines.extend(then.map(|then| Line::styled(then, fg(p.muted))));
     let mut lines: Vec<Line<'static>> = lines
         .into_iter()
         .flat_map(|line| wrap(line, width as usize))
         .collect();
-    lines.extend(list);
-    lines.extend(
-        after
-            .into_iter()
-            .flat_map(|line| wrap(line, width as usize)),
-    );
+    if is_folder {
+        let items = items(app, node, inside);
+        lines.extend(items.into_iter().map(|item| item.line(p, width as usize)));
+    }
     lines.extend(contents(app, row, width as usize));
     (title, lines)
+}
+
+/// What a file is, when that matters for sharing it.
+fn about(node: &Node) -> Option<String> {
+    if let Some(target) = &node.link_to {
+        return Some(format!(
+            "A link to {target}. dotlens copies links as links."
+        ));
+    }
+    node.script
+        .then(|| "A script: other machines get it as it is.".into())
 }
 
 /// The top of a file, under the details: as many lines as the pane has room for, cut at its
@@ -864,17 +893,18 @@ fn contents(app: &App, row: TreeRow, width: usize) -> Vec<Line<'static>> {
     if node.kind == NodeKind::Folder {
         return Vec::new();
     }
-    let preview = match &node.status {
-        NodeStatus::LeftOut { reason, .. } => Ok(Preview::LeftOut {
-            reason: reason.clone(),
-        }),
-        _ => match app.tree.as_ref().and_then(|t| t.previews.get(&node.path)) {
-            Some(preview) => preview.clone(),
-            None => return Vec::new(),
-        },
+    // The details say already that it's left out, too large, or a link.
+    if node.kind == NodeKind::Link
+        || node.too_large.is_some()
+        || matches!(node.status, NodeStatus::LeftOut { .. })
+    {
+        return Vec::new();
+    }
+    let Some(preview) = app.tree.as_ref().and_then(|t| t.previews.get(&node.path)) else {
+        return Vec::new();
     };
     let mut lines = vec![Line::raw("")];
-    match &preview {
+    match preview {
         Ok(Preview::Text {
             lines: text,
             masked,

@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::tests::hints;
 use crate::app::{App, Msg, Request};
 use crate::fixture::{self, path};
+use crate::tree::Unlisted;
 
 fn key(code: KeyCode) -> Msg {
     Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -70,6 +71,20 @@ pub(crate) fn answer(app: &mut App) {
                 Request::Preview(at) => {
                     let preview = Ok(fixture::preview(&at));
                     app.update(Msg::Previewed { path: at, preview });
+                }
+                Request::Look(at) => {
+                    let inside = Ok(fixture::inside(&at));
+                    app.update(Msg::Looked { path: at, inside });
+                }
+                Request::Weigh { choices, nodes } => {
+                    let outcomes = nodes
+                        .into_iter()
+                        .map(|node| (node.path.clone(), fixture::outcome(&choices, &node)))
+                        .collect();
+                    app.update(Msg::Weighed {
+                        choices,
+                        outcomes: Ok(outcomes),
+                    });
                 }
                 other => panic!("only listings and searches are asked for here: {other:?}"),
             }
@@ -432,17 +447,11 @@ fn a_failed_listing_says_so_and_goes_back_out_of_the_folder() {
     app.take_requests();
     app.update(Msg::Listed {
         dir: Some(path("~/.claude")),
-        listing: Err("can't read ~/.claude: permission denied".into()),
+        listing: Err(Unlisted::Failed("~/.claude doesn't exist.".into())),
     });
     assert_eq!(zoom(&app), None);
     assert_eq!(selected(&app), "~/.claude");
-    assert!(
-        app.notice
-            .as_ref()
-            .unwrap()
-            .text
-            .contains("permission denied")
-    );
+    assert!(app.notice.as_ref().unwrap().text.contains("doesn't exist"));
 }
 
 #[test]
@@ -452,9 +461,9 @@ fn clicks_select_and_a_second_click_goes_into_a_folder() {
     app.update(Msg::Click { column: 5, row: 3 });
     assert_eq!(app.tree.as_ref().unwrap().selected, 1);
     app.update(Msg::Click { column: 5, row: 3 });
-    assert_eq!(
-        app.take_requests(),
-        [Request::List(Some(path("~/.config")))]
+    assert!(
+        app.take_requests()
+            .contains(&Request::List(Some(path("~/.config"))))
     );
     assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
 }
@@ -890,7 +899,7 @@ fn a_folder_that_cant_be_read_goes_back_up_until_one_can() {
     app.tree.as_mut().unwrap().listings.clear();
     app.update(Msg::Listed {
         dir: Some(path("~/.config/herdr")),
-        listing: Err("gone".into()),
+        listing: Err(Unlisted::Failed("gone".into())),
     });
     assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
     assert!(
@@ -900,11 +909,98 @@ fn a_folder_that_cant_be_read_goes_back_up_until_one_can() {
     );
     app.update(Msg::Listed {
         dir: Some(path("~/.config")),
-        listing: Err("gone".into()),
+        listing: Err(Unlisted::Failed("gone".into())),
     });
     assert_eq!(zoom(&app), None);
     answer(&mut app);
     assert_eq!(selected(&app), "~/.config");
+}
+
+#[test]
+fn choices_that_mean_nothing_anymore_go_with_the_one_they_depended_on() {
+    use crate::tree::TreeChoice::{Ignore, StopTracking, Track};
+    let mut app = opened();
+    let node = |at: &str| {
+        let at = path(at);
+        let listing = fixture::listing(at.parent().map(|p| p.to_string()).as_deref()).unwrap();
+        listing.nodes.into_iter().find(|n| n.path == at).unwrap()
+    };
+    let tree = app.tree.as_mut().unwrap();
+    let claude_md = node("~/.claude/CLAUDE.md");
+    let review = node("~/.claude/skills/review.md");
+    let marks = |tree: &crate::tree::Tree| {
+        let paths = tree.marks.keys();
+        paths.map(|p| p.to_string()).collect::<Vec<_>>()
+    };
+
+    // An ignore stands without the folder above it; an exception to nothing doesn't.
+    let skills = node("~/.claude/skills");
+    tree.choose(&skills, Some(Track));
+    tree.choose(&review, Some(Ignore));
+    tree.choose(&skills, None);
+    assert_eq!(marks(tree), ["~/.claude/skills/review.md"]);
+    tree.unchoose_all();
+
+    // Outside every tracked folder an ignore needs the folder to be tracked.
+    let mut plain = review.clone();
+    plain.entry = None;
+    tree.choose(&skills, Some(Track));
+    tree.choose(&plain, Some(Ignore));
+    tree.choose(&skills, None);
+    assert!(tree.marks.is_empty());
+
+    // A whole entry goes with everything chosen in it.
+    tree.choose(&claude_md, Some(StopTracking));
+    tree.choose(&review, Some(Track));
+    tree.choose(&node("~/.claude"), Some(StopTracking));
+    assert_eq!(marks(tree), ["~/.claude"]);
+    assert_eq!(tree.chosen.len(), 1);
+}
+
+#[test]
+fn an_answer_about_older_choices_is_dropped() {
+    let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
+    answer(&mut app);
+    press(&mut app, " ");
+    let asked = app.take_requests();
+    let Some(Request::Weigh { choices, nodes }) = asked.into_iter().next() else {
+        panic!("what the choice does is asked for");
+    };
+    press(&mut app, " ");
+    app.update(Msg::Weighed {
+        choices,
+        outcomes: Ok(nodes
+            .into_iter()
+            .map(|node| (node.path, Some(dotlens_core::Outcome::Track)))
+            .collect()),
+    });
+    assert!(app.tree.as_ref().unwrap().outcomes.is_empty());
+}
+
+#[test]
+fn choices_that_cant_be_saved_say_so_at_once() {
+    let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
+    press(&mut app, " ");
+    let asked = app.take_requests();
+    let choices = asked.into_iter().find_map(|request| match request {
+        Request::Weigh { choices, .. } => Some(choices),
+        _ => None,
+    });
+    app.update(Msg::Weighed {
+        choices: choices.unwrap(),
+        outcomes: Err("A broader pattern still ignores it.".into()),
+    });
+    assert!(
+        app.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("broader pattern")
+    );
+    app.update(Msg::Nothing);
+    assert_eq!(app.take_requests(), [], "asked once");
 }
 
 #[test]
@@ -957,8 +1053,8 @@ fn a_file_selected_is_read_once_for_the_pane() {
     let asked = app.take_requests();
     assert_eq!(
         asked,
-        [],
-        "a folder needs no preview; CLAUDE.md is read already"
+        [Request::Look(path("~/.claude/commands"))],
+        "a folder is looked into, not read; CLAUDE.md is read already"
     );
     assert_eq!(read(&app), 1);
     // What's read can change: a reload reads it again, once its folder is listed again.

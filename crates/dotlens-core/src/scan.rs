@@ -129,6 +129,26 @@ pub fn scan(entry: &Entry, home: &Path) -> Result<Scan> {
     Ok(scan)
 }
 
+/// True when `entry`'s lists take a file or link at or under `path`: names only, stopping at the
+/// first, so it's quick in a big folder.
+pub(crate) fn takes_any(entry: &Entry, home: &Path, path: &HomePath) -> Result<bool> {
+    let root = path.under(home);
+    let Ok(metadata) = fs::symlink_metadata(&root) else {
+        return Ok(false);
+    };
+    let rules = Rules::for_entry(entry, home, entry.target.under(home).is_dir())?;
+    let takes = |path: &Path| !rules.excludes(path, false) && rules.includes(path);
+    if !metadata.is_dir() {
+        return Ok(takes(&root));
+    }
+    Ok(WalkDir::new(&root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|dent| !rules.prunes(dent.path(), dent.file_type().is_dir()))
+        .filter_map(|dent| dent.ok())
+        .any(|dent| !dent.file_type().is_dir() && takes(dent.path())))
+}
+
 impl Scan {
     fn add(&mut self, home: &Path, path: &Path, file_type: fs::FileType) {
         let Some(home_path) = home_path(home, path) else {

@@ -23,7 +23,7 @@ use crate::paths::Mode;
 use crate::paths::{HomePath, ProfileName};
 use crate::recipes::{Recipe, mixed_files, recipe_for, recipes};
 use crate::rules::{HiddenNames, Rules};
-use crate::scan::{ItemKind, scan};
+use crate::scan::{ItemKind, scan, takes_any};
 use crate::scripts::is_script;
 use crate::state::Op;
 use crate::view::CaptureView;
@@ -117,6 +117,17 @@ pub struct ChoicesPlan {
     pub view: CaptureView,
     /// What the tracked paths hold that's worth knowing first: scripts, mixed files.
     pub warnings: Vec<TrackWarning>,
+}
+
+/// See [`Context::after`].
+pub(crate) struct After {
+    /// This machine's context with the new manifest in place.
+    pub(crate) ctx: Context,
+    pub(crate) text: String,
+    subjects: Vec<String>,
+    warnings: Vec<TrackWarning>,
+    untracked: Vec<IgnoreItem>,
+    ignored: Vec<IgnoreItem>,
 }
 
 /// What untracking an entry will do, for the frontend to show before applying. Read-only
@@ -258,7 +269,7 @@ impl Context {
     ) -> Result<TrackPlan> {
         let head = self.head()?;
         let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
-        let change = self.change_for(&text, target, profile)?;
+        let change = self.change_for(&text, target, profile, true)?;
         let capture = if capture {
             let (plan, mut view) = self.capture_after(&change.manifest, target)?;
             view.manifest = None;
@@ -302,75 +313,14 @@ impl Context {
                 return Err(Error::PickedAndIgnored(path.to_string()));
             }
         }
-        let mut text = crate::fs_util::read(&Manifest::path(&self.repo))?;
-        let mut after = self.with_manifest(self.manifest.clone());
-        let mut subjects = Vec::new();
-        let mut warnings = Vec::new();
-        let mut untracked = Vec::new();
-        // An entry goes whole; a path inside one stays out of it from now on.
-        let (entries, stops): (Vec<&HomePath>, Vec<&HomePath>) = untracks
-            .iter()
-            .partition(|path| self.entry_containing(path).is_none());
-        for path in entries {
-            let change = after.untrack_change(&text, path)?;
-            subjects.push(format!(
-                "Stop tracking {} in {}",
-                change.entry.target, change.entry.profile
-            ));
-            text = change.text;
-            after.manifest = change.manifest;
-            untracked.push(IgnoreItem {
-                path: path.clone(),
-                removed: change.removed,
-            });
-        }
-        // A track under a path ignored (or no longer tracked) in the same save is an exception
-        // to that: it goes after it. Every other track goes first, so ignores inside a folder tracked in
-        // the same save land in its new entry.
-        let under_ignore = |target: &HomePath| {
-            let mut left_out = ignores.iter().chain(stops.iter().copied());
-            left_out.any(|ignore| ignore.contains(target))
-        };
-        let (exceptions, plain): (Vec<_>, Vec<_>) =
-            tracks.iter().partition(|(target, _)| under_ignore(target));
-        for (target, profile) in plain {
-            let change = after.change_for(&text, target, profile)?;
-            text = change.text;
-            after.manifest = change.manifest;
-            subjects.push(change.subject);
-            warnings.extend(change.warnings);
-        }
-        for path in stops {
-            let change = after.ignore_change(&after.manifest, &text, path)?;
-            if let Some(new) = change.text {
-                text = new;
-            }
-            after.manifest = change.manifest;
-            subjects.push(format!("Stop tracking {path} in {}", change.profile));
-            untracked.push(IgnoreItem {
-                path: path.clone(),
-                removed: change.removed,
-            });
-        }
-        let mut ignored = Vec::new();
-        for path in ignores {
-            let change = after.ignore_change(&after.manifest, &text, path)?;
-            if let Some(new) = change.text {
-                text = new;
-            }
-            after.manifest = change.manifest;
-            ignored.push(IgnoreItem {
-                path: path.clone(),
-                removed: change.removed,
-            });
-        }
-        for (target, profile) in exceptions {
-            let change = after.change_for(&text, target, profile)?;
-            text = change.text;
-            after.manifest = change.manifest;
-            subjects.push(change.subject);
-            warnings.extend(change.warnings);
-        }
+        let After {
+            ctx: after,
+            text,
+            subjects,
+            warnings,
+            mut untracked,
+            mut ignored,
+        } = self.after(tracks, ignores, untracks, true)?;
         let status = after.status()?;
         // An ignore removes the snapshots it leaves out; an exception keeps its own.
         let still_tracked: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
@@ -410,6 +360,107 @@ impl Context {
             view,
             warnings,
         })
+    }
+
+    /// The manifest once `tracks`, `ignores` and `untracks` are saved together, worked out but
+    /// not written; see [`Context::plan_choices`]. `warn` looks through the files tracked for
+    /// what's worth knowing first, which reads them.
+    pub(crate) fn after(
+        &self,
+        tracks: &[(HomePath, ProfileName)],
+        ignores: &[HomePath],
+        untracks: &[HomePath],
+        warn: bool,
+    ) -> Result<After> {
+        let mut text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let mut after = self.with_manifest(self.manifest.clone());
+        let mut subjects = Vec::new();
+        let mut warnings = Vec::new();
+        let mut untracked = Vec::new();
+        // An entry goes whole; a path inside one stays out of it from now on.
+        let (entries, stops): (Vec<&HomePath>, Vec<&HomePath>) = untracks
+            .iter()
+            .partition(|path| self.entry_containing(path).is_none());
+        for path in entries {
+            let change = after.untrack_change(&text, path)?;
+            subjects.push(format!(
+                "Stop tracking {} in {}",
+                change.entry.target, change.entry.profile
+            ));
+            text = change.text;
+            after.manifest = change.manifest;
+            untracked.push(IgnoreItem {
+                path: path.clone(),
+                removed: change.removed,
+            });
+        }
+        // A track under a path ignored (or no longer tracked) in the same save is an exception
+        // to that: it goes after it. Every other track goes first, so ignores inside a folder
+        // tracked in the same save land in its new entry.
+        let under_ignore = |target: &HomePath| {
+            let mut left_out = ignores.iter().chain(stops.iter().copied());
+            left_out.any(|ignore| ignore.contains(target))
+        };
+        let (exceptions, plain): (Vec<_>, Vec<_>) =
+            tracks.iter().partition(|(target, _)| under_ignore(target));
+        for (target, profile) in plain {
+            let covered = tracks.iter().any(|(folder, _)| folder.contains(target));
+            let change = match after.change_for(&text, target, profile, warn) {
+                // A folder tracked in the same save takes it already.
+                Err(Error::AlreadyTracked(_)) if covered => continue,
+                change => change?,
+            };
+            text = change.text;
+            after.manifest = change.manifest;
+            subjects.push(change.subject);
+            warnings.extend(change.warnings);
+        }
+        for path in stops {
+            let change = after.ignore_change(&after.manifest, &text, path)?;
+            if let Some(new) = change.text {
+                text = new;
+            }
+            after.manifest = change.manifest;
+            subjects.push(format!("Stop tracking {path} in {}", change.profile));
+            untracked.push(IgnoreItem {
+                path: path.clone(),
+                removed: change.removed,
+            });
+        }
+        let mut ignored = Vec::new();
+        for path in ignores {
+            let change = after.ignore_change(&after.manifest, &text, path)?;
+            if let Some(new) = change.text {
+                text = new;
+            }
+            after.manifest = change.manifest;
+            ignored.push(IgnoreItem {
+                path: path.clone(),
+                removed: change.removed,
+            });
+        }
+        for (target, profile) in exceptions {
+            let change = after.change_for(&text, target, profile, warn)?;
+            text = change.text;
+            after.manifest = change.manifest;
+            subjects.push(change.subject);
+            warnings.extend(change.warnings);
+        }
+        Ok(After {
+            ctx: after,
+            text,
+            subjects,
+            warnings,
+            untracked,
+            ignored,
+        })
+    }
+
+    /// The profile a track of `path` goes to when none is named: its tracked folder's, else
+    /// this machine's first.
+    pub fn profile_for(&self, path: &HomePath) -> ProfileName {
+        self.entry_containing(path)
+            .map_or_else(|| self.config.profiles[0].clone(), |e| e.profile.clone())
     }
 
     /// This machine's context with `manifest` in place of the repo's, for planning against a
@@ -537,12 +588,14 @@ impl Context {
     }
 
     /// The manifest change tracking `target` makes; see [`Context::track`].
-    /// `text` is the manifest's text as `self.manifest` stands; the change edits it.
+    /// `text` is the manifest's text as `self.manifest` stands; the change edits it. Without
+    /// `warn` it carries no warnings, and doesn't read files to look for them.
     fn change_for(
         &self,
         text: &str,
         target: &HomePath,
         profile: &ProfileName,
+        warn: bool,
     ) -> Result<ManifestChange> {
         if let Some(entry) = self.entry_containing(target).cloned() {
             if &entry.profile != profile {
@@ -556,7 +609,7 @@ impl Context {
                     }],
                 });
             }
-            return self.opt_in(text, entry, target);
+            return self.opt_in(text, entry, target, warn);
         }
         if !self.config.profiles.contains(profile) {
             return Err(Error::ProfileNotChosen(profile.clone()));
@@ -571,7 +624,7 @@ impl Context {
         };
         let is_dir = metadata.is_dir();
         if let Some(folder) = self.allowlist_folder(target) {
-            return self.folder_change(text, &folder, target, is_dir, profile);
+            return self.folder_change(text, &folder, target, is_dir, profile, warn);
         }
         let recipe = recipe_for(target).filter(|_| is_dir);
         let entry = Entry {
@@ -604,7 +657,11 @@ impl Context {
         }
         self.config.check_profiles(&manifest, &self.env)?;
 
-        let warnings = self.track_warnings(&entry, &rules)?;
+        let warnings = if warn {
+            self.track_warnings(&entry, &rules)?
+        } else {
+            Vec::new()
+        };
         let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
             push_entry(doc, &entry, is_dir)
         })?;
@@ -657,6 +714,7 @@ impl Context {
         path: &HomePath,
         is_dir: bool,
         profile: &ProfileName,
+        warn: bool,
     ) -> Result<ManifestChange> {
         let home = &self.env.home;
         let live = path.under(home);
@@ -700,11 +758,14 @@ impl Context {
         self.config.check_profiles(&manifest, &self.env)?;
 
         let rules = Rules::for_entry(&entry, home, true)?;
-        let warnings = self
-            .track_warnings(&entry, &rules)?
-            .into_iter()
-            .filter_map(|warning| scoped(warning, path))
-            .collect();
+        let warnings = if warn {
+            self.track_warnings(&entry, &rules)?
+                .into_iter()
+                .filter_map(|warning| scoped(warning, path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
             push_entry(doc, &entry, true)
         })?;
@@ -733,7 +794,13 @@ impl Context {
     /// when the entry has an allowlist, adds it to the entry's `added` list. Refuses, changing
     /// nothing, a path that's missing, denied by the built-in lists, already tracked, or still
     /// left out by a broader ignore pattern.
-    fn opt_in(&self, text: &str, entry: Entry, path: &HomePath) -> Result<ManifestChange> {
+    fn opt_in(
+        &self,
+        text: &str,
+        entry: Entry,
+        path: &HomePath,
+        warn: bool,
+    ) -> Result<ManifestChange> {
         let home = &self.env.home;
         let live = path.under(home);
         let is_dir = match fs::symlink_metadata(&live) {
@@ -790,11 +857,14 @@ impl Context {
         }
         let new_rules = Rules::for_entry(&updated, home, true)?;
 
-        let warnings = self
-            .track_warnings(&updated, &new_rules)?
-            .into_iter()
-            .filter_map(|warning| scoped(warning, path))
-            .collect();
+        let warnings = if warn {
+            self.track_warnings(&updated, &new_rules)?
+                .into_iter()
+                .filter_map(|warning| scoped(warning, path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
             let table = entry_table(doc, &entry.profile, &entry.target)?;
             set_list(table, "include", &updated.include);
@@ -823,10 +893,7 @@ impl Context {
 
     /// True when `entry`'s lists track at least one file at or under `path` here.
     fn tracks_under(&self, entry: &Entry, path: &HomePath) -> Result<bool> {
-        Ok(scan(entry, &self.env.home)?
-            .items
-            .iter()
-            .any(|item| item.path == *path || path.contains(&item.path)))
+        takes_any(entry, &self.env.home, path)
     }
 
     /// The entry's recipe folders that exist here, that it doesn't track yet, and that its
@@ -2208,6 +2275,28 @@ include = ["settings.json", "old.json"]
             .unwrap_err();
 
         assert!(matches!(err, Error::PickedAndIgnored(_)), "{err:?}");
+    }
+
+    #[test]
+    fn choices_track_a_folder_and_a_file_it_takes_once() {
+        let f = setup();
+        f.live(".tool/a", "a").live(".tool/b", "b");
+        let mut ctx = ctx(&f);
+        let planned = ctx
+            .plan_choices(
+                &[
+                    (home("~/.tool"), profile("base")),
+                    (home("~/.tool/a"), profile("base")),
+                ],
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap();
+        ctx.apply_capture(planned.plan).unwrap();
+        let entry = last_entry(&f);
+        assert_eq!(entry.target, home("~/.tool"));
+        assert!(entry.include.is_empty(), "{entry:?}");
     }
 
     #[test]
