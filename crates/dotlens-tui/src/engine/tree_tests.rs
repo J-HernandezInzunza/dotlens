@@ -322,3 +322,20 @@ fn enter_on_a_real_file_shows_it_in_the_viewer() {
         path("~/.config/ghostty/config")
     );
 }
+
+#[test]
+fn the_save_review_names_backup_copies_a_folder_brings() {
+    let (_world, mut mini) = home();
+    set_live(&mini, ".config/ghostty/config.orig", "font-size = 12\n");
+    let (mut app, mut engine) = screen(&mut mini);
+    go(&mut app, &mut engine, "~/.config/ghostty");
+    keys(&mut app, &mut engine, "ts");
+    // As the words read, across the box's wrapping.
+    let text = plan_text(&app).replace('\n', " ");
+    assert!(
+        text.contains(
+            "~/.config/ghostty holds a backup copy: config.orig. It's tracked with the rest unless you ignore it."
+        ),
+        "{text}"
+    );
+}

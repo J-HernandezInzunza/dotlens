@@ -2099,8 +2099,17 @@ impl App {
             hints.push(("d", "discard".into()));
         }
         // esc before `.`: when the row is short, the way out stays.
+        // Clearing the filter keeps its match selected, in the match's own folder: say which.
         let back = match (&tree.filter, &tree.came_from, &tree.zoom) {
-            (Some(_), _, _) => "clear filter".to_string(),
+            (Some(_), _, _) => match tree
+                .selected_row()
+                .map(|row| row.node.path.parent())
+                .filter(|folder| *folder != tree.zoom)
+            {
+                Some(Some(folder)) => format!("back to {}/", name_of(&folder)),
+                Some(None) => "back to home".into(),
+                None => "clear filter".into(),
+            },
             (None, Some(came), Some(zoom)) if came.folder == *zoom => {
                 format!("back to \"{}\"", came.query)
             }

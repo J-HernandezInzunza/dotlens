@@ -22,7 +22,7 @@ use crate::manifest::{
 use crate::paths::Mode;
 use crate::paths::{HomePath, ProfileName};
 use crate::recipes::{Recipe, mixed_files, recipe_for, recipes};
-use crate::rules::Rules;
+use crate::rules::{HiddenNames, Rules};
 use crate::scan::{ItemKind, scan};
 use crate::scripts::is_script;
 use crate::state::Op;
@@ -191,6 +191,12 @@ pub enum TrackWarning {
     Scripts {
         path: HomePath,
         scripts: Vec<HomePath>,
+    },
+    /// Files the change starts tracking that are rarely config by intent (backup copies,
+    /// macOS's own files), with what each is: they're tracked with the rest unless ignored.
+    HiddenNames {
+        path: HomePath,
+        files: Vec<(HomePath, &'static str)>,
     },
 }
 
@@ -1197,6 +1203,18 @@ impl Context {
                 scripts,
             });
         }
+        let hidden = HiddenNames::new(home)?;
+        let files: Vec<(HomePath, &'static str)> = items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::File { .. }))
+            .filter_map(|item| Some((item.path.clone(), hidden.why_file(&item.path.under(home))?)))
+            .collect();
+        if !files.is_empty() {
+            warnings.push(TrackWarning::HiddenNames {
+                path: entry.target.clone(),
+                files,
+            });
+        }
         for item in items {
             let ItemKind::Symlink { target, .. } = &item.kind else {
                 continue;
@@ -1238,6 +1256,16 @@ fn scoped(warning: TrackWarning, path: &HomePath) -> Option<TrackWarning> {
             (!scripts.is_empty()).then(|| TrackWarning::Scripts {
                 path: path.clone(),
                 scripts,
+            })
+        }
+        TrackWarning::HiddenNames { files, .. } => {
+            let files: Vec<(HomePath, &'static str)> = files
+                .into_iter()
+                .filter(|(file, _)| file == path || path.contains(file))
+                .collect();
+            (!files.is_empty()).then(|| TrackWarning::HiddenNames {
+                path: path.clone(),
+                files,
             })
         }
         TrackWarning::MixedFile { path: ref at, .. }
@@ -2715,6 +2743,30 @@ include = ["settings.json", "old.json"]
             outcome.warnings.contains(&TrackWarning::Scripts {
                 path: home("~/.dots"),
                 scripts: vec![home("~/.dots/bin/run.sh"), home("~/.dots/hooks/pre")],
+            }),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+
+    #[test]
+    fn tracking_a_folder_names_the_backup_copies_and_macos_files_it_takes() {
+        let f = setup();
+        f.live(".dots/rc.toml", "x")
+            .live(".dots/rc.toml.orig", "x")
+            .live(".dots/sub/a.backup", "x")
+            .live(".dots/.cups/lpoptions", "x");
+
+        let outcome = ctx(&f).track(&home("~/.dots"), &profile("base")).unwrap();
+
+        assert!(
+            outcome.warnings.contains(&TrackWarning::HiddenNames {
+                path: home("~/.dots"),
+                files: vec![
+                    (home("~/.dots/.cups/lpoptions"), "macOS file"),
+                    (home("~/.dots/rc.toml.orig"), "backup copy"),
+                    (home("~/.dots/sub/a.backup"), "backup copy"),
+                ],
             }),
             "{:?}",
             outcome.warnings

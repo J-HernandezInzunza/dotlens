@@ -607,7 +607,7 @@ fn the_filter_hints() {
             ("/", "edit filter"),
             ("s", "review and save"),
             ("enter", "go to"),
-            ("esc", "clear filter"),
+            ("esc", "back to .claude/"),
             (".", "show hidden")
         ]
     );
@@ -893,5 +893,26 @@ fn the_viewer_hints() {
             ("g/G", "top/bottom"),
             ("esc", "back")
         ]
+    );
+}
+
+#[test]
+fn esc_on_kept_results_says_where_it_goes() {
+    let mut app = opened();
+    typed(&mut app, "/npmrc");
+    app.update(key(KeyCode::Enter));
+    assert!(
+        hints(&app).contains(&("esc", "clear filter")),
+        "the match is in the folder shown: {:?}",
+        hints(&app)
+    );
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/keys");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(selected(&app), "~/.config/herdr/keys.toml");
+    assert!(
+        hints(&app).contains(&("esc", "back to herdr/")),
+        "{:?}",
+        hints(&app)
     );
 }

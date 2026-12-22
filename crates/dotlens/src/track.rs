@@ -177,6 +177,33 @@ pub(crate) fn print_tracked(
                 out,
                 "Warning: {path} links to {target}, outside home; it may not mean the same on another machine."
             )?,
+            TrackWarning::HiddenNames { path, files } => {
+                let below = |file: &HomePath| {
+                    file.relative()
+                        .strip_prefix(path.relative())
+                        .map_or(file.relative(), |rest| rest.trim_start_matches('/'))
+                        .to_string()
+                };
+                match files.as_slice() {
+                    [(file, what)] => writeln!(
+                        out,
+                        "Note: {path} holds a {what}: {}. It's tracked with the rest unless you ignore it.",
+                        below(file)
+                    )?,
+                    files => {
+                        let names: Vec<String> = files
+                            .iter()
+                            .map(|(file, what)| format!("{} ({what})", below(file)))
+                            .collect();
+                        writeln!(
+                            out,
+                            "Note: {path} holds {} files rarely meant as config: {}. They're tracked with the rest unless you ignore them.",
+                            files.len(),
+                            names.join(", ")
+                        )?
+                    }
+                }
+            }
             TrackWarning::Scripts { path, scripts } => {
                 let names: Vec<&str> = scripts
                     .iter()
