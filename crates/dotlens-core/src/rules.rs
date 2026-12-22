@@ -243,6 +243,20 @@ impl HiddenNames {
         })
     }
 
+    /// What the file at `path` is when its name, or a folder's above it, is one the tree hides
+    /// (`.cups/lpoptions` is a macOS file).
+    pub(crate) fn why_file(&self, path: &Path) -> Option<&'static str> {
+        let relative = relative_to(&self.home, path)?;
+        self.groups
+            .iter()
+            .find(|(matcher, _)| {
+                matcher
+                    .matched_path_or_any_parents(relative, false)
+                    .is_ignore()
+            })
+            .map(|(_, what)| *what)
+    }
+
     /// What `path` is when its own name is one the tree hides; what's inside such a folder isn't.
     pub(crate) fn why(&self, path: &Path, is_dir: bool) -> Option<&'static str> {
         let relative = relative_to(&self.home, path)?;

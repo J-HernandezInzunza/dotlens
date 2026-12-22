@@ -658,8 +658,12 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
                     .map(|(i, (key, what))| if i > 0 { 3 } else { 0 } + key.chars().count() + 1 + what.chars().count())
                     .sum::<usize>()
         };
+        // Short of room, the last hint goes first, but never the way out (`esc`).
         while hints.len() > 1 && len(&hints) > room {
-            hints.pop();
+            match hints.iter().rposition(|(key, _)| !key.starts_with("esc")) {
+                Some(last) => hints.remove(last),
+                None => hints.pop().expect("more than one"),
+            };
         }
         if hints.is_empty() {
             continue;

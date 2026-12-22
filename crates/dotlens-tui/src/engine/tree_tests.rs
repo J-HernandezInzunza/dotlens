@@ -299,3 +299,43 @@ fn a_new_search_drops_the_one_before_and_a_stopped_one_says_nothing() {
     assert!(engine.poll_search().is_empty());
     assert!(engine.wait_search().is_empty());
 }
+
+#[test]
+fn enter_on_a_real_file_shows_it_in_the_viewer() {
+    let (_world, mut mini) = home();
+    let (mut app, mut engine) = screen(&mut mini);
+    go(&mut app, &mut engine, "~/.config/ghostty/config");
+    keys(&mut app, &mut engine, "⏎");
+    let Some(crate::dialog::Dialog::View(view)) = &app.dialog else {
+        panic!("the viewer: {:?}", app.dialog);
+    };
+    assert_eq!(view.title, "~/.config/ghostty/config · 1 line");
+    let text: Vec<String> = crate::dialog::lines(&app, 80)
+        .iter()
+        .map(|line| line.to_string())
+        .collect();
+    assert_eq!(text, ["1  font-size = 14"]);
+    keys(&mut app, &mut engine, "⎋");
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.tree.as_ref().unwrap().selected_row().unwrap().node.path,
+        path("~/.config/ghostty/config")
+    );
+}
+
+#[test]
+fn the_save_review_names_backup_copies_a_folder_brings() {
+    let (_world, mut mini) = home();
+    set_live(&mini, ".config/ghostty/config.orig", "font-size = 12\n");
+    let (mut app, mut engine) = screen(&mut mini);
+    go(&mut app, &mut engine, "~/.config/ghostty");
+    keys(&mut app, &mut engine, "ts");
+    // As the words read, across the box's wrapping.
+    let text = plan_text(&app).replace('\n', " ");
+    assert!(
+        text.contains(
+            "~/.config/ghostty holds a backup copy: config.orig. It's tracked with the rest unless you ignore it."
+        ),
+        "{text}"
+    );
+}

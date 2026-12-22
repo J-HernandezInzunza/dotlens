@@ -1,0 +1,8 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Tracking ~/.dots in base.
+  Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
+Note: ~/.dots holds 2 files rarely meant as config: .cups/lpoptions (macOS file), rc.toml.orig (backup copy). They're tracked with the rest unless you ignore them.
+Capture its files with `dotlens capture`.

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dotlens_core::view::{Choice, ChoiceSummary, Choices, Mark, Suggested, Upstream};
 use dotlens_core::{
     Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, Found, HomePath,
-    LeftOutEntry, Listing, MergeView, Overview, Pick, ProfileName, PushView, RepoState,
+    LeftOutEntry, Listing, MergeView, Overview, Pick, Preview, ProfileName, PushView, RepoState,
     RestoreView, Row, SearchEnd, State, Theme, TrackWarning, UndoView,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -161,6 +161,11 @@ pub(crate) enum Msg {
         generation: u64,
         found: Found,
     },
+    /// What a file holds, or why it couldn't be read.
+    Previewed {
+        path: HomePath,
+        preview: Result<Preview, String>,
+    },
     /// A search is done: how it ended, or why it couldn't start.
     Searched {
         generation: u64,
@@ -297,6 +302,8 @@ pub(crate) enum Request {
     },
     /// Stop the search running, if one is.
     StopSearch,
+    /// What a file holds, for the pane and the viewer.
+    Preview(HomePath),
     Plan(Write),
     /// Merge a conflict with git alone; a plan if git can, else the question about the tool.
     Merge(String),
@@ -428,6 +435,7 @@ impl App {
                 }
             }
             Msg::Searched { generation, end } => self.searched(generation, end),
+            Msg::Previewed { path, preview } => self.previewed(path, preview),
             Msg::Planned(planned) => self.planned(planned),
             Msg::Applied { data, notice } => {
                 // A save took the tree's choices with it.
@@ -465,6 +473,48 @@ impl App {
             self.requests.push(Request::Reload);
         }
         self.settle();
+        self.read_selected();
+    }
+
+    /// Asks for what the tree's selected file holds, for the pane, unless it's read already.
+    fn read_selected(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let Some(path) = tree
+            .selected_row()
+            .filter(|row| row.readable())
+            .map(|row| row.node.path.clone())
+        else {
+            return;
+        };
+        if !tree.previews.contains_key(&path) && tree.reading.insert(path.clone()) {
+            self.requests.push(Request::Preview(path));
+        }
+    }
+
+    fn previewed(&mut self, path: HomePath, preview: Result<Preview, String>) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        tree.reading.remove(&path);
+        tree.previews.insert(path.clone(), preview);
+        if tree.view_when_read.as_ref() == Some(&path) {
+            tree.view_when_read = None;
+            self.view(path);
+        }
+    }
+
+    /// Opens the viewer on a file over the tree: read-only, `esc` comes back as it was.
+    fn view(&mut self, path: HomePath) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let Some(preview) = tree.previews.get(&path) else {
+            tree.view_when_read = Some(path);
+            return;
+        };
+        self.dialog = Some(Dialog::View(dialog::viewer(&self.palette, &path, preview)));
     }
 
     /// An error that doesn't fit the notice line (a list, or a long git message) opens in a
@@ -678,6 +728,9 @@ impl App {
             tree.reselect = tree.selected_row().map(|row| row.node.path.clone());
             let dirs: Vec<Option<HomePath>> = tree.listings.keys().cloned().collect();
             tree.listings.clear();
+            // Files may have changed too: read again when shown.
+            tree.previews.clear();
+            tree.reading.clear();
             self.requests.extend(dirs.into_iter().map(Request::List));
         }
         // The filter's matches may have changed too.
@@ -876,6 +929,10 @@ impl App {
         let selected = tree
             .selected_row()
             .map(|row| (row.node.path.clone(), row.opens()));
+        let readable = tree
+            .selected_row()
+            .filter(|row| row.readable())
+            .map(|row| row.node.path.clone());
         // Moving on means the row to select after a save no longer matters.
         tree.reselect = None;
         match key.code {
@@ -930,6 +987,9 @@ impl App {
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
                 if let Some((path, true)) = selected {
                     self.go_into(path);
+                } else if let (KeyCode::Enter, Some(path)) = (key.code, readable) {
+                    // enter opens: a folder to go into, a file to read.
+                    self.view(path);
                 }
             }
             _ => {}
@@ -1190,7 +1250,9 @@ impl App {
             let keys = matches!(dialog, Dialog::Keys { .. });
             let confirm = match dialog {
                 Dialog::Plan(plan) => plan.confirm.as_ref().map(|c| c.then.clone()),
-                Dialog::Keys { .. } | Dialog::Undo { .. } | Dialog::Quit(_) => None,
+                Dialog::Keys { .. } | Dialog::Undo { .. } | Dialog::Quit(_) | Dialog::View(_) => {
+                    None
+                }
             };
             let scroll = dialog.scroll_mut();
             match key.code {
@@ -1397,6 +1459,15 @@ impl App {
     }
 
     /// Every file waiting in Undecided: new ones, then suggested folders' files.
+    /// A new file its folder's lists take: it waits in Capture, not for a decision.
+    pub(crate) fn waits_in_capture(&self, path: &HomePath) -> bool {
+        self.data
+            .overview
+            .capture
+            .iter()
+            .any(|row| row.file.path == *path)
+    }
+
     fn undecided_files(&self) -> Vec<HomePath> {
         let new = self
             .data
@@ -2017,15 +2088,28 @@ impl App {
             ("/", if filtering { "edit filter" } else { "search" }.into()),
             ("s", "review and save".into()),
         ];
-        if tree.selected_row().is_some_and(|row| row.opens()) {
-            hints.push(("enter", if filtering { "go to" } else { "open" }.into()));
+        match tree.selected_row() {
+            Some(row) if row.opens() => {
+                hints.push(("enter", if filtering { "go to" } else { "open" }.into()));
+            }
+            Some(row) if row.readable() => hints.push(("enter", "view".into())),
+            _ => {}
         }
         if self.unsaved() > 0 {
             hints.push(("d", "discard".into()));
         }
         // esc before `.`: when the row is short, the way out stays.
+        // Clearing the filter keeps its match selected, in the match's own folder: say which.
         let back = match (&tree.filter, &tree.came_from, &tree.zoom) {
-            (Some(_), _, _) => "clear filter".to_string(),
+            (Some(_), _, _) => match tree
+                .selected_row()
+                .map(|row| row.node.path.parent())
+                .filter(|folder| *folder != tree.zoom)
+            {
+                Some(Some(folder)) => format!("back to {}/", name_of(&folder)),
+                Some(None) => "back to home".into(),
+                None => "clear filter".into(),
+            },
             (None, Some(came), Some(zoom)) if came.folder == *zoom => {
                 format!("back to \"{}\"", came.query)
             }
@@ -2057,6 +2141,14 @@ impl App {
                 ];
             }
             Some(Dialog::Plan(_)) => return vec![("esc", "close"), ("j/k", "scroll")],
+            Some(Dialog::View(_)) => {
+                return vec![
+                    ("j/k", "scroll"),
+                    ("ctrl-d/u", "page"),
+                    ("g/G", "top/bottom"),
+                    ("esc", "back"),
+                ];
+            }
             None => {}
         }
         if self.diff {

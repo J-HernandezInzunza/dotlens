@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::context::Context;
+use crate::diff::BINARY_CHECK_BYTES;
 use crate::manifest::Entry;
 use crate::paths::HomePath;
 use crate::recipes::recipes;
 use crate::rules::{HiddenNames, Rules, TOOLCHAINS};
 use crate::scripts::is_script;
+use crate::secrets::mask_lines;
 use crate::{Error, Result};
 
 /// What's in one folder.
@@ -80,6 +82,23 @@ pub enum NodeStatus {
         own_folder: bool,
     },
     NotTracked,
+}
+
+/// What a file holds, for looking at it before choosing what to do with it. Never written
+/// anywhere; secrets are masked as in diffs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Preview {
+    /// Each line, secrets masked; `masked` lines had one.
+    Text { lines: Vec<String>, masked: usize },
+    /// Over the size dotlens tracks: not read.
+    TooLarge { bytes: u64, limit: u64 },
+    /// Not text: a NUL byte near the start, or not UTF-8.
+    Binary,
+    /// A built-in list leaves it out: not read.
+    LeftOut { reason: String },
+    /// A link, never followed.
+    Link { target: String },
 }
 
 /// One batch of a search's matches: those found in one folder read.
@@ -171,6 +190,50 @@ impl Context {
             anchors,
             entry_rules,
         })
+    }
+
+    /// What the file at `path` holds, as the tree lists it: what a built-in list leaves out
+    /// and files over the size dotlens tracks aren't read. Only paths the tree lists.
+    pub fn preview(&self, path: &HomePath) -> Result<Preview> {
+        let listing = self.lister()?.read(path.parent().as_ref(), false)?;
+        let node = listing
+            .nodes
+            .into_iter()
+            .find(|node| node.path == *path)
+            .ok_or_else(|| Error::TargetMissing(path.clone()))?;
+        let live = path.under(&self.env.home);
+        let read_error = |source| Error::Read {
+            path: live.clone(),
+            source,
+        };
+        if let NodeStatus::LeftOut { reason, .. } = node.status {
+            return Ok(Preview::LeftOut { reason });
+        }
+        if node.kind == NodeKind::Link {
+            let target = fs::read_link(&live).map_err(read_error)?;
+            return Ok(Preview::Link {
+                target: target.display().to_string(),
+            });
+        }
+        let bytes = fs::metadata(&live).map_err(read_error)?.len();
+        let limit = self.capture_limit();
+        if bytes > limit {
+            return Ok(Preview::TooLarge { bytes, limit });
+        }
+        let content = fs::read(&live).map_err(read_error)?;
+        let head = &content[..content.len().min(BINARY_CHECK_BYTES)];
+        match std::str::from_utf8(&content) {
+            Ok(text) if !head.contains(&0) => {
+                let lines = mask_lines(text);
+                let masked = lines
+                    .iter()
+                    .zip(text.lines())
+                    .filter(|(shown, line)| shown != line)
+                    .count();
+                Ok(Preview::Text { lines, masked })
+            }
+            _ => Ok(Preview::Binary),
+        }
     }
 
     /// The paths in `dir` (home itself when `None`) as the tree lists them; see
@@ -984,5 +1047,91 @@ target = "~/.zshrc"
 
         assert!(ctx.list_home(None).is_ok(), "home still lists");
         assert!(ctx.list_home(Some(&home("~/.config/broken"))).is_err());
+    }
+
+    fn preview(f: &Fixture, path: &str) -> Result<Preview> {
+        Context::load(f.env.clone()).unwrap().preview(&home(path))
+    }
+
+    #[test]
+    fn a_preview_holds_a_text_files_lines_with_secrets_masked() {
+        let f = fixture();
+        f.live(
+            ".claude/settings.json",
+            "{\n  \"model\": \"opus\",\n  \"key\": \"ghp_a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5a1B2c3\"\n}\n",
+        );
+
+        let Preview::Text { lines, masked } = preview(&f, "~/.claude/settings.json").unwrap()
+        else {
+            panic!("text");
+        };
+        assert_eq!(masked, 1, "lines with a secret masked");
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[1], "  \"model\": \"opus\",");
+        assert!(lines[2].contains("****"), "{}", lines[2]);
+        assert!(!lines[2].contains("ghp_"), "{}", lines[2]);
+    }
+
+    #[test]
+    fn a_preview_doesnt_read_a_file_over_the_size_limit() {
+        let f = Fixture::new(
+            "version = 1\n[profiles.base]\n\n[limits]\nmax_file_kib = 1\n",
+            &["base"],
+        );
+        f.live(".big.toml", &"a".repeat(1500));
+
+        assert_eq!(
+            preview(&f, "~/.big.toml").unwrap(),
+            Preview::TooLarge {
+                bytes: 1500,
+                limit: 1024
+            }
+        );
+    }
+
+    #[test]
+    fn a_preview_says_a_file_is_binary() {
+        let f = fixture();
+        fs::write(f.env.home.join(".config/app/icon.png"), b"\x89PNG\0\x01").unwrap();
+        fs::write(f.env.home.join(".config/app/latin1.txt"), b"caf\xe9").unwrap();
+
+        assert_eq!(
+            preview(&f, "~/.config/app/icon.png").unwrap(),
+            Preview::Binary
+        );
+        assert_eq!(
+            preview(&f, "~/.config/app/latin1.txt").unwrap(),
+            Preview::Binary
+        );
+    }
+
+    #[test]
+    fn a_preview_never_reads_what_a_built_in_list_leaves_out() {
+        let f = fixture();
+        f.live(".claude/.credentials.json", "{\"token\": \"x\"}");
+
+        assert_eq!(
+            preview(&f, "~/.config/gh/hosts.yml").unwrap(),
+            Preview::LeftOut {
+                reason: "shell, git, gh, npm, ssh, gpg".into()
+            }
+        );
+        assert!(matches!(
+            preview(&f, "~/.claude/.credentials.json").unwrap(),
+            Preview::LeftOut { .. }
+        ));
+    }
+
+    #[test]
+    fn a_preview_of_a_link_names_its_target_and_a_missing_file_fails() {
+        let f = fixture();
+
+        assert_eq!(
+            preview(&f, "~/.linkout").unwrap(),
+            Preview::Link {
+                target: "/etc/hosts".into()
+            }
+        );
+        assert!(preview(&f, "~/.nothing-here").is_err());
     }
 }

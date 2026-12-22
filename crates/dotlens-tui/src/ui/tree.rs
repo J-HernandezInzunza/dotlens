@@ -1,7 +1,7 @@
 //! Draws the home tree: each row's name with what dotlens does with it at the right edge, and
 //! beside the rows, details on the selected one.
 
-use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, SEARCH_CAP};
+use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -12,6 +12,7 @@ use super::{bold, fg, framed};
 use dotlens_core::view::Choice;
 
 use crate::app::{App, choice_word, tree_options};
+use crate::dialog::not_shown;
 use crate::layout::TreeAreas;
 use crate::pane::wrap;
 use crate::tree::TreeRow;
@@ -38,6 +39,21 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     };
     if let Some(corner) = corner {
         block = block.title_bottom(Line::styled(corner, fg(p.focus)).right_aligned());
+    }
+    // Where the rows shown sit in a list longer than the box.
+    let (total, room) = (
+        tree.rows().len(),
+        tree.rows_area(areas.list).height as usize,
+    );
+    if total > room && room > 0 {
+        block = block.title_bottom(Line::styled(
+            format!(
+                " {}–{} of {total} ",
+                tree.offset + 1,
+                (tree.offset + room).min(total)
+            ),
+            fg(p.focus),
+        ));
     }
     block.render(areas.frame, buf);
     let list = tree.rows_area(areas.list);
@@ -95,7 +111,17 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
             ..details
         };
         let (title, lines) = self::details(app, text.width);
-        buf.set_stringn(text.x, text.y, title, text.width as usize, bold());
+        // A long path keeps its end, where the file is.
+        let room = text.width as usize;
+        let count = title.chars().count();
+        let title = if count > room && room > 1 {
+            std::iter::once('…')
+                .chain(title.chars().skip(count + 1 - room))
+                .collect()
+        } else {
+            title
+        };
+        buf.set_stringn(text.x, text.y, title, room, bold());
         for (k, line) in lines
             .into_iter()
             .take(text.height.saturating_sub(2) as usize)
@@ -567,11 +593,17 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     let mut list: Vec<Line<'static>> = Vec::new();
     let mut after: Vec<Line<'static>> = Vec::new();
     if app.is_new(&node.path) {
-        lines.push(said(format!(
-            "New in {}, waiting for a track or ignore decision.",
-            entry.as_deref().unwrap_or("a tracked folder")
-        )));
-        lines.push(muted("The Undecided panel lists it too.".into()));
+        let folder = entry.as_deref().unwrap_or("a tracked folder");
+        if app.waits_in_capture(&node.path) {
+            lines.push(said(format!(
+                "New in {folder}: its lists take it, so it waits in Capture."
+            )));
+        } else {
+            lines.push(said(format!(
+                "New in {folder}, waiting for a track or ignore decision."
+            )));
+            lines.push(muted("The Undecided panel lists it too.".into()));
+        }
     } else {
         if let Some(why) = &node.why_hidden {
             lines.push(muted(format!(
@@ -737,5 +769,47 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             .into_iter()
             .flat_map(|line| wrap(line, width as usize)),
     );
+    lines.extend(contents(app, row, width as usize));
     (title, lines)
+}
+
+/// The top of a file, under the details: as many lines as the pane has room for, cut at its
+/// edge; or why it isn't shown.
+fn contents(app: &App, row: TreeRow, width: usize) -> Vec<Line<'static>> {
+    let p = &app.palette;
+    let node = row.node;
+    if node.kind == NodeKind::Folder {
+        return Vec::new();
+    }
+    let preview = match &node.status {
+        NodeStatus::LeftOut { reason, .. } => Ok(Preview::LeftOut {
+            reason: reason.clone(),
+        }),
+        _ => match app.tree.as_ref().and_then(|t| t.previews.get(&node.path)) {
+            Some(preview) => preview.clone(),
+            None => return Vec::new(),
+        },
+    };
+    let mut lines = vec![Line::raw("")];
+    match &preview {
+        Ok(Preview::Text {
+            lines: text,
+            masked,
+        }) => {
+            lines.push(Line::from(vec![
+                Span::styled("─ contents · ", fg(p.muted)),
+                Span::styled("enter", bold().fg(p.key)),
+                Span::styled(" shows it all ─", fg(p.muted)),
+            ]));
+            if *masked > 0 {
+                lines.extend(wrap(
+                    Line::styled("Secret-looking values show as ****.", fg(p.muted)),
+                    width,
+                ));
+            }
+            lines.extend(text.iter().map(|line| Line::raw(line.clone())));
+        }
+        other => lines.extend(wrap(Line::styled(not_shown(other), fg(p.muted)), width)),
+    }
+    lines
 }

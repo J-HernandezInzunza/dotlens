@@ -67,6 +67,10 @@ pub(crate) fn answer(app: &mut App) {
                     });
                 }
                 Request::StopSearch => {}
+                Request::Preview(at) => {
+                    let preview = Ok(fixture::preview(&at));
+                    app.update(Msg::Previewed { path: at, preview });
+                }
                 other => panic!("only listings and searches are asked for here: {other:?}"),
             }
         }
@@ -107,9 +111,11 @@ fn filter(app: &App) -> Option<(String, bool)> {
     Some((filter.query.clone(), filter.typing))
 }
 
+/// Selects `at`, as a move does: a file's preview is asked for.
 fn go_to(app: &mut App, at: &str) {
     app.tree.as_mut().unwrap().select_path(&path(at));
     assert_eq!(selected(app), at);
+    app.update(Msg::Nothing);
 }
 
 #[test]
@@ -169,7 +175,11 @@ fn enter_zooms_into_a_folder_and_esc_goes_back_onto_it() {
     assert_eq!(selected(&app), "~/.claude");
     // Going in again needs no new listing.
     app.update(key(KeyCode::Enter));
-    assert!(app.take_requests().is_empty());
+    assert!(
+        !app.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::List(_)))
+    );
     assert_eq!(names(&app).len(), 5);
 }
 
@@ -538,13 +548,21 @@ fn the_tree_hints() {
     );
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    // A file: enter does nothing there, so no hint for it.
-    assert_eq!(rest(&app), [("esc", "back to home"), (".", "show hidden")]);
+    // A file: enter shows it.
+    assert_eq!(
+        rest(&app),
+        [
+            ("enter", "view"),
+            ("esc", "back to home"),
+            (".", "show hidden")
+        ]
+    );
     // With a choice made (CLAUDE.md, the row selected), d discards.
     press(&mut app, " ");
     assert_eq!(
         rest(&app),
         [
+            ("enter", "view"),
             ("d", "discard"),
             ("esc", "back to home"),
             (".", "show hidden")
@@ -552,12 +570,12 @@ fn the_tree_hints() {
     );
     press(&mut app, " ");
     press(&mut app, ".");
-    assert_eq!(rest(&app)[1], (".", "hide hidden"));
+    assert_eq!(rest(&app)[2], (".", "hide hidden"));
     press(&mut app, ".");
     go_to(&mut app, "~/.claude/skills");
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert_eq!(rest(&app)[0], ("esc", "back to .claude/"));
+    assert!(rest(&app).contains(&("esc", "back to .claude/")));
     assert_eq!(
         app.global_hints(),
         [
@@ -589,7 +607,7 @@ fn the_filter_hints() {
             ("/", "edit filter"),
             ("s", "review and save"),
             ("enter", "go to"),
-            ("esc", "clear filter"),
+            ("esc", "back to .claude/"),
             (".", "show hidden")
         ]
     );
@@ -771,4 +789,130 @@ fn cancelling_a_running_search_stops_it() {
     app.take_requests();
     app.update(key(KeyCode::Esc));
     assert_eq!(app.take_requests(), [Request::StopSearch]);
+}
+
+/// The viewer's title and first line shown, when it's open.
+fn viewer(app: &App) -> Option<(String, usize)> {
+    match &app.dialog {
+        Some(crate::dialog::Dialog::View(view)) => Some((view.title.clone(), view.scroll)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_file_selected_is_read_once_for_the_pane() {
+    let mut app = opened();
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    let read = |app: &App| app.tree.as_ref().unwrap().previews.len();
+    assert!(
+        app.tree
+            .as_ref()
+            .unwrap()
+            .previews
+            .contains_key(&path("~/.claude/CLAUDE.md"))
+    );
+    press(&mut app, "jk");
+    let asked = app.take_requests();
+    assert_eq!(
+        asked,
+        [],
+        "a folder needs no preview; CLAUDE.md is read already"
+    );
+    assert_eq!(read(&app), 1);
+    // What's read can change: a reload reads it again, once its folder is listed again.
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        crate::app::Reason::Refresh,
+    ));
+    assert_eq!(read(&app), 0);
+    answer(&mut app);
+    assert_eq!(read(&app), 1);
+}
+
+#[test]
+fn enter_on_a_file_opens_the_viewer_and_esc_comes_back_to_the_same_row() {
+    let mut app = opened();
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    go_to(&mut app, "~/.claude/statusline.sh");
+    answer(&mut app);
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        viewer(&app),
+        Some(("~/.claude/statusline.sh · 40 lines".into(), 0))
+    );
+    press(&mut app, "jj");
+    assert_eq!(viewer(&app).unwrap().1, 2);
+    press(&mut app, " ti");
+    assert!(
+        app.tree.as_ref().unwrap().marks.is_empty(),
+        "nothing in the viewer chooses"
+    );
+    app.update(key(KeyCode::Esc));
+    assert_eq!(viewer(&app), None);
+    assert_eq!(zoom(&app).as_deref(), Some("~/.claude"));
+    assert_eq!(selected(&app), "~/.claude/statusline.sh");
+}
+
+#[test]
+fn enter_on_a_file_in_the_results_opens_the_viewer_and_esc_goes_back_to_them() {
+    let mut app = opened();
+    typed(&mut app, "/statusline");
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    app.update(key(KeyCode::Enter));
+    assert!(viewer(&app).is_some());
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), Some(("statusline".into(), false)));
+    assert_eq!(selected(&app), "~/.claude/statusline.sh");
+}
+
+#[test]
+fn enter_on_a_file_not_read_yet_opens_the_viewer_once_it_is() {
+    let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(viewer(&app), None);
+    answer(&mut app);
+    assert_eq!(viewer(&app).unwrap().0, "~/.npmrc · 1 line");
+}
+
+#[test]
+fn the_viewer_hints() {
+    let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
+    answer(&mut app);
+    assert!(hints(&app).contains(&("enter", "view")));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        hints(&app),
+        [
+            ("j/k", "scroll"),
+            ("ctrl-d/u", "page"),
+            ("g/G", "top/bottom"),
+            ("esc", "back")
+        ]
+    );
+}
+
+#[test]
+fn esc_on_kept_results_says_where_it_goes() {
+    let mut app = opened();
+    typed(&mut app, "/npmrc");
+    app.update(key(KeyCode::Enter));
+    assert!(
+        hints(&app).contains(&("esc", "clear filter")),
+        "the match is in the folder shown: {:?}",
+        hints(&app)
+    );
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/keys");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(selected(&app), "~/.config/herdr/keys.toml");
+    assert!(
+        hints(&app).contains(&("esc", "back to herdr/")),
+        "{:?}",
+        hints(&app)
+    );
 }

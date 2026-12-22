@@ -759,3 +759,142 @@ fn a_script_short_of_room_drops_its_detail_whole() {
         assert!(row.contains("not tracked"), "at {width}: {row}");
     }
 }
+
+/// The details pane's lines for the row at `at`, its preview read.
+fn pane_for(at: &str) -> Vec<String> {
+    let mut app = crate::tree::tests::opened();
+    if let Some(folder) = fixture::path(at).parent() {
+        app.tree.as_mut().unwrap().select_path(&folder);
+        tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        crate::tree::tests::answer(&mut app);
+    }
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
+    app.tree.as_mut().unwrap().select_path(&fixture::path(at));
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    crate::tree::tests::answer(&mut app);
+    let (_, lines) = super::tree::details(&app, 40);
+    lines.iter().map(|l| l.to_string()).collect()
+}
+
+#[test]
+fn the_pane_shows_the_top_of_a_file() {
+    let lines = pane_for("~/.claude/settings.json");
+    let at = lines
+        .iter()
+        .position(|l| l.contains("contents · enter shows it all"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    // Under the heading, the note that a secret was masked, then the file.
+    assert_eq!(lines[at + 2], "{");
+    assert_eq!(lines[at + 4], "  \"key\": \"****\"");
+}
+
+#[test]
+fn the_pane_says_why_a_file_isnt_shown() {
+    // Joined as the words read, across the pane's wrapping.
+    let said = |at: &str| pane_for(at).join(" ");
+    assert!(said("~/.zshrc.orig").contains("Not shown: it isn't text."));
+    assert!(said("~/.gitconfig").contains(
+        "Not shown: 3125 KiB. dotlens tracks files up to 2048 KiB: raise max_file_kib under [limits] in dotlens.toml for bigger ones."
+    ));
+    assert!(said("~/.claude/.credentials.json").contains("Not shown: dotlens leaves it out."));
+}
+
+#[test]
+fn the_viewer_at_100_by_30() {
+    let mut app = crate::tree::tests::opened();
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude"));
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+    crate::tree::tests::answer(&mut app);
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/statusline.sh"));
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    crate::tree::tests::answer(&mut app);
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn the_pane_and_the_viewer_say_when_secrets_were_masked() {
+    let lines = pane_for("~/.claude/settings.json");
+    assert!(
+        lines
+            .join(" ")
+            .contains("Secret-looking values show as ****."),
+        "{lines:#?}"
+    );
+    let path = fixture::path("~/.claude/settings.json");
+    let view = crate::dialog::viewer(
+        &crate::theme::Palette::of(dotlens_core::Theme::Dark),
+        &path,
+        &Ok(fixture::preview(&path)),
+    );
+    assert_eq!(view.title, "~/.claude/settings.json · 4 lines · 1 masked");
+}
+
+#[test]
+fn a_new_file_its_lists_take_says_it_waits_in_capture() {
+    let mut app = crate::tree::tests::opened();
+    app.data.overview.capture.push(fixture::row(
+        "~/.claude/settings.json",
+        dotlens_core::State::Untracked,
+        None,
+    ));
+    let at = fixture::path("~/.claude");
+    app.tree.as_mut().unwrap().select_path(&at);
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+    crate::tree::tests::answer(&mut app);
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/settings.json"));
+    let (_, lines) = super::tree::details(&app, 40);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let text = text.join(" ");
+    assert!(text.contains("it waits in Capture"), "{text}");
+    assert!(!text.contains("Undecided"), "{text}");
+}
+
+#[test]
+fn a_long_title_in_the_pane_keeps_its_end() {
+    let mut app = crate::tree::tests::opened();
+    for at in ["~/.claude", "~/.claude/skills"] {
+        app.tree.as_mut().unwrap().select_path(&fixture::path(at));
+        tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        crate::tree::tests::answer(&mut app);
+    }
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/skills/deploy-to-production.sh"));
+    let terminal = screen(&app, 80, 24);
+    let title = text_row(&terminal, 2);
+    assert!(
+        title.contains("│ …") && title.contains("skills/deploy-to-production.sh │"),
+        "{title}"
+    );
+}
+
+#[test]
+fn a_tree_longer_than_its_box_says_where_it_is() {
+    let mut app = crate::tree::tests::opened();
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
+    app.update(crate::app::Msg::Resize {
+        width: 80,
+        height: 12,
+    });
+    let terminal = screen(&app, 80, 12);
+    // The box runs from row 1 to row 8: six rows of the nine shown.
+    let bottom = text_row(&terminal, 8);
+    assert!(bottom.contains(" 1–6 of 9 "), "{bottom}");
+}

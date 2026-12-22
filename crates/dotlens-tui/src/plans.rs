@@ -333,6 +333,34 @@ pub(crate) fn choices(
     }
 }
 
+/// Files rarely meant as config that tracking `path` takes: "~/.dots holds a backup copy:
+/// rc.toml.orig. It's tracked with the rest unless you ignore it."
+fn hidden_names(path: &HomePath, files: &[(HomePath, &'static str)]) -> String {
+    let below = |file: &HomePath| {
+        file.relative()
+            .strip_prefix(path.relative())
+            .map_or(file.relative(), |rest| rest.trim_start_matches('/'))
+            .to_string()
+    };
+    match files {
+        [(file, what)] => format!(
+            "{path} holds a {what}: {}. It's tracked with the rest unless you ignore it.",
+            below(file)
+        ),
+        files => {
+            let names: Vec<String> = files
+                .iter()
+                .map(|(file, what)| format!("{} ({what})", below(file)))
+                .collect();
+            format!(
+                "{path} holds {} files rarely meant as config: {}. They're tracked with the rest unless you ignore them.",
+                files.len(),
+                names.join(", ")
+            )
+        }
+    }
+}
+
 /// A track's warning, as the CLI words it.
 fn track_warning(warning: &TrackWarning) -> String {
     match warning {
@@ -344,6 +372,7 @@ fn track_warning(warning: &TrackWarning) -> String {
         TrackWarning::LinkOutsideHome { path, target } => format!(
             "{path} links to {target}, outside home; it may not mean the same on another machine."
         ),
+        TrackWarning::HiddenNames { path, files } => hidden_names(path, files),
         TrackWarning::Scripts { path, scripts } => {
             let names: Vec<String> = scripts.iter().map(|script| script.to_string()).collect();
             format!(

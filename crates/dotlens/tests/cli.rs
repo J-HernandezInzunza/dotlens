@@ -995,3 +995,16 @@ fn the_binary_reports_errors_on_stderr_with_a_failing_exit_code() {
     assert!(stderr.starts_with("error: "), "{stderr}");
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn track_names_the_backup_copies_and_macos_files_it_starts_tracking() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.capture_on_track(false)
+        .live(".dots/rc.toml", "a = 1\n")
+        .live(".dots/rc.toml.orig", "a = 0\n")
+        .live(".dots/.cups/lpoptions", "x\n");
+
+    let out = fx.ok(&["track", "~/.dots"]);
+
+    insta::assert_snapshot!(out);
+}
