@@ -89,8 +89,8 @@ pub enum NodeStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Preview {
-    /// Each line, secrets masked.
-    Text { lines: Vec<String> },
+    /// Each line, secrets masked; `masked` lines had one.
+    Text { lines: Vec<String>, masked: usize },
     /// Over the size dotlens tracks: not read.
     TooLarge { bytes: u64, limit: u64 },
     /// Not text: a NUL byte near the start, or not UTF-8.
@@ -223,9 +223,15 @@ impl Context {
         let content = fs::read(&live).map_err(read_error)?;
         let head = &content[..content.len().min(BINARY_CHECK_BYTES)];
         match std::str::from_utf8(&content) {
-            Ok(text) if !head.contains(&0) => Ok(Preview::Text {
-                lines: mask_lines(text),
-            }),
+            Ok(text) if !head.contains(&0) => {
+                let lines = mask_lines(text);
+                let masked = lines
+                    .iter()
+                    .zip(text.lines())
+                    .filter(|(shown, line)| shown != line)
+                    .count();
+                Ok(Preview::Text { lines, masked })
+            }
             _ => Ok(Preview::Binary),
         }
     }
@@ -1055,9 +1061,11 @@ target = "~/.zshrc"
             "{\n  \"model\": \"opus\",\n  \"key\": \"ghp_a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5a1B2c3\"\n}\n",
         );
 
-        let Preview::Text { lines } = preview(&f, "~/.claude/settings.json").unwrap() else {
+        let Preview::Text { lines, masked } = preview(&f, "~/.claude/settings.json").unwrap()
+        else {
             panic!("text");
         };
+        assert_eq!(masked, 1, "lines with a secret masked");
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[1], "  \"model\": \"opus\",");
         assert!(lines[2].contains("****"), "{}", lines[2]);

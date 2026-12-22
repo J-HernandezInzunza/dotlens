@@ -73,7 +73,7 @@ pub(crate) struct View {
 /// The viewer on `path`: every line numbered and cut at the box's edge, or why it isn't shown.
 pub(crate) fn viewer(p: &Palette, path: &HomePath, preview: &Result<Preview, String>) -> View {
     let (title, lines) = match preview {
-        Ok(Preview::Text { lines }) => {
+        Ok(Preview::Text { lines, masked }) => {
             let count = match lines.len() {
                 1 => "1 line".to_string(),
                 n => format!("{n} lines"),
@@ -93,7 +93,11 @@ pub(crate) fn viewer(p: &Palette, path: &HomePath, preview: &Result<Preview, Str
                     })
                     .collect()
             };
-            (format!("{path} · {count}"), numbered)
+            let masked = match masked {
+                0 => String::new(),
+                n => format!(" · {n} masked"),
+            };
+            (format!("{path} · {count}{masked}"), numbered)
         }
         other => (
             path.to_string(),
@@ -112,7 +116,7 @@ pub(crate) fn not_shown(preview: &Result<Preview, String>) -> String {
     match preview {
         Ok(Preview::Text { .. }) => String::new(),
         Ok(Preview::TooLarge { bytes, limit }) => format!(
-            "Not shown: {} KiB, over the {} KiB dotlens tracks.",
+            "Not shown: {} KiB. dotlens tracks files up to {} KiB: raise max_file_kib under [limits] in dotlens.toml for bigger ones.",
             bytes.div_ceil(1024),
             limit / 1024
         ),

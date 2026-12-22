@@ -44,7 +44,7 @@ fn file(path_: &str, state: State, changed_by: Option<&str>) -> FileStatus {
     }
 }
 
-fn row(path: &str, state: State, changed_by: Option<&str>) -> Row {
+pub(crate) fn row(path: &str, state: State, changed_by: Option<&str>) -> Row {
     let file = file(path, state, changed_by);
     Row {
         actions: file.state.actions().to_vec(),
@@ -462,6 +462,7 @@ pub(crate) fn listing(dir: Option<&str>) -> Option<Listing> {
 pub(crate) fn preview(at: &HomePath) -> Preview {
     let text = |lines: &[&str]| Preview::Text {
         lines: lines.iter().map(|l| l.to_string()).collect(),
+        masked: lines.iter().filter(|l| l.contains("****")).count(),
     };
     match at.to_string().as_str() {
         "~/.claude/settings.json" => {
@@ -469,6 +470,7 @@ pub(crate) fn preview(at: &HomePath) -> Preview {
         }
         "~/.claude/statusline.sh" => Preview::Text {
             lines: (1..=40).map(|n| format!("echo line {n}")).collect(),
+            masked: 0,
         },
         "~/.zshrc.orig" => Preview::Binary,
         "~/.gitconfig" => Preview::TooLarge {

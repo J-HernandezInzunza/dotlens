@@ -1459,6 +1459,15 @@ impl App {
     }
 
     /// Every file waiting in Undecided: new ones, then suggested folders' files.
+    /// A new file its folder's lists take: it waits in Capture, not for a decision.
+    pub(crate) fn waits_in_capture(&self, path: &HomePath) -> bool {
+        self.data
+            .overview
+            .capture
+            .iter()
+            .any(|row| row.file.path == *path)
+    }
+
     fn undecided_files(&self) -> Vec<HomePath> {
         let new = self
             .data

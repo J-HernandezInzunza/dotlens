@@ -40,6 +40,21 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     if let Some(corner) = corner {
         block = block.title_bottom(Line::styled(corner, fg(p.focus)).right_aligned());
     }
+    // Where the rows shown sit in a list longer than the box.
+    let (total, room) = (
+        tree.rows().len(),
+        tree.rows_area(areas.list).height as usize,
+    );
+    if total > room && room > 0 {
+        block = block.title_bottom(Line::styled(
+            format!(
+                " {}–{} of {total} ",
+                tree.offset + 1,
+                (tree.offset + room).min(total)
+            ),
+            fg(p.focus),
+        ));
+    }
     block.render(areas.frame, buf);
     let list = tree.rows_area(areas.list);
     if let Some(filter) = &tree.filter {
@@ -96,7 +111,17 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
             ..details
         };
         let (title, lines) = self::details(app, text.width);
-        buf.set_stringn(text.x, text.y, title, text.width as usize, bold());
+        // A long path keeps its end, where the file is.
+        let room = text.width as usize;
+        let count = title.chars().count();
+        let title = if count > room && room > 1 {
+            std::iter::once('…')
+                .chain(title.chars().skip(count + 1 - room))
+                .collect()
+        } else {
+            title
+        };
+        buf.set_stringn(text.x, text.y, title, room, bold());
         for (k, line) in lines
             .into_iter()
             .take(text.height.saturating_sub(2) as usize)
@@ -568,11 +593,17 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     let mut list: Vec<Line<'static>> = Vec::new();
     let mut after: Vec<Line<'static>> = Vec::new();
     if app.is_new(&node.path) {
-        lines.push(said(format!(
-            "New in {}, waiting for a track or ignore decision.",
-            entry.as_deref().unwrap_or("a tracked folder")
-        )));
-        lines.push(muted("The Undecided panel lists it too.".into()));
+        let folder = entry.as_deref().unwrap_or("a tracked folder");
+        if app.waits_in_capture(&node.path) {
+            lines.push(said(format!(
+                "New in {folder}: its lists take it, so it waits in Capture."
+            )));
+        } else {
+            lines.push(said(format!(
+                "New in {folder}, waiting for a track or ignore decision."
+            )));
+            lines.push(muted("The Undecided panel lists it too.".into()));
+        }
     } else {
         if let Some(why) = &node.why_hidden {
             lines.push(muted(format!(
@@ -761,12 +792,21 @@ fn contents(app: &App, row: TreeRow, width: usize) -> Vec<Line<'static>> {
     };
     let mut lines = vec![Line::raw("")];
     match &preview {
-        Ok(Preview::Text { lines: text }) => {
+        Ok(Preview::Text {
+            lines: text,
+            masked,
+        }) => {
             lines.push(Line::from(vec![
                 Span::styled("─ contents · ", fg(p.muted)),
                 Span::styled("enter", bold().fg(p.key)),
                 Span::styled(" shows it all ─", fg(p.muted)),
             ]));
+            if *masked > 0 {
+                lines.extend(wrap(
+                    Line::styled("Secret-looking values show as ****.", fg(p.muted)),
+                    width,
+                ));
+            }
             lines.extend(text.iter().map(|line| Line::raw(line.clone())));
         }
         other => lines.extend(wrap(Line::styled(not_shown(other), fg(p.muted)), width)),
