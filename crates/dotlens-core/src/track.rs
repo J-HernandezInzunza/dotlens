@@ -334,7 +334,7 @@ impl Context {
 
     /// Several choices in one commit: tracks each of `tracks` as [`Context::track`] would (each
     /// building on the ones before), captures `picks` and, with `capture_on_track`, the new
-    /// files the tracks add (a folder tracked whole: its new files either way, since they wait
+    /// files the tracks add (a folder tracked whole, or an entry already: its new files either way, since they wait
     /// to be captured already), ignores `ignores` from now on, and stops tracking `untracks`: whole
     /// entries, or paths inside one. Reads only; apply the plan with [`Context::apply_capture`].
     pub fn plan_choices(
@@ -375,7 +375,7 @@ impl Context {
         }
         let mut all = picks.to_vec();
         // Files waiting in Capture before the save.
-        let waiting: Vec<String> = if tracks.iter().any(|track| track.whole) {
+        let waiting: Vec<String> = if tracks.iter().any(|t| t.whole || self.is_entry(&t.path)) {
             let new = self.status()?.files.into_iter();
             new.filter(|file| file.state == State::Untracked)
                 .map(|file| file.repo_path)
@@ -458,6 +458,11 @@ impl Context {
         let (exceptions, plain): (Vec<_>, Vec<_>) =
             tracks.iter().partition(|track| under_ignore(&track.path));
         for track in plain {
+            // An entry already: its lists stay, and its new files are captured.
+            if !track.whole && self.is_entry(&track.path) {
+                subjects.push(track.subject(&track.profile));
+                continue;
+            }
             let covered = tracks.iter().any(|t| t.path.contains(&track.path));
             let change = match after.change_for(&text, track, warn) {
                 // A folder tracked in the same save takes it already.
@@ -508,6 +513,12 @@ impl Context {
             untracked,
             ignored,
         })
+    }
+
+    /// `path` is an entry of this machine's.
+    fn is_entry(&self, path: &HomePath) -> bool {
+        let mut entries = self.manifest.entries.iter();
+        entries.any(|entry| entry.target == *path && self.config.profiles.contains(&entry.profile))
     }
 
     /// The profile a track of `path` goes to when none is named: its own entry's or its tracked
