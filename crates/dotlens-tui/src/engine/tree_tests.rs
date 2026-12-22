@@ -32,20 +32,21 @@ fn path(text: &str) -> HomePath {
     HomePath::try_from(text.to_string()).unwrap()
 }
 
-/// Opens the tree and selects `target`, opening each folder above it on the way.
+/// Opens the tree and selects `target`, going into each folder above it from home.
 fn go(app: &mut App, engine: &mut Engine, target: &str) {
     if app.tree.is_none() {
         keys(app, engine, "+");
+    }
+    while app.tree.as_ref().unwrap().zoom.is_some() {
+        keys(app, engine, "h");
     }
     let target = path(target);
     let parts: Vec<&str> = target.relative().split('/').collect();
     for depth in 1..parts.len() {
         let folder = path(&format!("~/{}", parts[..depth].join("/")));
         app.tree.as_mut().unwrap().select_path(&folder);
-        let open = app.tree.as_ref().unwrap().open.contains(&folder);
-        if !open {
-            keys(app, engine, "l");
-        }
+        keys(app, engine, "l");
+        assert_eq!(app.tree.as_ref().unwrap().zoom.as_ref(), Some(&folder));
     }
     app.tree.as_mut().unwrap().select_path(&target);
     let selected = app
@@ -135,12 +136,14 @@ fn s_saves_the_trees_choices_in_one_commit_and_the_tree_reads_again() {
         path("~/.config/ghostty/config"),
         "the selection follows the row"
     );
+    // Every folder read, not only the one shown: each was read again.
     let status = |at: &str| {
         let tree = app.tree.as_ref().unwrap();
-        tree.rows()
-            .iter()
-            .find(|row| row.node.path == path(at))
-            .map(|row| row.node.status.clone())
+        tree.listings
+            .values()
+            .flat_map(|listing| &listing.nodes)
+            .find(|node| node.path == path(at))
+            .map(|node| node.status.clone())
     };
     assert_eq!(status("~/.npmrc"), Some(NodeStatus::NotTracked));
     assert_eq!(
@@ -217,4 +220,82 @@ fn q_with_unsaved_choices_asks_first() {
     assert_eq!(app.tree.as_ref().unwrap().marks.len(), 1);
     keys(&mut app, &mut engine, "q⎋");
     assert!(app.quit, "esc again quits");
+}
+
+#[test]
+fn slash_searches_a_real_home_on_its_own_thread_and_esc_comes_back_to_the_results() {
+    let (_world, mut mini) = home();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "+/ghostty");
+    let rows = |app: &App| -> Vec<String> {
+        let tree = app.tree.as_ref().unwrap();
+        tree.rows()
+            .iter()
+            .map(|row| row.node.path.to_string())
+            .collect()
+    };
+    assert_eq!(
+        rows(&app),
+        ["~/.config/ghostty", "~/.config/ghostty/config"],
+        "found below a folder never opened"
+    );
+    let filter = app.tree.as_ref().unwrap().filter.as_ref().unwrap();
+    assert!(!filter.searching, "the search finished");
+    keys(&mut app, &mut engine, "⏎⏎");
+    assert_eq!(
+        app.tree.as_ref().unwrap().zoom,
+        Some(path("~/.config/ghostty"))
+    );
+    assert_eq!(rows(&app), ["~/.config/ghostty/config"]);
+    keys(&mut app, &mut engine, "⎋");
+    assert_eq!(rows(&app).len(), 2, "back to the results");
+}
+
+#[test]
+fn saving_while_filtering_searches_again_and_keeps_the_match_selected() {
+    let (_world, mut mini) = home();
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "+/ghostty⏎");
+    let selected = |app: &App| {
+        let tree = app.tree.as_ref().unwrap();
+        let row = tree.selected_row().unwrap();
+        (row.node.path.to_string(), row.node.status.clone())
+    };
+    keys(&mut app, &mut engine, "jt");
+    assert_eq!(selected(&app).0, "~/.config/ghostty/config");
+    keys(&mut app, &mut engine, "s⏎");
+    assert_eq!(
+        selected(&app),
+        ("~/.config/ghostty/config".to_string(), NodeStatus::Included),
+        "the match says what's true after the save"
+    );
+    let filter = app.tree.as_ref().unwrap().filter.as_ref().unwrap();
+    assert_eq!(filter.query, "ghostty");
+    assert!(!filter.searching);
+}
+
+#[test]
+fn a_new_search_drops_the_one_before_and_a_stopped_one_says_nothing() {
+    use crate::app::{Msg, Request};
+    let (_world, mut mini) = home();
+    let (_app, mut engine) = screen(&mut mini);
+    let search = |generation, query: &str| Request::Search {
+        generation,
+        from: None,
+        query: query.into(),
+        show_hidden: false,
+    };
+    engine.answer(search(1, "herdr"));
+    engine.answer(search(2, "ghostty"));
+    let answers = engine.wait_search();
+    assert!(!answers.is_empty());
+    assert!(answers.iter().all(|msg| matches!(
+        msg,
+        Msg::Found { generation: 2, .. } | Msg::Searched { generation: 2, .. }
+    )));
+
+    engine.answer(search(3, "herdr"));
+    engine.answer(Request::StopSearch);
+    assert!(engine.poll_search().is_empty());
+    assert!(engine.wait_search().is_empty());
 }

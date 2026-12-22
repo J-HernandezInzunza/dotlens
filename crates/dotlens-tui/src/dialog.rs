@@ -328,13 +328,20 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("d", "discard every unsaved choice (asks first)"),
                 (
                     "enter  l / h",
-                    "open or close a folder; h on a file goes to its folder",
+                    "go into a folder, showing only what's in it; h goes back up",
+                ),
+                (
+                    "/",
+                    "search below the folder shown, every word anywhere in the path; ↓ or enter to the results, where keys work again",
                 ),
                 (
                     ".",
                     "show or hide what's hidden: what dotlens leaves out, backup copies, macOS files and toolchains",
                 ),
-                ("esc", "back to the panels"),
+                (
+                    "esc",
+                    "one step back: clears the search, back to the results a folder was opened from, up a folder, then to the panels",
+                ),
             ],
         ),
         (

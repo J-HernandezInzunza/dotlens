@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use dotlens_core::secrets::Finding;
 use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
 use dotlens_core::{
-    AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, HomePath, Hunk,
+    AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, Found, HomePath, Hunk,
     LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Mode, Node, NodeKind, NodeStatus,
     Overview, RepoState, Row, Side, State,
 };
@@ -417,6 +417,84 @@ pub(crate) fn claude() -> Listing {
     ];
     nodes[6].script = true;
     Listing { count: 5, nodes }
+}
+
+/// `~/.claude/skills`, not tracked, inside the tracked `~/.claude`.
+pub(crate) fn skills() -> Listing {
+    use NodeKind::File;
+    use NodeStatus::*;
+    let mut run = node(
+        "~/.claude/skills/deploy-to-production.sh",
+        File,
+        NotTracked,
+        Some("~/.claude"),
+        None,
+    );
+    run.script = true;
+    Listing {
+        count: 2,
+        nodes: vec![
+            run,
+            node(
+                "~/.claude/skills/review.md",
+                File,
+                NotTracked,
+                Some("~/.claude"),
+                None,
+            ),
+        ],
+    }
+}
+
+/// Every folder the scenario's tree can list, by folder (home is `None`).
+pub(crate) fn listing(dir: Option<&str>) -> Option<Listing> {
+    Some(match dir {
+        None => home(),
+        Some("~/.claude") => claude(),
+        Some("~/.claude/skills") => skills(),
+        Some("~/.config") => config(),
+        Some("~/.config/herdr") => herdr(),
+        Some(_) => return None,
+    })
+}
+
+/// A search over the scenario's listings, as the engine answers it: one batch per folder with
+/// matches, home's first; every path below `from` holding each word, left-out ones counted
+/// unless showing everything.
+pub(crate) fn search(from: Option<&HomePath>, query: &str, show_hidden: bool) -> Vec<Found> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let skip = from.map_or(0, |from| from.relative().len() + 1);
+    let mut batches = Vec::new();
+    for dir in [
+        None,
+        Some("~/.claude"),
+        Some("~/.config"),
+        Some("~/.claude/skills"),
+        Some("~/.config/herdr"),
+    ] {
+        let mut found = Found {
+            nodes: Vec::new(),
+            left_out: 0,
+        };
+        for node in listing(dir).unwrap().nodes {
+            if from.is_some_and(|from| !from.contains(&node.path)) {
+                continue;
+            }
+            let below = node.path.relative()[skip..].to_lowercase();
+            if words.is_empty() || !words.iter().all(|w| below.contains(w.as_str())) {
+                continue;
+            }
+            if matches!(node.status, NodeStatus::LeftOut { .. }) && !show_hidden {
+                found.left_out += 1;
+            } else {
+                found.nodes.push(node);
+            }
+        }
+        if !found.nodes.is_empty() || found.left_out > 0 {
+            batches.push(found);
+        }
+    }
+    batches
 }
 
 /// `~/.config`, holding tracked entries.

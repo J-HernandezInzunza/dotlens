@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -82,49 +82,126 @@ pub enum NodeStatus {
     NotTracked,
 }
 
+/// One batch of a search's matches: those found in one folder read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Matches to show, hidden names among them (a frontend mutes those).
+    pub nodes: Vec<Node>,
+    /// Matches a built-in list leaves out, not shown unless showing everything.
+    pub left_out: usize,
+}
+
+/// How a search ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchEnd {
+    /// Paths looked at.
+    pub walked: usize,
+    /// It stopped at [`SEARCH_CAP`] paths, before reading everything.
+    pub capped: bool,
+}
+
+/// Paths a search looks at before it stops: enough for any config, few enough to stay quick.
+pub const SEARCH_CAP: usize = 50_000;
+
+/// What the tree lists and searches, read once from the manifest and the built-in lists: owned,
+/// so a search can run away from the screen.
+pub struct Lister {
+    home: PathBuf,
+    entries: Vec<Entry>,
+    /// Each recipe's folder, with the recipe's name.
+    recipe_folders: Vec<(HomePath, String)>,
+    /// What makes a non-dot folder worth listing: something tracked, or a recipe's folder that
+    /// exists here.
+    anchors: Vec<HomePath>,
+    home_rules: Rules,
+    hidden_names: HiddenNames,
+    /// Each folder entry's rules (`None` when its patterns don't compile: listing inside it
+    /// says why) and the folders its recipe suggests, by target.
+    entry_rules: Vec<(HomePath, Option<Rules>, Vec<HomePath>)>,
+}
+
 impl Context {
-    /// The paths in `dir` (home itself when `None`) as the tree lists them. At home's top: every
-    /// dot entry, and non-dot folders leading to something tracked or to a recipe's folder.
-    /// Below a dot folder, a tracked path or a recipe's folder: everything. Elsewhere: only the
-    /// way to those.
-    pub fn list_home(&self, dir: Option<&HomePath>) -> Result<Listing> {
+    /// Reads what [`Lister`] needs once, for listing folders one after another or searching.
+    pub fn lister(&self) -> Result<Lister> {
         let home = &self.env.home;
-        let folder = dir.map_or_else(|| home.clone(), |dir| dir.under(home));
-        let entries: Vec<&Entry> = self
+        let entries: Vec<Entry> = self
             .manifest
             .entries
             .iter()
             .filter(|entry| self.config.profiles.contains(&entry.profile))
+            .cloned()
             .collect();
-        // What makes a non-dot folder worth listing: something tracked, or a recipe's folder
-        // that exists here.
-        let recipe_folders: Vec<(HomePath, &str)> = recipes()
+        let recipe_folders: Vec<(HomePath, String)> = recipes()
             .iter()
             .flat_map(|recipe| {
                 std::iter::once(&recipe.target)
                     .chain(&recipe.target_linux)
                     .filter_map(|target| HomePath::try_from(format!("~/{target}")).ok())
-                    .map(|target| (target, recipe.name.as_str()))
+                    .map(|target| (target, recipe.name.clone()))
             })
             .collect();
-        let anchors: Vec<&HomePath> = entries
+        let anchors: Vec<HomePath> = entries
             .iter()
-            .map(|entry| &entry.target)
+            .map(|entry| entry.target.clone())
             .chain(
                 recipe_folders
                     .iter()
-                    .map(|(target, _)| target)
+                    .map(|(target, _)| target.clone())
                     .filter(|target| target.under(home).exists()),
             )
             .collect();
+        // Only a folder can hold what's listed.
+        let entry_rules = entries
+            .iter()
+            .filter(|entry| entry.target.under(home).is_dir())
+            .map(|entry| {
+                (
+                    entry.target.clone(),
+                    Rules::for_entry(entry, home, true).ok(),
+                    self.available(entry),
+                )
+            })
+            .collect();
+        Ok(Lister {
+            home: home.clone(),
+            home_rules: Rules::for_home(home)?,
+            hidden_names: HiddenNames::new(home)?,
+            entries,
+            recipe_folders,
+            anchors,
+            entry_rules,
+        })
+    }
+
+    /// The paths in `dir` (home itself when `None`) as the tree lists them; see
+    /// [`Lister::list`].
+    pub fn list_home(&self, dir: Option<&HomePath>) -> Result<Listing> {
+        self.lister()?.list(dir)
+    }
+}
+
+impl Lister {
+    /// The paths in `dir` (home itself when `None`) as the tree lists them. At home's top: every
+    /// dot entry, and non-dot folders leading to something tracked or to a recipe's folder.
+    /// Below a dot folder, a tracked path or a recipe's folder: everything. Elsewhere: only the
+    /// way to those.
+    pub fn list(&self, dir: Option<&HomePath>) -> Result<Listing> {
+        self.read(dir, true)
+    }
+
+    /// [`Lister::list`]; `scripts` says whether to look for scripts, which opens files.
+    fn read(&self, dir: Option<&HomePath>, scripts: bool) -> Result<Listing> {
+        let home = &self.home;
+        let folder = dir.map_or_else(|| home.clone(), |dir| dir.under(home));
         let leads_to = |path: &HomePath| {
-            anchors
+            self.anchors
                 .iter()
-                .any(|anchor| *anchor == path || path.contains(anchor))
+                .any(|anchor| anchor == path || path.contains(anchor))
         };
-        let inside_anchor = |path: &HomePath| anchors.iter().any(|anchor| anchor.contains(path));
+        let inside_anchor =
+            |path: &HomePath| self.anchors.iter().any(|anchor| anchor.contains(path));
         let free = |path: &HomePath| {
-            path.relative().starts_with('.') || inside_anchor(path) || anchors.contains(&path)
+            path.relative().starts_with('.') || inside_anchor(path) || self.anchors.contains(path)
         };
         let list_all = dir.is_some_and(free);
 
@@ -140,9 +217,6 @@ impl Context {
                 });
             }
         };
-        let home_rules = Rules::for_home(home)?;
-        let hidden_names = HiddenNames::new(home)?;
-        let mut entry_rules: Vec<(HomePath, Rules)> = Vec::new();
         let mut nodes = Vec::new();
         for child in read {
             let child = child.map_err(|source| Error::Read {
@@ -179,26 +253,37 @@ impl Context {
             let is_dir = kind == NodeKind::Folder;
             let live = path.under(home);
 
-            let (status, entry) = if entries.iter().any(|entry| entry.target == path) {
+            let (status, entry) = if self.entries.iter().any(|entry| entry.target == path) {
                 (NodeStatus::Tracked, None)
-            } else if let Some(entry) = entries.iter().find(|entry| entry.target.contains(&path)) {
-                if !entry_rules
+            } else if let Some(entry) = self
+                .entries
+                .iter()
+                .find(|entry| entry.target.contains(&path))
+            {
+                let found = self
+                    .entry_rules
                     .iter()
-                    .any(|(target, _)| *target == entry.target)
-                {
-                    let rules = Rules::for_entry(entry, home, true)?;
-                    entry_rules.push((entry.target.clone(), rules));
-                }
-                let (_, rules) = entry_rules
-                    .iter()
-                    .find(|(target, _)| *target == entry.target)
-                    .expect("just added");
-                let status = self.inside_status(entry, rules, &path, &live, is_dir);
+                    .find(|(target, _, _)| *target == entry.target);
+                let available = found.map_or(&[][..], |(_, _, available)| available.as_slice());
+                let compiled;
+                let rules = match found {
+                    Some((_, Some(rules), _)) => rules,
+                    // Its patterns didn't compile: compiling them again returns why.
+                    _ => {
+                        compiled = Rules::for_entry(entry, home, true)?;
+                        &compiled
+                    }
+                };
+                let status = inside_status(entry, rules, available, &path, &live, is_dir);
                 (status, Some(entry.target.clone()))
-            } else if entries.iter().any(|entry| path.contains(&entry.target)) {
+            } else if self
+                .entries
+                .iter()
+                .any(|entry| path.contains(&entry.target))
+            {
                 (NodeStatus::HoldsTracked, None)
             } else {
-                let status = match home_rules.built_in_reason_at(&live, is_dir) {
+                let status = match self.home_rules.built_in_reason_at(&live, is_dir) {
                     Some((reason, own_folder)) => NodeStatus::LeftOut {
                         reason: reason.to_string(),
                         own_folder,
@@ -212,14 +297,15 @@ impl Context {
             } else if dir.is_none() && TOOLCHAINS.contains(&name.as_str()) {
                 Some("toolchain".to_string())
             } else {
-                hidden_names.why(&live, is_dir).map(String::from)
+                self.hidden_names.why(&live, is_dir).map(String::from)
             };
             let hidden = why_hidden.is_some() || matches!(status, NodeStatus::LeftOut { .. });
-            let recipe = recipe_folders
+            let recipe = self
+                .recipe_folders
                 .iter()
                 .find(|(target, _)| *target == path)
-                .map(|(_, name)| name.to_string());
-            let script = kind == NodeKind::File && is_script(&live);
+                .map(|(_, name)| name.clone());
+            let script = scripts && kind == NodeKind::File && is_script(&live);
             nodes.push(Node {
                 path,
                 kind,
@@ -242,61 +328,142 @@ impl Context {
         Ok(Listing { count, nodes })
     }
 
-    /// What `entry`'s lists do with `path`, inside its folder.
-    fn inside_status(
+    /// The paths below `from` (home when `None`) whose path from there holds every
+    /// space-separated word of `query`, ignoring case, as the tree lists them. Reads folders
+    /// breadth-first and hands each one's matches to `found` as it goes. Never goes into a
+    /// folder a built-in list leaves out, nor follows a link; goes into hidden folders only when
+    /// `show_hidden`. Stops, without an error, as soon as `stop` says so, or after
+    /// [`SEARCH_CAP`] paths. A folder below `from` that can't be read is passed over.
+    pub fn search(
         &self,
-        entry: &Entry,
-        rules: &Rules,
-        path: &HomePath,
-        live: &Path,
-        is_dir: bool,
-    ) -> NodeStatus {
-        if let Some((reason, own_folder)) = rules.built_in_reason_at(live, is_dir) {
-            return NodeStatus::LeftOut {
-                reason: reason.to_string(),
-                own_folder,
-            };
-        }
-        let inside = &path.relative()[entry.target.relative().len() + 1..];
-        let named = |list: &[String], prefix: &str| {
-            list.iter().any(|p| {
-                let p = p.strip_prefix(prefix).unwrap_or(p);
-                let p = p.trim_start_matches('/').trim_end_matches('/');
-                p == inside
-            })
-        };
-        let ignored = rules.ignored_by_entry(live, is_dir);
-        let excepted = entry
-            .ignore
-            .iter()
-            .filter_map(|p| p.strip_prefix('!'))
-            .any(|p| p.trim_start_matches('/').trim_end_matches('/') == inside);
-        if excepted && !ignored {
-            return NodeStatus::Exception;
-        }
-        if ignored {
-            return NodeStatus::Ignored;
-        }
-        if named(&entry.added, "") {
-            return NodeStatus::OptedIn;
-        }
-        if rules.includes_path(live, is_dir) {
-            return NodeStatus::Included;
-        }
-        let below = format!("{inside}/");
-        let holds = entry
-            .include
-            .iter()
-            .chain(&entry.added)
-            .any(|p| p.trim_start_matches('/').starts_with(&below));
-        if is_dir && holds {
-            return NodeStatus::HoldsTracked;
-        }
-        if is_dir && self.available(entry).contains(path) {
-            return NodeStatus::Suggested;
-        }
-        NodeStatus::NotTracked
+        from: Option<&HomePath>,
+        query: &str,
+        show_hidden: bool,
+        stop: &dyn Fn() -> bool,
+        found: &mut dyn FnMut(Found),
+    ) -> Result<SearchEnd> {
+        self.search_capped(from, query, show_hidden, stop, found, SEARCH_CAP)
     }
+
+    /// [`Lister::search`], stopping after `cap` paths (checked after each folder read).
+    pub(crate) fn search_capped(
+        &self,
+        from: Option<&HomePath>,
+        query: &str,
+        show_hidden: bool,
+        stop: &dyn Fn() -> bool,
+        found: &mut dyn FnMut(Found),
+        cap: usize,
+    ) -> Result<SearchEnd> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let mut end = SearchEnd {
+            walked: 0,
+            capped: false,
+        };
+        if words.is_empty() {
+            return Ok(end);
+        }
+        // The part of a path that's matched: from below `from`.
+        let skip = from.map_or(0, |from| from.relative().len() + 1);
+        let mut queue = std::collections::VecDeque::from([from.cloned()]);
+        while let Some(dir) = queue.pop_front() {
+            if stop() {
+                return Ok(end);
+            }
+            // Scripts are looked for in matches only: it opens files.
+            let listing = match self.read(dir.as_ref(), false) {
+                Ok(listing) => listing,
+                Err(err) if dir.as_ref() == from => return Err(err),
+                Err(_) => continue,
+            };
+            let mut batch = Found {
+                nodes: Vec::new(),
+                left_out: 0,
+            };
+            for node in listing.nodes {
+                end.walked += 1;
+                let left_out = matches!(node.status, NodeStatus::LeftOut { .. });
+                if node.kind == NodeKind::Folder && !left_out && (show_hidden || !node.hidden) {
+                    queue.push_back(Some(node.path.clone()));
+                }
+                let below = node.path.relative()[skip..].to_lowercase();
+                if words.iter().all(|word| below.contains(word.as_str())) {
+                    if left_out && !show_hidden {
+                        batch.left_out += 1;
+                    } else {
+                        let mut node = node;
+                        node.script =
+                            node.kind == NodeKind::File && is_script(&node.path.under(&self.home));
+                        batch.nodes.push(node);
+                    }
+                }
+            }
+            if !batch.nodes.is_empty() || batch.left_out > 0 {
+                found(batch);
+            }
+            if end.walked >= cap {
+                end.capped = !queue.is_empty();
+                return Ok(end);
+            }
+        }
+        Ok(end)
+    }
+}
+
+/// What `entry`'s lists do with `path`, inside its folder.
+fn inside_status(
+    entry: &Entry,
+    rules: &Rules,
+    available: &[HomePath],
+    path: &HomePath,
+    live: &Path,
+    is_dir: bool,
+) -> NodeStatus {
+    if let Some((reason, own_folder)) = rules.built_in_reason_at(live, is_dir) {
+        return NodeStatus::LeftOut {
+            reason: reason.to_string(),
+            own_folder,
+        };
+    }
+    let inside = &path.relative()[entry.target.relative().len() + 1..];
+    let named = |list: &[String], prefix: &str| {
+        list.iter().any(|p| {
+            let p = p.strip_prefix(prefix).unwrap_or(p);
+            let p = p.trim_start_matches('/').trim_end_matches('/');
+            p == inside
+        })
+    };
+    let ignored = rules.ignored_by_entry(live, is_dir);
+    let excepted = entry
+        .ignore
+        .iter()
+        .filter_map(|p| p.strip_prefix('!'))
+        .any(|p| p.trim_start_matches('/').trim_end_matches('/') == inside);
+    if excepted && !ignored {
+        return NodeStatus::Exception;
+    }
+    if ignored {
+        return NodeStatus::Ignored;
+    }
+    if named(&entry.added, "") {
+        return NodeStatus::OptedIn;
+    }
+    if rules.includes_path(live, is_dir) {
+        return NodeStatus::Included;
+    }
+    let below = format!("{inside}/");
+    let holds = entry
+        .include
+        .iter()
+        .chain(&entry.added)
+        .any(|p| p.trim_start_matches('/').starts_with(&below));
+    if is_dir && holds {
+        return NodeStatus::HoldsTracked;
+    }
+    if is_dir && available.contains(path) {
+        return NodeStatus::Suggested;
+    }
+    NodeStatus::NotTracked
 }
 
 #[cfg(test)]
@@ -586,5 +753,236 @@ ignore = []
             ["logs Folder left out (Logs, caches and runtime files) hidden"],
             "a generic list isn't the app's own"
         );
+    }
+
+    /// Every match of a search from `from`: paths, then left-out matches not shown.
+    fn search(
+        f: &Fixture,
+        from: Option<&str>,
+        query: &str,
+        show_hidden: bool,
+    ) -> (Vec<String>, usize, SearchEnd) {
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let lister = ctx.lister().unwrap();
+        let mut paths = Vec::new();
+        let mut left_out = 0;
+        let end = lister
+            .search(
+                from.map(home).as_ref(),
+                query,
+                show_hidden,
+                &|| false,
+                &mut |found| {
+                    paths.extend(found.nodes.iter().map(|n| n.path.to_string()));
+                    left_out += found.left_out;
+                },
+            )
+            .unwrap();
+        paths.sort();
+        (paths, left_out, end)
+    }
+
+    #[test]
+    fn a_search_finds_paths_below_folders_never_opened_matching_every_word() {
+        let f = fixture();
+        f.live(".claude/skills/review/references/settings.json", "{}");
+
+        let (found, _, end) = search(&f, None, "settings", false);
+        assert_eq!(
+            found,
+            [
+                "~/.claude/settings.json",
+                "~/.claude/skills/review/references/settings.json",
+                "~/.pi/agent/settings.json",
+                "~/Library/Application Support/Code/User/settings.json",
+            ]
+        );
+        assert!(!end.capped);
+        assert_eq!(
+            search(&f, None, "SKILL  Settings", false).0,
+            ["~/.claude/skills/review/references/settings.json"],
+            "case-insensitive; every word, in any order"
+        );
+        assert!(search(&f, None, "   ", false).0.is_empty());
+    }
+
+    #[test]
+    fn a_search_from_a_folder_matches_only_the_paths_below_it() {
+        let f = fixture();
+
+        assert!(
+            search(&f, Some("~/.config"), "config", false).0.is_empty(),
+            "the folder's own name isn't part of what's matched"
+        );
+        assert_eq!(
+            search(&f, Some("~/.config"), "app toml", false).0,
+            ["~/.config/app/a.toml"]
+        );
+    }
+
+    #[test]
+    fn a_search_never_goes_into_left_out_folders_and_counts_left_out_matches() {
+        let f = fixture();
+        f.live(".Trash/old-settings.txt", "x")
+            .live(".config/app/logs/settings.log", "x")
+            .live(".claude.json.backup", "{}");
+
+        assert!(search(&f, None, "old-settings", true).0.is_empty());
+        assert!(search(&f, None, "settings.log", true).0.is_empty());
+        let (found, left_out, _) = search(&f, None, "ds_store", false);
+        assert!(found.is_empty());
+        assert_eq!(left_out, 1);
+        assert_eq!(
+            search(&f, None, "ds_store", true).0,
+            ["~/.config/app/.DS_Store"],
+            "shown with everything"
+        );
+        assert_eq!(
+            search(&f, None, "json.backup", false).0,
+            ["~/.claude.json.backup"],
+            "a hidden name matches; the frontend mutes it"
+        );
+    }
+
+    #[test]
+    fn a_search_goes_into_hidden_folders_only_when_showing_everything() {
+        let f = fixture();
+
+        assert!(search(&f, None, "config.toml", false).0.is_empty());
+        assert_eq!(
+            search(&f, None, "config.toml", true).0,
+            ["~/.cargo/config.toml"]
+        );
+    }
+
+    #[test]
+    fn a_search_never_follows_a_link() {
+        let f = fixture();
+        symlink(f.env.home.join(".config"), f.env.home.join(".configlink")).unwrap();
+
+        assert_eq!(search(&f, None, "configlink", false).0, ["~/.configlink"]);
+        assert!(search(&f, None, "configlink gh", false).0.is_empty());
+    }
+
+    #[test]
+    fn a_search_stops_when_asked_and_at_its_cap() {
+        let f = fixture();
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let lister = ctx.lister().unwrap();
+        let mut batches = 0;
+        lister
+            .search(None, "settings", false, &|| true, &mut |_| batches += 1)
+            .unwrap();
+        assert_eq!(batches, 0);
+
+        let end = lister
+            .search_capped(None, "settings", false, &|| false, &mut |_| {}, 3)
+            .unwrap();
+        assert!(end.capped);
+        assert!(end.walked >= 3);
+    }
+
+    #[test]
+    fn a_home_path_knows_its_folder() {
+        assert_eq!(home("~/.config/gh").parent(), Some(home("~/.config")));
+        assert_eq!(home("~/.config").parent(), None);
+    }
+
+    #[test]
+    fn a_search_from_a_folder_that_cant_be_read_fails() {
+        let f = fixture();
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let lister = ctx.lister().unwrap();
+        let missing = lister.search(Some(&home("~/.gone")), "x", false, &|| false, &mut |_| {});
+        assert!(
+            matches!(missing, Err(Error::TargetMissing(_))),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn a_search_passes_over_a_folder_it_cant_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        f.live(".config/locked/settings.json", "{}");
+        let locked = f.env.home.join(".config/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let (found, _, _) = search(&f, None, "settings", false);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(found.contains(&"~/.claude/settings.json".to_string()));
+        assert!(!found.iter().any(|p| p.contains("locked/")));
+    }
+
+    #[test]
+    fn a_search_never_reads_a_non_dot_folder_that_holds_nothing_tracked() {
+        let f = fixture();
+        f.live("Documents/settings.json", "{}");
+
+        let (found, _, _) = search(&f, None, "documents", false);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_search_that_reads_everything_at_its_cap_isnt_capped() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        // The cap is checked after each folder read: ~/.a (2 paths), then ~/.a/b (1).
+        f.live(".a/one", "x").live(".a/b/two", "x");
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let lister = ctx.lister().unwrap();
+        let everything = |cap| {
+            lister
+                .search_capped(Some(&home("~/.a")), "o", false, &|| false, &mut |_| {}, cap)
+                .unwrap()
+        };
+        assert_eq!(
+            everything(3),
+            SearchEnd {
+                walked: 3,
+                capped: false
+            },
+            "nothing was left to read"
+        );
+        assert!(everything(1).capped);
+    }
+
+    #[test]
+    fn a_matching_script_says_so_in_a_search() {
+        let f = fixture();
+        f.live(".config/app/run.sh", "echo hi");
+
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let mut scripts = Vec::new();
+        ctx.lister()
+            .unwrap()
+            .search(None, "run", false, &|| false, &mut |found| {
+                scripts.extend(found.nodes.iter().map(|n| (n.path.to_string(), n.script)));
+            })
+            .unwrap();
+        assert_eq!(scripts, [("~/.config/app/run.sh".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_bad_pattern_in_one_folder_entry_fails_only_listings_inside_it() {
+        let f = Fixture::new(
+            r#"version = 1
+[profiles.base]
+
+[[entry]]
+profile = "base"
+target = "~/.config/broken"
+ignore = ["{a"]
+
+[[entry]]
+profile = "base"
+target = "~/.zshrc"
+"#,
+            &["base"],
+        );
+        f.live(".config/broken/x.toml", "x").live(".zshrc", "x");
+        let ctx = Context::load(f.env.clone()).unwrap();
+
+        assert!(ctx.list_home(None).is_ok(), "home still lists");
+        assert!(ctx.list_home(Some(&home("~/.config/broken"))).is_err());
     }
 }

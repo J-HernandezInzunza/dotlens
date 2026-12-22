@@ -65,6 +65,12 @@ impl HomePath {
         home.join(&self.relative)
     }
 
+    /// The folder holding this path; `None` when that's home itself.
+    pub fn parent(&self) -> Option<HomePath> {
+        let (folder, _) = self.relative().rsplit_once('/')?;
+        HomePath::try_from(format!("~/{folder}")).ok()
+    }
+
     /// True when `other` is strictly inside this path (`~/.pi` contains `~/.pi/agent`).
     pub fn contains(&self, other: &HomePath) -> bool {
         other

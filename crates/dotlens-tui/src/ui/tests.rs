@@ -91,6 +91,18 @@ fn the_keys_screen() {
     insta::assert_snapshot!(screen(&app, 100, 30).backend());
 }
 
+/// A key, as the tree gets it.
+fn tree_key(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+    app.update(crate::app::Msg::Key(
+        ratatui::crossterm::event::KeyEvent::from(code),
+    ));
+}
+
+/// Back out of the folder shown, onto it.
+fn back(app: &mut App) {
+    tree_key(app, ratatui::crossterm::event::KeyCode::Esc);
+}
+
 fn tree_with_claude_open(width: u16, height: u16) -> App {
     let mut app = crate::tree::tests::opened();
     app.update(crate::app::Msg::Resize { width, height });
@@ -117,13 +129,18 @@ fn the_tree_at_80_by_24() {
 fn the_tree_details_for_each_kind_of_row() {
     let mut app = tree_with_claude_open(100, 30);
     let mut all = Vec::new();
-    let rows = app.tree.as_ref().unwrap().rows().len();
-    for row in 0..rows {
-        app.tree.as_mut().unwrap().selected = row;
-        let (title, lines) = super::tree::details(&app, 40);
-        let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-        all.push(format!("[{title}]\n{}", body.join("\n")));
-    }
+    let mut each_row = |app: &mut App| {
+        let rows = app.tree.as_ref().unwrap().rows().len();
+        for row in 0..rows {
+            app.tree.as_mut().unwrap().selected = row;
+            let (title, lines) = super::tree::details(app, 40);
+            let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+            all.push(format!("[{title}]\n{}", body.join("\n")));
+        }
+    };
+    each_row(&mut app);
+    back(&mut app);
+    each_row(&mut app);
     insta::assert_snapshot!(all.join("\n\n"));
 }
 
@@ -390,64 +407,61 @@ fn tree_rows_show_choices_and_folders_what_is_chosen_inside() {
     let select = |app: &mut App, at: &str| {
         app.tree.as_mut().unwrap().select_path(&fixture::path(at));
     };
-    select(&mut app, "~/.npmrc");
-    key(&mut app, ' ');
-    select(&mut app, "~/.claude/CLAUDE.md");
-    key(&mut app, 'i');
-    let terminal = screen(&app, 100, 30);
     // The rows only: the details beside them name the selected path too.
-    let rows: Vec<String> = (0..30)
-        .map(|y| text_row(&terminal, y).chars().take(54).collect())
-        .collect();
-    let find = |needle: &str| {
+    let rows = |app: &App| -> Vec<String> {
+        let terminal = screen(app, 100, 30);
+        (0..30)
+            .map(|y| text_row(&terminal, y).chars().take(54).collect())
+            .collect()
+    };
+    let find = |rows: &[String], needle: &str| {
         rows.iter()
             .find(|r| r.contains(needle))
             .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
             .clone()
     };
-    let npmrc = find(".npmrc ");
-    assert!(npmrc.starts_with("│− "), "{npmrc}");
-    assert!(npmrc.contains("→ stop tracking"), "{npmrc}");
-    let claude_md = find("CLAUDE.md ");
+    select(&mut app, "~/.claude/CLAUDE.md");
+    key(&mut app, 'i');
+    let claude_md = find(&rows(&app), "CLAUDE.md ");
     assert!(claude_md.contains("→ ignore"), "{claude_md}");
-    let claude = find(".claude/ ");
-    assert!(claude.starts_with("│± "), "{claude}");
-    assert!(claude.contains("1 chosen inside"), "{claude}");
-
     let (_, lines) = super::tree::details(&app, 40);
     let details: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let details = details.join("\n");
     assert!(details.starts_with("Chosen: ignore."), "{details}");
     assert!(details.contains("space: ignore · nothing"), "{details}");
+
+    back(&mut app);
+    select(&mut app, "~/.npmrc");
+    key(&mut app, ' ');
+    let rows = rows(&app);
+    let npmrc = find(&rows, ".npmrc ");
+    assert!(npmrc.starts_with("│− "), "{npmrc}");
+    assert!(npmrc.contains("→ stop tracking"), "{npmrc}");
+    let claude = find(&rows, ".claude/ ");
+    assert!(claude.starts_with("│± "), "{claude}");
+    assert!(claude.contains("1 chosen inside"), "{claude}");
 }
 
 #[test]
 fn hidden_rows_say_why_and_an_apps_own_list_isnt_named_in_its_folder() {
     let mut app = tree_with_claude_open(100, 30);
-    app.update(crate::app::Msg::Key(
-        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('.')),
-    ));
-    let terminal = screen(&app, 100, 30);
-    let rows: Vec<String> = (0..30)
-        .map(|y| text_row(&terminal, y).chars().take(54).collect())
-        .collect();
-    let find = |needle: &str| {
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
+    let rows = |app: &App| -> Vec<String> {
+        let terminal = screen(app, 100, 30);
+        (0..30)
+            .map(|y| text_row(&terminal, y).chars().take(54).collect())
+            .collect()
+    };
+    let find = |rows: &[String], needle: &str| {
         rows.iter()
             .find(|r| r.contains(needle))
             .unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
             .trim_end_matches([' ', '│'])
             .to_string()
     };
-    assert!(find(".zshrc.orig").ends_with("backup copy · not tracked"));
-    assert!(find(".cargo/").ends_with("toolchain · not tracked"));
-    let credentials = find(".credentials.json");
+    let credentials = find(&rows(&app), ".credentials.json");
     assert!(credentials.ends_with(" left out"), "{credentials}");
     assert!(!credentials.contains("Claude Code"), "{credentials}");
-    assert!(
-        find(".ssh/").ends_with("SSH keys · left out"),
-        "home's own lists still say which"
-    );
-
     app.tree
         .as_mut()
         .unwrap()
@@ -459,6 +473,14 @@ fn hidden_rows_say_why_and_an_apps_own_list_isnt_named_in_its_folder() {
         "the details name the list"
     );
 
+    back(&mut app);
+    let home = rows(&app);
+    assert!(find(&home, ".zshrc.orig").ends_with("backup copy · not tracked"));
+    assert!(find(&home, ".cargo/").ends_with("toolchain · not tracked"));
+    assert!(
+        find(&home, ".ssh/").ends_with("SSH keys · left out"),
+        "home's own lists still say which"
+    );
     app.tree
         .as_mut()
         .unwrap()
@@ -475,10 +497,8 @@ fn hidden_rows_say_why_and_an_apps_own_list_isnt_named_in_its_folder() {
 #[test]
 fn a_folders_children_put_their_outcome_at_the_right_and_count_what_is_hidden() {
     let mut app = tree_with_claude_open(100, 30);
-    app.tree
-        .as_mut()
-        .unwrap()
-        .select_path(&fixture::path("~/.claude"));
+    // Back home, onto ~/.claude, its listing read.
+    back(&mut app);
     let children = |app: &App| -> Vec<String> {
         let (_, lines) = super::tree::details(app, 40);
         lines
@@ -496,9 +516,7 @@ fn a_folders_children_put_their_outcome_at_the_right_and_count_what_is_hidden() 
     assert_eq!(shown.last().unwrap(), "  2 more hidden · . shows them");
     assert!(!shown.iter().any(|l| l.contains(".credentials.json")));
 
-    app.update(crate::app::Msg::Key(
-        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('.')),
-    ));
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
     let shown = children(&app);
     let credentials = shown
         .iter()
@@ -516,24 +534,16 @@ fn a_folders_children_put_their_outcome_at_the_right_and_count_what_is_hidden() 
 #[test]
 fn a_new_file_among_a_folders_children_says_new() {
     let mut app = crate::tree::tests::opened();
-    let key = |app: &mut App, code| {
-        app.update(crate::app::Msg::Key(
-            ratatui::crossterm::event::KeyEvent::from(code),
-        ))
-    };
     use ratatui::crossterm::event::KeyCode;
     for folder in ["~/.config", "~/.config/herdr"] {
         app.tree
             .as_mut()
             .unwrap()
             .select_path(&fixture::path(folder));
-        key(&mut app, KeyCode::Char('l'));
+        tree_key(&mut app, KeyCode::Char('l'));
         crate::tree::tests::answer(&mut app);
     }
-    app.tree
-        .as_mut()
-        .unwrap()
-        .select_path(&fixture::path("~/.config/herdr"));
+    back(&mut app);
     let (_, lines) = super::tree::details(&app, 40);
     let keys = lines
         .iter()
@@ -541,6 +551,61 @@ fn a_new_file_among_a_folders_children_says_new() {
         .find(|l| l.contains("keys.toml"))
         .unwrap();
     assert!(keys.ends_with(" new"), "{keys:?}");
+}
+
+/// The tree at home with `/` and `text` typed, the fixture's search answered.
+fn filtered(text: &str) -> App {
+    let mut app = crate::tree::tests::opened();
+    for c in format!("/{text}").chars() {
+        tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char(c));
+    }
+    crate::tree::tests::answer(&mut app);
+    app
+}
+
+#[test]
+fn the_tree_filtered_while_typing() {
+    let app = filtered("set");
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn the_filters_results_with_a_match_selected() {
+    let mut app = filtered("s");
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Down);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
+
+#[test]
+fn matched_letters_are_in_the_key_color_and_a_long_path_keeps_its_end() {
+    let app = filtered("set");
+    let terminal = screen(&app, 64, 24);
+    let buffer = terminal.backend().buffer();
+    let row = (0..24)
+        .find(|y| text_row(&terminal, *y).contains("settings.json"))
+        .unwrap();
+    let text = text_row(&terminal, row);
+    let at = text.find("settings").unwrap();
+    let column = text[..at].chars().count() as u16;
+    let key = app.palette.key;
+    for k in 0..3 {
+        assert_eq!(buffer[(column + k, row)].fg, key, "{text}");
+    }
+    assert_ne!(buffer[(column + 3, row)].fg, key, "{text}");
+
+    // A path too long for the row keeps its end, where the file is.
+    let mut app = filtered("statusline");
+    app.update(crate::app::Msg::Resize {
+        width: 32,
+        height: 24,
+    });
+    let terminal = screen(&app, 32, 24);
+    let row = (0..24)
+        .map(|y| text_row(&terminal, y))
+        .find(|r| r.contains("statusline.sh"))
+        .unwrap();
+    assert!(row.contains("…"), "{row}");
+    assert!(row.contains("statusline.sh"), "{row}");
 }
 
 #[test]
@@ -667,5 +732,30 @@ fn the_selected_row_is_drawn_in_reverse_with_the_terminals_own_colors() {
                 "{theme:?} {x}"
             );
         }
+    }
+}
+
+#[test]
+fn a_capped_search_says_where_it_stopped() {
+    let mut app = filtered("s");
+    let tree = app.tree.as_mut().unwrap();
+    tree.filter.as_mut().unwrap().capped = true;
+    let terminal = screen(&app, 120, 30);
+    let line = text_row(&terminal, 2);
+    assert!(line.contains("stopped after 50,000 paths"), "{line}");
+}
+
+#[test]
+fn a_script_short_of_room_drops_its_detail_whole() {
+    let mut app = filtered("deploy");
+    for width in 60..=120 {
+        app.update(crate::app::Msg::Resize { width, height: 24 });
+        let terminal = screen(&app, width, 24);
+        let row = (0..24)
+            .map(|y| text_row(&terminal, y))
+            .find(|r| r.contains("production.sh"))
+            .unwrap();
+        assert!(!row.contains("scriptnot"), "at {width}: {row}");
+        assert!(row.contains("not tracked"), "at {width}: {row}");
     }
 }

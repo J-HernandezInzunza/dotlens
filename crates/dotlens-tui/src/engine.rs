@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use dotlens_core::{
     BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
@@ -34,6 +35,9 @@ pub(crate) struct Engine<'a> {
     read: bool,
     /// A fetch running on its own thread, and where its result comes back.
     fetch: Option<mpsc::Receiver<dotlens_core::Result<()>>>,
+    /// The tree's search running on its own thread: how to stop it, and where its matches come
+    /// back (as messages for the screen).
+    search: Option<(Arc<AtomicBool>, mpsc::Receiver<Msg>)>,
 }
 
 /// The merge tool needs the terminal: `run` gives it up before the tool and takes it back
@@ -87,7 +91,90 @@ impl<'a> Engine<'a> {
             tz: TimeZone::system(),
             read: false,
             fetch: None,
+            search: None,
         }
+    }
+
+    /// Starts a search on its own thread, stopping the one running. Its matches come back
+    /// through [`Engine::poll_search`].
+    fn start_search(
+        &mut self,
+        generation: u64,
+        from: Option<HomePath>,
+        query: String,
+        show_hidden: bool,
+    ) -> Msg {
+        self.stop_search();
+        let lister = match self.ctx.lister() {
+            Ok(lister) => lister,
+            Err(err) => {
+                return Msg::Searched {
+                    generation,
+                    end: Err(self.say(&err)),
+                };
+            }
+        };
+        let home = self.ctx.env().home.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let (send, found) = mpsc::channel();
+        std::thread::spawn(move || {
+            let end = lister.search(
+                from.as_ref(),
+                &query,
+                show_hidden,
+                &|| stopped.load(Ordering::Relaxed),
+                &mut |found| {
+                    let _ = send.send(Msg::Found { generation, found });
+                },
+            );
+            let end = end.map_err(|err| error_text(&err, &home));
+            let _ = send.send(Msg::Searched { generation, end });
+        });
+        self.search = Some((stop, found));
+        Msg::Nothing
+    }
+
+    fn stop_search(&mut self) {
+        if let Some((stop, _)) = self.search.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// What the running search found since the last poll; empty when there's none.
+    pub(crate) fn poll_search(&mut self) -> Vec<Msg> {
+        let Some((_, found)) = &self.search else {
+            return Vec::new();
+        };
+        let mut msgs = Vec::new();
+        loop {
+            match found.try_recv() {
+                Ok(msg) => {
+                    let done = matches!(msg, Msg::Searched { .. });
+                    msgs.push(msg);
+                    if done {
+                        self.search = None;
+                        break;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.search = None;
+                    break;
+                }
+            }
+        }
+        msgs
+    }
+
+    /// Everything the running search finds, once it's done; for tests, which answer one key at
+    /// a time.
+    #[cfg(test)]
+    pub(crate) fn wait_search(&mut self) -> Vec<Msg> {
+        let Some((_, found)) = self.search.take() else {
+            return Vec::new();
+        };
+        found.iter().collect()
     }
 
     /// Starts a fetch of the upstream on its own thread, unless one is running or there's no
@@ -221,6 +308,16 @@ impl<'a> Engine<'a> {
 
     fn answer(&mut self, request: Request) -> Msg {
         match request {
+            Request::Search {
+                generation,
+                from,
+                query,
+                show_hidden,
+            } => self.start_search(generation, from, query, show_hidden),
+            Request::StopSearch => {
+                self.stop_search();
+                Msg::Nothing
+            }
             Request::List(dir) => Msg::Listed {
                 listing: self
                     .ctx

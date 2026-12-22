@@ -1,4 +1,4 @@
-use dotlens_core::Theme;
+use dotlens_core::{SearchEnd, Theme};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::tests::hints;
@@ -27,35 +27,93 @@ pub(crate) fn opened() -> App {
     app
 }
 
+/// Answers every listing and search asked for, from the fixture.
 pub(crate) fn answer(app: &mut App) {
-    for request in app.take_requests() {
-        let Request::List(dir) = request else {
-            panic!("only listings are asked for here: {request:?}");
-        };
-        let listing = match dir.as_ref().map(|d| d.to_string()).as_deref() {
-            None => fixture::home(),
-            Some("~/.claude") => fixture::claude(),
-            Some("~/.config") => fixture::config(),
-            Some("~/.config/herdr") => fixture::herdr(),
-            Some(other) => panic!("no listing for {other}"),
-        };
-        app.update(Msg::Listed {
-            dir,
-            listing: Ok(listing),
-        });
+    loop {
+        let requests = app.take_requests();
+        if requests.is_empty() {
+            return;
+        }
+        for request in requests {
+            match request {
+                Request::List(dir) => {
+                    let listing = fixture::listing(
+                        dir.as_ref()
+                            .map(|d| d.relative())
+                            .map(|r| format!("~/{r}"))
+                            .as_deref(),
+                    )
+                    .unwrap_or_else(|| panic!("no listing for {dir:?}"));
+                    app.update(Msg::Listed {
+                        dir,
+                        listing: Ok(listing),
+                    });
+                }
+                Request::Search {
+                    generation,
+                    from,
+                    query,
+                    show_hidden,
+                } => {
+                    for found in fixture::search(from.as_ref(), &query, show_hidden) {
+                        app.update(Msg::Found { generation, found });
+                    }
+                    app.update(Msg::Searched {
+                        generation,
+                        end: Ok(SearchEnd {
+                            walked: 20,
+                            capped: false,
+                        }),
+                    });
+                }
+                Request::StopSearch => {}
+                other => panic!("only listings and searches are asked for here: {other:?}"),
+            }
+        }
     }
+}
+
+/// Typed text: every character a key, as typed into the filter.
+fn typed(app: &mut App, text: &str) {
+    press(app, text);
+    answer(app);
 }
 
 fn names(app: &App) -> Vec<String> {
     let tree = app.tree.as_ref().unwrap();
     tree.rows()
         .iter()
-        .map(|row| format!("{}{}", "  ".repeat(row.depth), row.node.path))
+        .map(|row| row.node.path.to_string())
         .collect()
 }
 
+fn selected(app: &App) -> String {
+    let tree = app.tree.as_ref().unwrap();
+    tree.selected_row().unwrap().node.path.to_string()
+}
+
+fn zoom(app: &App) -> Option<String> {
+    app.tree
+        .as_ref()
+        .unwrap()
+        .zoom
+        .as_ref()
+        .map(|z| z.to_string())
+}
+
+/// The filter's query and whether keys still type into it.
+fn filter(app: &App) -> Option<(String, bool)> {
+    let filter = app.tree.as_ref().unwrap().filter.as_ref()?;
+    Some((filter.query.clone(), filter.typing))
+}
+
+fn go_to(app: &mut App, at: &str) {
+    app.tree.as_mut().unwrap().select_path(&path(at));
+    assert_eq!(selected(app), at);
+}
+
 #[test]
-fn plus_opens_the_tree_on_home_folded_with_hidden_entries_left_out() {
+fn plus_opens_the_tree_on_home_with_hidden_entries_left_out() {
     let mut app = App::new(fixture::scenario(), Theme::Dark);
     app.notice = Some(crate::app::Notice {
         kind: crate::app::NoticeKind::Info,
@@ -82,14 +140,14 @@ fn plus_opens_the_tree_on_home_folded_with_hidden_entries_left_out() {
 }
 
 #[test]
-fn enter_opens_a_folder_once_listed_and_closes_it_again() {
+fn enter_zooms_into_a_folder_and_esc_goes_back_onto_it() {
     let mut app = opened();
     app.update(key(KeyCode::Enter));
     assert_eq!(
         app.take_requests(),
         [Request::List(Some(path("~/.claude")))]
     );
-    assert_eq!(names(&app).len(), 5, "nothing to show until it's listed");
+    assert_eq!(zoom(&app).as_deref(), Some("~/.claude"));
     app.update(Msg::Listed {
         dir: Some(path("~/.claude")),
         listing: Ok(fixture::claude()),
@@ -97,51 +155,45 @@ fn enter_opens_a_folder_once_listed_and_closes_it_again() {
     assert_eq!(
         names(&app),
         [
-            "~/.claude",
-            "  ~/.claude/CLAUDE.md",
-            "  ~/.claude/commands",
-            "  ~/.claude/settings.json",
-            "  ~/.claude/skills",
-            "  ~/.claude/statusline.sh",
-            "~/.config",
-            "~/.gitconfig",
-            "~/.npmrc",
-            "~/.zshrc",
-        ]
+            "~/.claude/CLAUDE.md",
+            "~/.claude/commands",
+            "~/.claude/settings.json",
+            "~/.claude/skills",
+            "~/.claude/statusline.sh",
+        ],
+        "only what's in it"
     );
-    app.update(key(KeyCode::Enter));
-    assert_eq!(names(&app).len(), 5);
-    // Opening it again needs no new listing.
+    assert_eq!(selected(&app), "~/.claude/CLAUDE.md");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(zoom(&app), None);
+    assert_eq!(selected(&app), "~/.claude");
+    // Going in again needs no new listing.
     app.update(key(KeyCode::Enter));
     assert!(app.take_requests().is_empty());
-    assert_eq!(names(&app).len(), 10);
+    assert_eq!(names(&app).len(), 5);
 }
 
 #[test]
-fn l_opens_h_closes_or_goes_to_the_parent() {
+fn l_and_right_go_in_h_left_and_backspace_go_back() {
     let mut app = opened();
     press(&mut app, "jl");
     answer(&mut app);
-    // Below ~/.config: gh/, then herdr/.
-    press(&mut app, "jjl");
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+    go_to(&mut app, "~/.config/herdr");
+    app.update(key(KeyCode::Right));
     answer(&mut app);
-    assert!(names(&app).contains(&"    ~/.config/herdr/keys.toml".to_string()));
-    let tree = app.tree.as_ref().unwrap();
-    assert_eq!(
-        tree.rows()[tree.selected].node.path,
-        path("~/.config/herdr")
-    );
-    press(&mut app, "jh");
-    let tree = app.tree.as_ref().unwrap();
-    assert_eq!(
-        tree.rows()[tree.selected].node.path,
-        path("~/.config/herdr"),
-        "h on a file goes to its folder"
-    );
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config/herdr"));
     press(&mut app, "h");
-    assert!(!names(&app).contains(&"    ~/.config/herdr/keys.toml".to_string()));
+    assert_eq!(selected(&app), "~/.config/herdr");
+    app.update(key(KeyCode::Left));
+    assert_eq!(selected(&app), "~/.config");
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Backspace));
+    assert_eq!(zoom(&app), None);
+    // On a file, going in does nothing.
+    go_to(&mut app, "~/.npmrc");
     press(&mut app, "l");
-    assert!(names(&app).contains(&"    ~/.config/herdr/keys.toml".to_string()));
+    assert_eq!(zoom(&app), None);
 }
 
 #[test]
@@ -162,22 +214,18 @@ fn left_out_rows_inside_a_folder_stay_hidden_until_dot() {
     assert!(!names(&app).iter().any(|n| n.contains(".credentials.json")));
     press(&mut app, ".");
     let shown = names(&app);
-    assert!(shown.contains(&"  ~/.claude/.credentials.json".to_string()));
-    assert!(shown.contains(&"  ~/.claude/.DS_Store".to_string()));
+    assert!(shown.contains(&"~/.claude/.credentials.json".to_string()));
+    assert!(shown.contains(&"~/.claude/.DS_Store".to_string()));
 }
 
 #[test]
-fn the_corner_counts_what_is_hidden_among_the_rows_shown() {
+fn the_corner_counts_what_is_hidden_in_the_folder_shown() {
     let mut app = opened();
     assert_eq!(app.tree.as_ref().unwrap().hidden_count(), 4);
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert_eq!(
-        app.tree.as_ref().unwrap().hidden_count(),
-        6,
-        "an open folder's hidden rows count too"
-    );
-    app.update(key(KeyCode::Enter));
+    assert_eq!(app.tree.as_ref().unwrap().hidden_count(), 2);
+    app.update(key(KeyCode::Esc));
     assert_eq!(app.tree.as_ref().unwrap().hidden_count(), 4);
 }
 
@@ -185,25 +233,21 @@ fn the_corner_counts_what_is_hidden_among_the_rows_shown() {
 fn dot_keeps_the_selection_on_its_path() {
     let mut app = opened();
     press(&mut app, "G");
-    let selected = |app: &App| {
-        let tree = app.tree.as_ref().unwrap();
-        tree.selected_row().unwrap().node.path.clone()
-    };
-    assert_eq!(selected(&app), path("~/.zshrc"));
+    assert_eq!(selected(&app), "~/.zshrc");
     press(&mut app, ".");
-    assert_eq!(selected(&app), path("~/.zshrc"));
+    assert_eq!(selected(&app), "~/.zshrc");
     press(&mut app, "j");
-    assert_eq!(selected(&app), path("~/.zshrc.orig"));
+    assert_eq!(selected(&app), "~/.zshrc.orig");
     press(&mut app, ".");
     assert_eq!(
         selected(&app),
-        path("~/.zshrc"),
+        "~/.zshrc",
         "a row that hides gives the selection to the row above it"
     );
 }
 
 #[test]
-fn esc_goes_back_to_the_panels_and_q_quits() {
+fn esc_at_home_goes_back_to_the_panels_and_q_quits() {
     let mut app = opened();
     app.update(key(KeyCode::Esc));
     assert!(app.tree.is_none());
@@ -227,7 +271,7 @@ fn moves_stay_in_the_tree() {
 }
 
 #[test]
-fn a_failed_listing_says_so_and_leaves_the_folder_closed() {
+fn a_failed_listing_says_so_and_goes_back_out_of_the_folder() {
     let mut app = opened();
     app.update(key(KeyCode::Enter));
     app.take_requests();
@@ -235,7 +279,8 @@ fn a_failed_listing_says_so_and_leaves_the_folder_closed() {
         dir: Some(path("~/.claude")),
         listing: Err("can't read ~/.claude: permission denied".into()),
     });
-    assert_eq!(names(&app).len(), 5);
+    assert_eq!(zoom(&app), None);
+    assert_eq!(selected(&app), "~/.claude");
     assert!(
         app.notice
             .as_ref()
@@ -246,7 +291,7 @@ fn a_failed_listing_says_so_and_leaves_the_folder_closed() {
 }
 
 #[test]
-fn clicks_select_and_a_second_click_opens_a_folder() {
+fn clicks_select_and_a_second_click_goes_into_a_folder() {
     let mut app = opened();
     // The tree's rows start at line 2.
     app.update(Msg::Click { column: 5, row: 3 });
@@ -256,39 +301,263 @@ fn clicks_select_and_a_second_click_opens_a_folder() {
         app.take_requests(),
         [Request::List(Some(path("~/.config")))]
     );
-    app.update(Msg::Wheel {
-        column: 5,
-        row: 3,
-        down: true,
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+}
+
+#[test]
+fn slash_types_every_key_into_the_filter() {
+    let mut app = opened();
+    press(&mut app, "/");
+    assert_eq!(filter(&app), Some((String::new(), true)));
+    // Keys that mean something in the tree are text while typing.
+    typed(&mut app, "q j .s");
+    assert_eq!(filter(&app), Some(("q j .s".into(), true)));
+    assert!(!app.quit);
+    assert!(app.tree.as_ref().unwrap().marks.is_empty());
+    app.update(key(KeyCode::Backspace));
+    app.update(key(KeyCode::Backspace));
+    assert_eq!(filter(&app), Some(("q j ".into(), true)));
+}
+
+#[test]
+fn typing_searches_below_the_folder_shown_and_selects_nothing() {
+    let mut app = opened();
+    press(&mut app, "/set");
+    let searches: Vec<Request> = app.take_requests();
+    assert_eq!(
+        searches.last(),
+        Some(&Request::Search {
+            generation: 3,
+            from: None,
+            query: "set".into(),
+            show_hidden: false,
+        }),
+        "each key searches again"
+    );
+    typed(&mut app, "tings");
+    assert_eq!(names(&app), ["~/.claude/settings.json"]);
+    assert!(
+        app.tree.as_ref().unwrap().selected_row().is_none(),
+        "nothing looks selected while typing"
+    );
+}
+
+#[test]
+fn down_or_enter_moves_into_the_results_and_gives_the_keys_back() {
+    for leave in [KeyCode::Down, KeyCode::Enter] {
+        let mut app = opened();
+        typed(&mut app, "/settings");
+        app.update(key(leave));
+        assert_eq!(filter(&app), Some(("settings".into(), false)));
+        assert_eq!(selected(&app), "~/.claude/settings.json");
+        // space chooses again: it doesn't type.
+        press(&mut app, " ");
+        assert_eq!(filter(&app), Some(("settings".into(), false)));
+        assert!(
+            app.tree
+                .as_ref()
+                .unwrap()
+                .marks
+                .contains_key(&path("~/.claude/settings.json"))
+        );
+    }
+}
+
+#[test]
+fn up_on_the_first_result_and_slash_go_back_to_typing() {
+    let mut app = opened();
+    typed(&mut app, "/settings");
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Up));
+    assert_eq!(filter(&app), Some(("settings".into(), true)));
+    app.update(key(KeyCode::Down));
+    press(&mut app, "/");
+    assert_eq!(filter(&app), Some(("settings".into(), true)), "/ edits it");
+}
+
+#[test]
+fn a_click_on_a_result_ends_typing() {
+    let mut app = opened();
+    typed(&mut app, "/c");
+    // The filter line is the list's first row; results start below it.
+    app.update(Msg::Click { column: 5, row: 4 });
+    assert_eq!(filter(&app), Some(("c".into(), false)));
+    assert_eq!(app.tree.as_ref().unwrap().selected, 1);
+}
+
+#[test]
+fn esc_while_typing_cancels_back_to_the_row_selected_before() {
+    let mut app = opened();
+    go_to(&mut app, "~/.npmrc");
+    typed(&mut app, "/claude");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), None);
+    assert_eq!(selected(&app), "~/.npmrc");
+}
+
+#[test]
+fn esc_steps_back_through_the_folder_the_results_the_match_and_its_folders() {
+    let mut app = opened();
+    typed(&mut app, "/skills");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(selected(&app), "~/.claude/skills");
+    // Going into a folder from the results keeps the search, one step.
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert_eq!(zoom(&app).as_deref(), Some("~/.claude/skills"));
+    assert_eq!(filter(&app), None);
+
+    app.update(key(KeyCode::Esc));
+    answer(&mut app);
+    assert_eq!(
+        filter(&app),
+        Some(("skills".into(), false)),
+        "back to the results"
+    );
+    assert_eq!(zoom(&app), None);
+    assert_eq!(selected(&app), "~/.claude/skills");
+
+    app.update(key(KeyCode::Esc));
+    answer(&mut app);
+    assert_eq!(filter(&app), None);
+    assert_eq!(
+        zoom(&app).as_deref(),
+        Some("~/.claude"),
+        "clearing keeps the match selected, in its own folder"
+    );
+    assert_eq!(selected(&app), "~/.claude/skills");
+
+    app.update(key(KeyCode::Esc));
+    assert_eq!(zoom(&app), None);
+    assert_eq!(selected(&app), "~/.claude");
+    app.update(key(KeyCode::Esc));
+    assert!(app.tree.is_none());
+}
+
+#[test]
+fn going_deeper_from_a_result_steps_back_up_to_it_first() {
+    let mut app = opened();
+    typed(&mut app, "/config");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(selected(&app), "~/.config");
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    go_to(&mut app, "~/.config/herdr");
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config/herdr"));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+    assert_eq!(selected(&app), "~/.config/herdr");
+    app.update(key(KeyCode::Esc));
+    answer(&mut app);
+    assert_eq!(filter(&app), Some(("config".into(), false)));
+    assert_eq!(selected(&app), "~/.config");
+}
+
+#[test]
+fn a_new_slash_forgets_the_search_it_came_from() {
+    let mut app = opened();
+    typed(&mut app, "/config");
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    typed(&mut app, "/x");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), None);
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), None, "the old search is gone");
+    assert_eq!(zoom(&app), None);
+}
+
+#[test]
+fn clearing_the_filter_keeps_a_match_in_the_folder_shown_selected() {
+    let mut app = opened();
+    typed(&mut app, "/npmrc");
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), None);
+    assert_eq!(zoom(&app), None);
+    assert_eq!(selected(&app), "~/.npmrc");
+}
+
+#[test]
+fn a_search_from_inside_a_folder_searches_below_it() {
+    let mut app = opened();
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    press(&mut app, "/s");
+    let last = app.take_requests().pop();
+    assert!(
+        matches!(&last, Some(Request::Search { from: Some(from), .. }) if *from == path("~/.claude")),
+        "{last:?}"
+    );
+}
+
+#[test]
+fn answers_to_an_older_search_are_dropped() {
+    let mut app = opened();
+    press(&mut app, "/se");
+    app.take_requests();
+    app.update(Msg::Found {
+        generation: 1,
+        found: fixture::search(None, "s", false).remove(0),
     });
-    assert_eq!(app.tree.as_ref().unwrap().selected, 2);
+    assert!(names(&app).is_empty());
+}
+
+#[test]
+fn dot_while_filtering_searches_again_with_everything() {
+    let mut app = opened();
+    typed(&mut app, "/credentials");
+    assert!(names(&app).is_empty());
+    assert_eq!(
+        app.tree.as_ref().unwrap().filter.as_ref().unwrap().left_out,
+        1
+    );
+    app.update(key(KeyCode::Enter));
+    press(&mut app, ".");
+    answer(&mut app);
+    assert_eq!(names(&app), ["~/.claude/.credentials.json"]);
 }
 
 #[test]
 fn the_tree_hints() {
     let mut app = opened();
-    let choose = [("space", "choose"), ("s", "review and save")];
-    let rest = |app: &App| hints(app)[2..].to_vec();
-    assert_eq!(hints(&app)[..2], choose);
+    let choose = [
+        ("space", "choose"),
+        ("/", "search"),
+        ("s", "review and save"),
+    ];
+    let rest = |app: &App| hints(app)[3..].to_vec();
+    assert_eq!(hints(&app)[..3], choose);
     assert_eq!(
         rest(&app),
-        [("enter", "open"), (".", "show hidden"), ("esc", "back")]
+        [("enter", "open"), ("esc", "back"), (".", "show hidden")]
     );
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert_eq!(rest(&app)[0], ("enter", "close"));
     // A file: enter does nothing there, so no hint for it.
-    press(&mut app, "j");
-    assert_eq!(rest(&app), [(".", "show hidden"), ("esc", "back")]);
+    assert_eq!(rest(&app), [("esc", "back to home"), (".", "show hidden")]);
     // With a choice made (CLAUDE.md, the row selected), d discards.
     press(&mut app, " ");
     assert_eq!(
         rest(&app),
-        [("d", "discard"), (".", "show hidden"), ("esc", "back")]
+        [
+            ("d", "discard"),
+            ("esc", "back to home"),
+            (".", "show hidden")
+        ]
     );
     press(&mut app, " ");
     press(&mut app, ".");
-    assert_eq!(rest(&app)[0], (".", "hide hidden"));
+    assert_eq!(rest(&app)[1], (".", "hide hidden"));
+    press(&mut app, ".");
+    go_to(&mut app, "~/.claude/skills");
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert_eq!(rest(&app)[0], ("esc", "back to .claude/"));
     assert_eq!(
         app.global_hints(),
         [
@@ -298,4 +567,208 @@ fn the_tree_hints() {
             ("p", "pull")
         ]
     );
+}
+
+#[test]
+fn the_filter_hints() {
+    let mut app = opened();
+    typed(&mut app, "/skills");
+    assert_eq!(
+        hints(&app),
+        [
+            ("type", "to filter"),
+            ("↓ or enter", "to the results"),
+            ("esc", "cancel")
+        ]
+    );
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        hints(&app),
+        [
+            ("space", "choose"),
+            ("/", "edit filter"),
+            ("s", "review and save"),
+            ("enter", "go to"),
+            ("esc", "clear filter"),
+            (".", "show hidden")
+        ]
+    );
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    assert!(hints(&app).contains(&("esc", "back to \"skills\"")));
+}
+
+#[test]
+fn a_deep_match_stays_selected_when_dot_searches_again() {
+    let mut app = opened();
+    typed(&mut app, "/s");
+    app.update(key(KeyCode::Enter));
+    go_to(&mut app, "~/.config/herdr/themes");
+    press(&mut app, ".");
+    answer(&mut app);
+    assert!(app.tree.as_ref().unwrap().show_hidden);
+    assert_eq!(selected(&app), "~/.config/herdr/themes");
+}
+
+#[test]
+fn a_refresh_while_filtering_keeps_the_results_and_the_selection_until_new_ones_come() {
+    let mut app = opened();
+    typed(&mut app, "/s");
+    app.update(key(KeyCode::Enter));
+    go_to(&mut app, "~/.config/herdr/themes");
+    let before = names(&app);
+    app.update(Msg::Reloaded(
+        Box::new(fixture::scenario()),
+        crate::app::Reason::Refresh,
+    ));
+    assert_eq!(
+        names(&app),
+        before,
+        "nothing blanks while the search runs again"
+    );
+    assert_eq!(selected(&app), "~/.config/herdr/themes");
+    answer(&mut app);
+    assert_eq!(names(&app), before);
+    assert_eq!(selected(&app), "~/.config/herdr/themes");
+}
+
+#[test]
+fn results_come_back_searched_again_with_what_changed_in_the_folder() {
+    let mut app = opened();
+    typed(&mut app, "/credentials");
+    app.update(key(KeyCode::Enter));
+    // Nothing shown: the match is left out. Go into a folder from another search instead.
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/claude");
+    app.update(key(KeyCode::Enter));
+    go_to(&mut app, "~/.claude");
+    app.update(key(KeyCode::Enter));
+    answer(&mut app);
+    press(&mut app, ".");
+    app.update(key(KeyCode::Esc));
+    let asked = app.take_requests();
+    assert!(
+        asked.contains(&Request::Search {
+            generation: app.tree.as_ref().unwrap().searches,
+            from: None,
+            query: "claude".into(),
+            show_hidden: true,
+        }),
+        "{asked:?}"
+    );
+    for request in asked {
+        if let Request::Search {
+            generation,
+            from,
+            query,
+            show_hidden,
+        } = request
+        {
+            for found in fixture::search(from.as_ref(), &query, show_hidden) {
+                app.update(Msg::Found { generation, found });
+            }
+        }
+    }
+    assert!(names(&app).contains(&"~/.claude/.credentials.json".to_string()));
+    assert_eq!(selected(&app), "~/.claude");
+}
+
+#[test]
+fn a_search_cut_short_by_going_into_a_folder_runs_whole_on_the_way_back() {
+    let mut app = opened();
+    press(&mut app, "/config");
+    let generation = app.tree.as_ref().unwrap().searches;
+    app.take_requests();
+    // Only home's matches have come in.
+    let first = fixture::search(None, "config", false).remove(0);
+    app.update(Msg::Found {
+        generation,
+        found: first,
+    });
+    app.update(key(KeyCode::Enter));
+    assert_eq!(selected(&app), "~/.config");
+    app.update(key(KeyCode::Enter));
+    assert!(app.take_requests().contains(&Request::StopSearch));
+    answer(&mut app);
+    app.update(key(KeyCode::Esc));
+    answer(&mut app);
+    assert!(names(&app).contains(&"~/.config/herdr/themes".to_string()));
+    assert!(
+        !app.tree
+            .as_ref()
+            .unwrap()
+            .filter
+            .as_ref()
+            .unwrap()
+            .searching
+    );
+    assert_eq!(selected(&app), "~/.config");
+}
+
+#[test]
+fn esc_after_editing_a_kept_filter_goes_back_to_its_results() {
+    let mut app = opened();
+    typed(&mut app, "/config");
+    app.update(key(KeyCode::Enter));
+    go_to(&mut app, "~/.config/herdr");
+    typed(&mut app, "/zz");
+    assert_eq!(filter(&app), Some(("configzz".into(), true)));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(filter(&app), Some(("config".into(), false)));
+    answer(&mut app);
+    assert_eq!(selected(&app), "~/.config/herdr");
+}
+
+#[test]
+fn a_folder_that_cant_be_read_goes_back_up_until_one_can() {
+    let mut app = opened();
+    press(&mut app, "jl");
+    answer(&mut app);
+    go_to(&mut app, "~/.config/herdr");
+    press(&mut app, "l");
+    answer(&mut app);
+    // Both are read again (after a save, say) and both fail.
+    app.tree.as_mut().unwrap().listings.clear();
+    app.update(Msg::Listed {
+        dir: Some(path("~/.config/herdr")),
+        listing: Err("gone".into()),
+    });
+    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+    assert!(
+        app.take_requests()
+            .contains(&Request::List(Some(path("~/.config")))),
+        "the folder gone back to is read"
+    );
+    app.update(Msg::Listed {
+        dir: Some(path("~/.config")),
+        listing: Err("gone".into()),
+    });
+    assert_eq!(zoom(&app), None);
+    answer(&mut app);
+    assert_eq!(selected(&app), "~/.config");
+}
+
+#[test]
+fn a_search_that_fails_says_why_and_stops_searching() {
+    let mut app = opened();
+    press(&mut app, "/x");
+    let generation = app.tree.as_ref().unwrap().searches;
+    app.update(Msg::Searched {
+        generation,
+        end: Err("can't read home".into()),
+    });
+    let filter = app.tree.as_ref().unwrap().filter.as_ref().unwrap();
+    assert!(!filter.searching);
+    let notice = app.notice.as_ref().unwrap();
+    assert_eq!(notice.kind, crate::app::NoticeKind::Error);
+    assert_eq!(notice.text, "can't read home");
+}
+
+#[test]
+fn cancelling_a_running_search_stops_it() {
+    let mut app = opened();
+    press(&mut app, "/x");
+    app.take_requests();
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.take_requests(), [Request::StopSearch]);
 }

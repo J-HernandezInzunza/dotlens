@@ -1,7 +1,7 @@
 //! Draws the home tree: each row's name with what dotlens does with it at the right edge, and
 //! beside the rows, details on the selected one.
 
-use dotlens_core::{HomePath, Node, NodeKind, NodeStatus};
+use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, SEARCH_CAP};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -14,50 +14,76 @@ use dotlens_core::view::Choice;
 use crate::app::{App, choice_word, tree_options};
 use crate::layout::TreeAreas;
 use crate::pane::wrap;
-use crate::tree::TreeChoice;
 use crate::tree::TreeRow;
+use crate::tree::{Filter, TreeChoice};
 
 pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     let p = &app.palette;
     let Some(tree) = &app.tree else {
         return;
     };
-    let hidden = tree.hidden_count();
-    let mut block = framed(
-        p,
-        true,
-        " Track more · home's config ".into(),
-        areas.frame.width,
-    );
-    if hidden > 0 && !tree.show_hidden {
-        block = block.title_bottom(
-            Line::styled(format!(" {hidden} hidden · . shows them "), fg(p.focus)).right_aligned(),
-        );
+    let title = match &tree.zoom {
+        Some(zoom) => format!(" Track more · {zoom}/ "),
+        None => " Track more · home's config ".into(),
+    };
+    let mut block = framed(p, true, title, areas.frame.width);
+    let corner = match tree.filter.as_ref().filter(|f| f.active()) {
+        Some(filter) if filter.left_out > 0 && !tree.show_hidden => {
+            Some(format!(" {} left out · . shows them ", filter.left_out))
+        }
+        Some(_) => None,
+        None => Some(tree.hidden_count())
+            .filter(|hidden| *hidden > 0 && !tree.show_hidden)
+            .map(|hidden| format!(" {hidden} hidden · . shows them ")),
+    };
+    if let Some(corner) = corner {
+        block = block.title_bottom(Line::styled(corner, fg(p.focus)).right_aligned());
     }
     block.render(areas.frame, buf);
-    let rows = tree.rows();
-    if rows.is_empty() {
-        Span::styled("Reading home…", fg(p.muted)).render(
+    let list = tree.rows_area(areas.list);
+    if let Some(filter) = &tree.filter {
+        draw_filter_line(
+            app,
+            buf,
             Rect {
-                x: areas.list.x + 1,
                 height: 1,
                 ..areas.list
+            },
+            filter,
+        );
+    }
+    let rows = tree.rows();
+    if rows.is_empty() {
+        let said = match &tree.filter {
+            Some(filter) if filter.active() && filter.searching => "Searching…",
+            Some(filter) if filter.active() => "No matches.",
+            _ if tree.listings.contains_key(&tree.zoom) => "Empty.",
+            _ if tree.zoom.is_none() => "Reading home…",
+            _ => "Reading…",
+        };
+        Span::styled(said, fg(p.muted)).render(
+            Rect {
+                x: list.x + 2,
+                height: 1,
+                ..list
             },
             buf,
         );
     }
+    let typing = tree.typing();
     for (k, row) in rows
         .iter()
         .skip(tree.offset)
-        .take(areas.list.height as usize)
+        .take(list.height as usize)
         .enumerate()
     {
         let at = Rect {
-            y: areas.list.y + k as u16,
+            y: list.y + k as u16,
             height: 1,
-            ..areas.list
+            ..list
         };
-        draw_row(app, buf, at, row, tree.offset + k == tree.selected);
+        let selected = !typing && tree.offset + k == tree.selected;
+        draw_row(app, buf, at, row, selected);
     }
     if let Some(details) = areas.details {
         for y in details.y..details.bottom() {
@@ -85,6 +111,91 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
             );
         }
     }
+}
+
+/// The filter's line, on the list's first row: the query (with the cursor while typing), and
+/// how many matches there are where.
+fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
+    let p = &app.palette;
+    let Some(tree) = &app.tree else {
+        return;
+    };
+    let mut left = vec![
+        Span::styled("  / ", bold().fg(p.key)),
+        Span::raw(filter.query.clone()),
+    ];
+    if filter.typing {
+        left.push(Span::styled("▏", fg(p.key)));
+    }
+    Line::from(left).render(at, buf);
+    if !filter.active() {
+        return;
+    }
+    let place = match &tree.zoom {
+        Some(zoom) => format!("{zoom}/"),
+        None => "home".into(),
+    };
+    let count = filter.found.len();
+    let matches = if count == 1 { "match" } else { "matches" };
+    let mut said = if filter.searching {
+        format!("searching · {count} {matches} so far in {place}")
+    } else {
+        format!("{count} {matches} in {place}")
+    };
+    if filter.capped {
+        said.push_str(&format!(" · stopped after {} paths", thousands(SEARCH_CAP)));
+    }
+    Line::styled(format!("{said} "), fg(p.muted))
+        .right_aligned()
+        .render(at, buf);
+}
+
+/// `50000` as `50,000`.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (k, c) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A match's path from the folder shown, with `/` for a folder.
+fn result_label(node: &Node, zoom: Option<&HomePath>) -> String {
+    let path = node.path.relative();
+    let below = zoom
+        .and_then(|zoom| path.strip_prefix(zoom.relative())?.strip_prefix('/'))
+        .unwrap_or(path);
+    match node.kind {
+        NodeKind::Folder => format!("{below}/"),
+        NodeKind::File | NodeKind::Link => below.to_string(),
+    }
+}
+
+/// For each character of `text`, whether it's part of one of `words`, ignoring case. When
+/// lowercasing changes the length (a few non-ASCII letters), nothing is marked rather than the
+/// wrong letters.
+fn matched(text: &str, words: &[String]) -> Vec<bool> {
+    let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let mut marked = vec![false; text.chars().count()];
+    if lower.len() != marked.len() {
+        return marked;
+    }
+    for word in words {
+        let word: Vec<char> = word.chars().collect();
+        if word.is_empty() || word.len() > lower.len() {
+            continue;
+        }
+        for start in 0..=lower.len() - word.len() {
+            if lower[start..start + word.len()] == word[..] {
+                marked[start..start + word.len()].fill(true);
+            }
+        }
+    }
+    marked
 }
 
 /// The node's own name: its last path component, with `/` for a folder.
@@ -277,26 +388,17 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
         buf.set_style(at, p.selected());
     }
     let node = row.node;
-    let open = app
-        .tree
-        .as_ref()
-        .is_some_and(|tree| tree.open.contains(&node.path));
-    let fold = if !row.opens() {
-        "  "
-    } else if open {
-        "▾ "
-    } else {
-        "▸ "
-    };
+    let fold = if row.opens() { "▸ " } else { "  " };
     // The row's mark in its own column, as in the panels; the selected row shows in reverse
     // video.
-    let lead = format!("  {}{fold}", "  ".repeat(row.depth));
+    let lead = format!("  {fold}");
     buf.set_string(at.x, at.y, &lead, over(fg(p.muted)));
     if let Some((glyph, color)) = glyph(app, node) {
         buf.set_string(at.x, at.y, glyph, over(bold().fg(color)));
     }
     let x = at.x + lead.chars().count() as u16;
     let name_style = match node.status {
+        _ if node.hidden => fg(p.muted),
         NodeStatus::LeftOut { .. } | NodeStatus::Ignored => fg(p.muted),
         NodeStatus::Tracked
         | NodeStatus::Included
@@ -304,7 +406,17 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
         | NodeStatus::Exception => bold(),
         _ => Style::new(),
     };
-    let name = name(node);
+    // In the filter's results, the path from the folder shown, its matches in the key color.
+    let filter = app.tree.as_ref().and_then(|tree| {
+        tree.filter
+            .as_ref()
+            .filter(|f| f.active())
+            .map(|f| (tree, f))
+    });
+    let name = match filter {
+        Some((tree, _)) => result_label(node, tree.zoom.as_ref()),
+        None => name(node),
+    };
     let name_len = name.chars().count();
     // The name comes first: when it doesn't fit, the note drops the detail nearest its outcome,
     // keeping the outcome at the end.
@@ -316,15 +428,28 @@ fn draw_row(app: &App, buf: &mut Buffer, at: Rect, row: &TreeRow, selected: bool
     };
     while parts.len() > 1 && room(&parts) < name_len {
         parts.remove(parts.len() - 2);
+        // A detail goes with its separator ("script", " · "), never one without the other.
+        while parts.len() > 1 && !parts[parts.len() - 2].0.ends_with("· ") {
+            parts.remove(parts.len() - 2);
+        }
     }
     let note_x = at.right().saturating_sub(1 + width(&parts) as u16);
     let name_room = (note_x.saturating_sub(1 + x) as usize).max(4);
-    let shown: String = if name_len > name_room {
-        name.chars().take(name_room - 1).chain(['…']).collect()
-    } else {
-        name
+    let shown: String = match (name_len > name_room, filter.is_some()) {
+        (false, _) => name,
+        // A path keeps its end, where the file is.
+        (true, true) => std::iter::once('…')
+            .chain(name.chars().skip(name_len + 1 - name_room))
+            .collect(),
+        (true, false) => name.chars().take(name_room - 1).chain(['…']).collect(),
     };
-    buf.set_string(x, at.y, shown, over(name_style));
+    buf.set_string(x, at.y, &shown, over(name_style));
+    if let Some((_, filter)) = filter {
+        let marked = matched(&shown, &filter.words());
+        for ((k, c), _) in shown.chars().enumerate().zip(marked).filter(|(_, on)| *on) {
+            buf.set_string(x + k as u16, at.y, c.to_string(), over(bold().fg(p.key)));
+        }
+    }
     if note_x > x + 4 {
         let mut nx = note_x;
         for (text, color) in parts {
