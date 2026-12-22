@@ -3,85 +3,39 @@ source: crates/dotlens-tui/src/ui/tests.rs
 expression: "all.join(\"\\n\\n\")"
 ---
 [~/.claude/CLAUDE.md]
-Tracked as part of ~/.claude/.
-
-space: ignore · nothing
+Tracked.
 
 ─ contents · enter shows it all ─
 # ~/.claude/CLAUDE.md
 
 [~/.claude/commands/]
-The recipe for ~/.claude/ suggests this
-folder: it holds plain config.
-Nothing in it is tracked until you
-choose.
-
-enter opens it
-
-space: track · ignore · nothing
+Not tracked.
 
 [~/.claude/settings.json]
-Tracked as part of ~/.claude/.
-
-space: ignore · nothing
+Tracked.
 
 [~/.claude/skills/]
-Not tracked: ~/.claude/'s lists leave it
-out.
-
-enter opens it
-
-space: track · ignore · nothing
+Not tracked.
 
 [~/.claude/statusline.sh]
-Tracked as part of ~/.claude/.
-
-A script: it syncs as it is to every
-machine that uses its profile.
-
-space: ignore · nothing
+Tracked.
+A script: other machines get it as it
+is.
 
 [~/.claude/]
-Tracked with the claude recipe:
-dotlens's built-in setup for this app's
-folder, saying what to take and what to
-leave out.
-`dotlens rules claude` in a shell lists
-it.
-
-  CLAUDE.md                    ✓ tracked
-  commands/
-  settings.json                ✓ tracked
-  skills/
-  statusline.sh                   script
-  2 more hidden · . shows them
-
-Holds 1 script: statusline.sh. Scripts
-sync as they are to every machine that
-uses its profile. Read them first.
-
-space: stop tracking · nothing
+✓ CLAUDE.md                  recommended
+✓ settings.json              recommended
+✓ statusline.sh     recommended · script
+  commands/                  recommended
 
 [~/.config/]
-Not tracked itself; it holds tracked
-files.
 
-enter opens it
-
-~/.config holds tracked entries: choose
-what's inside it.
 
 [~/.gitconfig]
-Tracked, as its own entry.
-
-space: stop tracking · nothing
+Tracked.
 
 [~/.npmrc]
-Tracked, as its own entry.
-
-space: stop tracking · nothing
+Tracked.
 
 [~/.zshrc]
-Tracked, as its own entry.
-
-space: stop tracking · nothing
+Tracked.
