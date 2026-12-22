@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotlens_core::{HomePath, Listing, Node, NodeKind, NodeStatus, Preview};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 /// A choice on a row, until saved.
@@ -52,6 +53,8 @@ pub(crate) struct Tree {
 #[derive(Debug, Clone)]
 pub(crate) struct Filter {
     pub query: String,
+    /// Where typing goes in the query, in characters from its start.
+    pub cursor: usize,
     /// Keys type into the query, and nothing in the list is selected.
     pub typing: bool,
     /// Matches so far, best first (see [`Filter::rank`]).
@@ -77,6 +80,7 @@ impl Filter {
     pub(crate) fn new(before: Option<HomePath>) -> Filter {
         Filter {
             query: String::new(),
+            cursor: 0,
             typing: true,
             found: Vec::new(),
             left_out: 0,
@@ -92,6 +96,61 @@ impl Filter {
     /// The query holds something to look for.
     pub(crate) fn active(&self) -> bool {
         !self.query.trim().is_empty()
+    }
+
+    /// Puts `query` in, with the cursor at its end.
+    pub(crate) fn set_query(&mut self, query: String) {
+        self.cursor = query.chars().count();
+        self.query = query;
+    }
+
+    /// The query's text before the cursor, and from it on.
+    pub(crate) fn around_cursor(&self) -> (&str, &str) {
+        let at = self
+            .query
+            .char_indices()
+            .nth(self.cursor)
+            .map_or(self.query.len(), |(at, _)| at);
+        self.query.split_at(at)
+    }
+
+    /// A key of the text box while typing; true when it changed the query.
+    pub(crate) fn edit(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let (before, after) = self.around_cursor();
+        let (before, after) = (before.to_string(), after.to_string());
+        let length = self.query.chars().count();
+        match key.code {
+            // Option-arrows, as themselves or as many terminals send them (alt-b, alt-f).
+            KeyCode::Left if alt => self.cursor = word_start(&before),
+            KeyCode::Char('b') if alt => self.cursor = word_start(&before),
+            KeyCode::Right if alt => self.cursor += word_length(&after),
+            KeyCode::Char('f') if alt => self.cursor += word_length(&after),
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(length),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = length,
+            KeyCode::Char('a') if ctrl => self.cursor = 0,
+            KeyCode::Char('e') if ctrl => self.cursor = length,
+            KeyCode::Backspace if self.cursor > 0 => {
+                let kept: String = before.chars().take(self.cursor - 1).collect();
+                self.query = kept + &after;
+                self.cursor -= 1;
+                return true;
+            }
+            KeyCode::Delete if self.cursor < length => {
+                self.query = before + &after.chars().skip(1).collect::<String>();
+                return true;
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.query = format!("{before}{c}{after}");
+                self.cursor += 1;
+                return true;
+            }
+            _ => {}
+        }
+        false
     }
 
     /// Where a match goes among the results, lowest first: a name starting with a word of the
@@ -123,6 +182,20 @@ impl Filter {
             .map(str::to_lowercase)
             .collect()
     }
+}
+
+/// Where the word before the cursor starts, in characters.
+fn word_start(before: &str) -> usize {
+    let text = before.trim_end();
+    text.rfind(char::is_whitespace)
+        .map_or(0, |at| text[..at].chars().count() + 1)
+}
+
+/// How far the end of the next word is from the cursor, in characters.
+fn word_length(after: &str) -> usize {
+    let spaces = after.chars().take_while(|c| c.is_whitespace()).count();
+    let word = after.trim_start().chars();
+    spaces + word.take_while(|c| !c.is_whitespace()).count()
 }
 
 /// The search a folder was gone into from, and the folder: on the way back it runs again, so

@@ -183,27 +183,172 @@ fn enter_zooms_into_a_folder_and_esc_goes_back_onto_it() {
     assert_eq!(names(&app).len(), 5);
 }
 
+/// The arrows, and the letters and backspace that stand for them.
+const LEFT: [KeyCode; 3] = [KeyCode::Left, KeyCode::Char('h'), KeyCode::Backspace];
+const RIGHT: [KeyCode; 2] = [KeyCode::Right, KeyCode::Char('l')];
+
 #[test]
-fn l_and_right_go_in_h_left_and_backspace_go_back() {
+fn the_arrows_move_between_folders() {
+    for (right, left) in RIGHT.into_iter().cycle().zip(LEFT) {
+        let mut app = opened();
+        go_to(&mut app, "~/.config");
+        app.update(key(right));
+        answer(&mut app);
+        assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
+        go_to(&mut app, "~/.config/herdr");
+        app.update(key(right));
+        answer(&mut app);
+        assert_eq!(zoom(&app).as_deref(), Some("~/.config/herdr"));
+        app.update(key(left));
+        assert_eq!(selected(&app), "~/.config/herdr");
+        app.update(key(left));
+        assert_eq!(selected(&app), "~/.config");
+    }
+}
+
+#[test]
+fn left_stops_at_home_and_keeps_the_tree_open() {
+    for left in LEFT {
+        let mut app = opened();
+        go_to(&mut app, "~/.config");
+        app.update(key(left));
+        assert!(app.tree.is_some());
+        assert_eq!(zoom(&app), None);
+        assert_eq!(selected(&app), "~/.config");
+    }
+}
+
+#[test]
+fn right_stops_at_a_file_which_only_enter_opens() {
+    for right in RIGHT {
+        let mut app = opened();
+        go_to(&mut app, "~/.npmrc");
+        answer(&mut app);
+        app.update(key(right));
+        assert_eq!(viewer(&app), None);
+        assert_eq!(selected(&app), "~/.npmrc");
+    }
+}
+
+#[test]
+fn only_esc_leaves_the_viewer() {
     let mut app = opened();
-    press(&mut app, "jl");
-    answer(&mut app);
-    assert_eq!(zoom(&app).as_deref(), Some("~/.config"));
-    go_to(&mut app, "~/.config/herdr");
-    app.update(key(KeyCode::Right));
-    answer(&mut app);
-    assert_eq!(zoom(&app).as_deref(), Some("~/.config/herdr"));
-    press(&mut app, "h");
-    assert_eq!(selected(&app), "~/.config/herdr");
-    app.update(key(KeyCode::Left));
-    assert_eq!(selected(&app), "~/.config");
-    app.update(key(KeyCode::Enter));
-    app.update(key(KeyCode::Backspace));
-    assert_eq!(zoom(&app), None);
-    // On a file, going in does nothing.
     go_to(&mut app, "~/.npmrc");
-    press(&mut app, "l");
-    assert_eq!(zoom(&app), None);
+    answer(&mut app);
+    app.update(key(KeyCode::Enter));
+    for stay in LEFT.into_iter().chain(RIGHT).chain([KeyCode::Enter]) {
+        app.update(key(stay));
+        assert!(viewer(&app).is_some(), "{stay:?}");
+    }
+    app.update(key(KeyCode::Esc));
+    assert_eq!(viewer(&app), None);
+}
+
+#[test]
+fn left_never_ends_a_search_and_goes_back_to_it_from_a_result() {
+    for left in LEFT {
+        let mut app = opened();
+        typed(&mut app, "/skills");
+        app.update(key(KeyCode::Enter));
+        app.update(key(left));
+        assert_eq!(filter(&app), Some(("skills".into(), false)));
+        // Into a result and out again: the results are still there, so one more does nothing.
+        app.update(key(KeyCode::Right));
+        answer(&mut app);
+        assert_eq!(zoom(&app).as_deref(), Some("~/.claude/skills"));
+        for _ in 0..3 {
+            app.update(key(left));
+            answer(&mut app);
+        }
+        assert_eq!(filter(&app), Some(("skills".into(), false)));
+        assert_eq!(selected(&app), "~/.claude/skills");
+    }
+}
+
+/// The search as typed, with `|` where the cursor is.
+fn text_box(app: &App) -> String {
+    let filter = app.tree.as_ref().unwrap().filter.as_ref().unwrap();
+    let mut text: Vec<char> = filter.query.chars().collect();
+    text.insert(filter.cursor, '|');
+    text.into_iter().collect()
+}
+
+fn with(code: KeyCode, modifiers: KeyModifiers) -> Msg {
+    Msg::Key(KeyEvent::new(code, modifiers))
+}
+
+#[test]
+fn the_search_is_a_text_box_while_typing() {
+    let mut app = opened();
+    typed(&mut app, "/cläude set");
+    assert_eq!(text_box(&app), "cläude set|");
+    let steps = [
+        (key(KeyCode::Left), "cläude se|t"),
+        (key(KeyCode::Backspace), "cläude s|t"),
+        (key(KeyCode::Char('e')), "cläude se|t"),
+        (key(KeyCode::Right), "cläude set|"),
+        (key(KeyCode::Right), "cläude set|"),
+        (with(KeyCode::Left, KeyModifiers::ALT), "cläude |set"),
+        (with(KeyCode::Left, KeyModifiers::ALT), "|cläude set"),
+        (key(KeyCode::Left), "|cläude set"),
+        (key(KeyCode::Backspace), "|cläude set"),
+        (key(KeyCode::Delete), "|läude set"),
+        (with(KeyCode::Right, KeyModifiers::ALT), "läude| set"),
+        // How many terminals send option-arrows.
+        (with(KeyCode::Char('f'), KeyModifiers::ALT), "läude set|"),
+        (with(KeyCode::Char('b'), KeyModifiers::ALT), "läude |set"),
+        (key(KeyCode::Home), "|läude set"),
+        (key(KeyCode::End), "läude set|"),
+        (key(KeyCode::Delete), "läude set|"),
+        (
+            with(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            "|läude set",
+        ),
+        (
+            with(KeyCode::Char('e'), KeyModifiers::CONTROL),
+            "läude set|",
+        ),
+    ];
+    for (step, text) in steps {
+        let pressed = format!("{step:?}");
+        app.update(step);
+        answer(&mut app);
+        assert_eq!(text_box(&app), text, "{pressed}");
+        assert!(filter(&app).unwrap().1, "still typing");
+    }
+    assert_eq!(
+        zoom(&app),
+        None,
+        "the arrows moved the cursor, not the folder"
+    );
+}
+
+#[test]
+fn moving_the_text_cursor_doesnt_search_again() {
+    let mut app = opened();
+    typed(&mut app, "/set");
+    app.update(key(KeyCode::Left));
+    app.update(key(KeyCode::Home));
+    app.update(key(KeyCode::Backspace));
+    app.update(key(KeyCode::End));
+    app.update(key(KeyCode::Delete));
+    assert_eq!(app.take_requests(), []);
+}
+
+#[test]
+fn editing_a_search_again_starts_at_its_end() {
+    let mut app = opened();
+    typed(&mut app, "/set");
+    app.update(key(KeyCode::Home));
+    app.update(key(KeyCode::Enter));
+    press(&mut app, "/");
+    assert_eq!(text_box(&app), "set|");
+    // esc brings the kept search back, cursor and all.
+    press(&mut app, "x");
+    app.update(key(KeyCode::Left));
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Up));
+    assert_eq!(text_box(&app), "set|");
 }
 
 #[test]
@@ -529,47 +674,50 @@ fn dot_while_filtering_searches_again_with_everything() {
 #[test]
 fn the_tree_hints() {
     let mut app = opened();
-    let choose = [
-        ("space", "choose"),
-        ("/", "search"),
-        ("s", "review and save"),
-    ];
-    let rest = |app: &App| hints(app)[3..].to_vec();
-    assert_eq!(hints(&app)[..3], choose);
     assert_eq!(
-        rest(&app),
-        [("enter", "open"), ("esc", "back"), (".", "show hidden")]
+        hints(&app),
+        [
+            ("enter", "open"),
+            ("esc", "close"),
+            ("space", "choose"),
+            ("/", "search"),
+            (".", "show hidden")
+        ]
     );
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    // A file: enter shows it.
-    assert_eq!(
-        rest(&app),
-        [
-            ("enter", "view"),
-            ("esc", "back to home"),
-            (".", "show hidden")
-        ]
-    );
-    // With a choice made (CLAUDE.md, the row selected), d discards.
+    // A file here, a folder at home: the same words.
+    let inside = [
+        ("enter", "open"),
+        ("esc", "back to home"),
+        ("space", "choose"),
+        ("/", "search"),
+        (".", "show hidden"),
+    ];
+    assert_eq!(hints(&app), inside);
+    // Saving and discarding show once there's something to save.
     press(&mut app, " ");
     assert_eq!(
-        rest(&app),
+        hints(&app),
         [
-            ("enter", "view"),
+            ("enter", "open"),
+            ("esc", "back to home"),
+            ("space", "choose"),
+            ("s", "review and save"),
             ("d", "discard"),
-            ("esc", "back to home"),
+            ("/", "search"),
             (".", "show hidden")
         ]
     );
     press(&mut app, " ");
+    assert_eq!(hints(&app), inside);
     press(&mut app, ".");
-    assert_eq!(rest(&app)[2], (".", "hide hidden"));
+    assert_eq!(hints(&app).last(), Some(&(".", "hide hidden")));
     press(&mut app, ".");
     go_to(&mut app, "~/.claude/skills");
     app.update(key(KeyCode::Enter));
     answer(&mut app);
-    assert!(rest(&app).contains(&("esc", "back to .claude/")));
+    assert!(hints(&app).contains(&("esc", "back to .claude/")));
     assert_eq!(
         app.global_hints(),
         [
@@ -582,13 +730,13 @@ fn the_tree_hints() {
 }
 
 #[test]
-fn the_filter_hints() {
+fn the_search_hints() {
     let mut app = opened();
     typed(&mut app, "/skills");
     assert_eq!(
         hints(&app),
         [
-            ("type", "to filter"),
+            ("type", "to search"),
             ("↓ or enter", "to the results"),
             ("esc", "cancel")
         ]
@@ -597,11 +745,10 @@ fn the_filter_hints() {
     assert_eq!(
         hints(&app),
         [
+            ("enter", "open"),
+            ("esc", "clear search"),
             ("space", "choose"),
-            ("/", "edit filter"),
-            ("s", "review and save"),
-            ("enter", "go to"),
-            ("esc", "clear filter"),
+            ("/", "edit search"),
             (".", "show hidden")
         ]
     );
@@ -877,15 +1024,15 @@ fn the_viewer_hints() {
     let mut app = opened();
     go_to(&mut app, "~/.npmrc");
     answer(&mut app);
-    assert!(hints(&app).contains(&("enter", "view")));
+    assert!(hints(&app).contains(&("enter", "open")));
     app.update(key(KeyCode::Enter));
     assert_eq!(
         hints(&app),
         [
+            ("esc", "back"),
             ("j/k", "scroll"),
             ("ctrl-d/u", "page"),
-            ("g/G", "top/bottom"),
-            ("esc", "back")
+            ("g/G", "top/bottom")
         ]
     );
 }

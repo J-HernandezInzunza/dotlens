@@ -564,13 +564,13 @@ fn filtered(text: &str) -> App {
 }
 
 #[test]
-fn the_tree_filtered_while_typing() {
+fn the_tree_searched_while_typing() {
     let app = filtered("set");
     insta::assert_snapshot!(screen(&app, 100, 30).backend());
 }
 
 #[test]
-fn the_filters_results_with_a_match_selected() {
+fn the_searchs_results_with_a_match_selected() {
     let mut app = filtered("s");
     tree_key(&mut app, ratatui::crossterm::event::KeyCode::Down);
     insta::assert_snapshot!(screen(&app, 100, 30).backend());
@@ -900,7 +900,7 @@ fn a_tree_longer_than_its_box_says_where_it_is() {
 }
 
 #[test]
-fn the_filter_line_never_covers_what_is_typed() {
+fn the_search_line_never_covers_what_is_typed() {
     let mut app = filtered("settings");
     for (searching, capped) in [(false, false), (true, false), (false, true)] {
         let filter = app.tree.as_mut().unwrap().filter.as_mut().unwrap();
@@ -922,6 +922,60 @@ fn a_query_longer_than_its_line_keeps_its_end() {
     let line = text_row(&screen(&app, 80, 24), 2);
     assert!(line.contains("…"), "{line}");
     assert!(line.contains("edge-of-the-list▏"), "{line}");
+}
+
+#[test]
+fn the_search_line_shows_the_cursor_where_typing_goes() {
+    use ratatui::crossterm::event::KeyCode;
+    let mut app = filtered("settings");
+    for _ in 0..3 {
+        tree_key(&mut app, KeyCode::Left);
+    }
+    let line = text_row(&screen(&app, 80, 24), 2);
+    assert!(line.contains("/  setti▏ngs "), "{line}");
+
+    // Longer than its line: the part around the cursor shows, cut on the sides that go on.
+    let mut app = filtered("a-very-long-query-that-goes-on-and-on-past-the-edge-of-the-list");
+    tree_key(&mut app, KeyCode::Home);
+    let line = text_row(&screen(&app, 80, 24), 2);
+    assert!(line.contains("▏a-very-long"), "{line}");
+    assert!(line.contains("…"), "{line}");
+    let length = app
+        .tree
+        .as_ref()
+        .unwrap()
+        .filter
+        .as_ref()
+        .unwrap()
+        .query
+        .len();
+    for step in 0..=length {
+        let line = text_row(&screen(&app, 80, 24), 2);
+        assert!(line.contains('▏'), "{step} along: {line}");
+        tree_key(&mut app, KeyCode::Right);
+    }
+}
+
+#[test]
+fn hints_short_of_room_keep_the_way_back_and_the_save() {
+    use ratatui::crossterm::event::KeyCode;
+    let mut app = tree_with_claude_open(100, 30);
+    let hints_at = |app: &mut App, width: u16| {
+        app.update(crate::app::Msg::Resize { width, height: 24 });
+        text_row(&screen(app, width, 24), 22)
+    };
+    for width in 44..=140 {
+        assert!(
+            hints_at(&mut app, width).contains("esc back to home"),
+            "{width}"
+        );
+    }
+    tree_key(&mut app, KeyCode::Char(' '));
+    for width in 50..=140 {
+        let row = hints_at(&mut app, width);
+        assert!(row.contains("esc back to home"), "at {width}: {row}");
+        assert!(row.contains("s review and save"), "at {width}: {row}");
+    }
 }
 
 /// The tree's row holding `needle`, and the color of the cell where `word` starts in it.

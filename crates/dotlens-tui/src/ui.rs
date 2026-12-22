@@ -658,9 +658,12 @@ fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
                     .map(|(i, (key, what))| if i > 0 { 3 } else { 0 } + key.chars().count() + 1 + what.chars().count())
                     .sum::<usize>()
         };
-        // Short of room, the last hint goes first, but never the way out (`esc`).
+        // Short of room, the last hint goes first, but never the way out (`esc`), nor the save
+        // while there's something to save.
+        let unsaved = app.unsaved() > 0;
+        let stays = |key: &str| key.starts_with("esc") || (key == "s" && unsaved);
         while hints.len() > 1 && len(&hints) > room {
-            match hints.iter().rposition(|(key, _)| !key.starts_with("esc")) {
+            match hints.iter().rposition(|(key, _)| !stays(key)) {
                 Some(last) => hints.remove(last),
                 None => hints.pop().expect("more than one"),
             };

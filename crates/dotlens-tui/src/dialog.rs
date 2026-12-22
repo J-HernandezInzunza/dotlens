@@ -404,16 +404,16 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ),
                 ("d", "discard every unsaved choice (asks first)"),
                 (
-                    "enter  l / h",
-                    "go into a folder, showing only what's in it; h goes back up",
+                    "← →  h l",
+                    "move between folders: → goes into the selected one, ← back out; they stop at home, at a file and at a search's results",
                 ),
                 (
-                    "enter on a file",
-                    "read it, secrets masked; nothing there changes what's tracked",
+                    "enter",
+                    "open: go into a folder, or read a file, secrets masked; nothing there changes what's tracked",
                 ),
                 (
                     "/",
-                    "search below the folder shown, every word anywhere in the path; ↓ or enter to the results, where keys work again",
+                    "search below the folder shown, every word anywhere in the path; the arrows move in the text, ↓ or enter to the results, where keys work again",
                 ),
                 (
                     ".",
@@ -421,7 +421,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ),
                 (
                     "esc",
-                    "one step back: clears the search, back to the results a folder was opened from, up a folder, then to the panels",
+                    "one step back: out of a file, the search, back to the results a folder was opened from, up a folder, then to the panels",
                 ),
             ],
         ),

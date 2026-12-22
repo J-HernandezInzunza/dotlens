@@ -952,6 +952,7 @@ impl App {
                 match &mut tree.filter {
                     Some(filter) => {
                         filter.typing = true;
+                        filter.cursor = filter.query.chars().count();
                         filter.kept = Some((filter.query.clone(), before));
                     }
                     None => {
@@ -960,8 +961,13 @@ impl App {
                     }
                 }
             }
-            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
-                self.tree_back();
+            KeyCode::Esc => self.tree_back(),
+            // Back out of a folder; at home and in a search's results there's none, and only
+            // `esc` leaves those.
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
+                if tree.filter.is_none() && tree.zoom.is_some() {
+                    self.tree_back();
+                }
             }
             KeyCode::Char('j') | KeyCode::Down => tree.selected += 1,
             KeyCode::Char('k') | KeyCode::Up => {
@@ -969,6 +975,7 @@ impl App {
                     && let Some(filter) = tree.filter.as_mut().filter(|f| f.active())
                 {
                     filter.typing = true;
+                    filter.cursor = filter.query.chars().count();
                 } else {
                     tree.selected = tree.selected.saturating_sub(1);
                 }
@@ -988,7 +995,7 @@ impl App {
                 if let Some((path, true)) = selected {
                     self.go_into(path);
                 } else if let (KeyCode::Enter, Some(path)) = (key.code, readable) {
-                    // enter opens: a folder to go into, a file to read.
+                    // Only enter opens a file; the arrows stop at one.
                     self.view(path);
                 }
             }
@@ -1010,7 +1017,7 @@ impl App {
                 let (query, row) = filter.kept.take().expect("checked");
                 filter.typing = false;
                 let edited = filter.query != query;
-                filter.query = query;
+                filter.set_query(query);
                 tree.reselect = row.clone();
                 if edited {
                     self.search();
@@ -1033,15 +1040,11 @@ impl App {
                 filter.kept = None;
                 tree.selected = 0;
             }
-            KeyCode::Backspace => {
-                filter.query.pop();
-                self.search();
+            _ => {
+                if filter.edit(key) {
+                    self.search();
+                }
             }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                filter.query.push(c);
-                self.search();
-            }
-            _ => {}
         }
     }
 
@@ -1123,7 +1126,7 @@ impl App {
         {
             // Searched again: what was found then may have changed, or been cut short.
             let mut filter = Filter::new(came_from.before);
-            filter.query = came_from.query;
+            filter.set_query(came_from.query);
             filter.typing = false;
             tree.zoom = came_from.from;
             tree.filter = Some(filter);
@@ -2082,34 +2085,25 @@ impl App {
         hints
     }
 
-    /// The tree's keys: typing into the filter, its results, or a folder.
+    /// The tree's keys: typing a search, its results, or a folder. The keys that move come
+    /// first, then those that act.
     fn tree_hints(&self, tree: &Tree) -> Vec<(&'static str, String)> {
         if tree.typing() {
             return vec![
-                ("type", "to filter".into()),
+                ("type", "to search".into()),
                 ("↓ or enter", "to the results".into()),
                 ("esc", "cancel".into()),
             ];
         }
-        let filtering = tree.filter.is_some();
-        let mut hints: Vec<(&'static str, String)> = vec![
-            ("space", "choose".into()),
-            ("/", if filtering { "edit filter" } else { "search" }.into()),
-            ("s", "review and save".into()),
-        ];
-        match tree.selected_row() {
-            Some(row) if row.opens() => {
-                hints.push(("enter", if filtering { "go to" } else { "open" }.into()));
-            }
-            Some(row) if row.readable() => hints.push(("enter", "view".into())),
-            _ => {}
+        let mut hints: Vec<(&'static str, String)> = Vec::new();
+        if tree
+            .selected_row()
+            .is_some_and(|row| row.opens() || row.readable())
+        {
+            hints.push(("enter", "open".into()));
         }
-        if self.unsaved() > 0 {
-            hints.push(("d", "discard".into()));
-        }
-        // esc before `.`: when the row is short, the way out stays.
         let back = match (&tree.filter, &tree.came_from, &tree.zoom) {
-            (Some(_), _, _) => "clear filter".into(),
+            (Some(_), _, _) => "clear search".into(),
             (None, Some(came), Some(zoom)) if came.folder == *zoom => {
                 format!("back to \"{}\"", came.query)
             }
@@ -2117,9 +2111,20 @@ impl App {
                 Some(parent) => format!("back to {}/", name_of(&parent)),
                 None => "back to home".into(),
             },
-            (None, _, None) => "back".into(),
+            (None, _, None) => "close".into(),
         };
         hints.push(("esc", back));
+        hints.push(("space", "choose".into()));
+        if self.unsaved() > 0 {
+            hints.push(("s", "review and save".into()));
+            hints.push(("d", "discard".into()));
+        }
+        let search = if tree.filter.is_some() {
+            "edit search"
+        } else {
+            "search"
+        };
+        hints.push(("/", search.into()));
         let dot = if tree.show_hidden {
             "hide hidden"
         } else {
@@ -2143,10 +2148,10 @@ impl App {
             Some(Dialog::Plan(_)) => return vec![("esc", "close"), ("j/k", "scroll")],
             Some(Dialog::View(_)) => {
                 return vec![
+                    ("esc", "back"),
                     ("j/k", "scroll"),
                     ("ctrl-d/u", "page"),
                     ("g/G", "top/bottom"),
-                    ("esc", "back"),
                 ];
             }
             None => {}

@@ -151,21 +151,14 @@ fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
     let cursor = if filter.typing { "▏" } else { "" };
     let width = at.width as usize;
     let room = width.saturating_sub(lead.len() + 1 + cursor.chars().count());
-    // A query longer than the line keeps its end, where the typing is.
-    let length = filter.query.chars().count();
-    let query: String = if length > room {
-        std::iter::once('…')
-            .chain(filter.query.chars().skip(length + 1 - room.max(1)))
-            .collect()
-    } else {
-        filter.query.clone()
-    };
+    let (before, after) = around_cursor(filter, room);
     let left = Line::from(vec![
         // A filled badge at the edge: the list below is a search's, not a folder's.
         Span::styled(lead, bold().fg(p.key).add_modifier(Modifier::REVERSED)),
         Span::raw(" "),
-        Span::styled(query, bold()),
+        Span::styled(before, bold()),
         Span::styled(cursor, fg(p.key)),
+        Span::styled(after, bold()),
     ]);
     // A cell at the edge, and two between the query and the count.
     let left_over = width.saturating_sub(left.width() + 3);
@@ -182,6 +175,31 @@ fn draw_filter_line(app: &App, buf: &mut Buffer, at: Rect, filter: &Filter) {
             .right_aligned()
             .render(at, buf);
     }
+}
+
+/// The query's text before the cursor and after it, cut to `room` cells: the part around the
+/// cursor, with `…` where it goes on.
+fn around_cursor(filter: &Filter, room: usize) -> (String, String) {
+    let (before, after) = filter.around_cursor();
+    let query: Vec<char> = before.chars().chain(after.chars()).collect();
+    if query.len() <= room {
+        return (before.to_string(), after.to_string());
+    }
+    let text = |part: &[char]| part.iter().collect::<String>();
+    let cursor = filter.cursor;
+    if cursor < room {
+        let end = room - 1;
+        return (
+            text(&query[..cursor]),
+            format!("{}…", text(&query[cursor..end])),
+        );
+    }
+    let after = if cursor < query.len() { "…" } else { "" };
+    let start = cursor + 1 + after.chars().count() - room;
+    (
+        format!("…{}", text(&query[start..cursor])),
+        after.to_string(),
+    )
 }
 
 /// How many matches a filter has, longest wording first. A search that stopped at its cap says
