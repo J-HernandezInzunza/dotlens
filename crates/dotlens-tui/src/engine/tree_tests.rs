@@ -80,6 +80,11 @@ fn space_offers_what_applies_to_each_row() {
             "~/.claude/commands",
             vec![TreeChoice::Track, TreeChoice::Ignore],
         ),
+        ("~/.config/herdr", vec![TreeChoice::StopTracking]),
+        (
+            "~/.claude",
+            vec![TreeChoice::Whole, TreeChoice::StopTracking],
+        ),
     ] {
         go(&mut app, &mut engine, at);
         for choice in &cycle {

@@ -279,6 +279,8 @@ pub(crate) enum Planned {
         view: CaptureView,
         /// The paths tracked, folders or files.
         tracks: Vec<HomePath>,
+        /// Folders tracked whole.
+        wholes: Vec<HomePath>,
         warnings: Vec<TrackWarning>,
         /// Files chosen, to track or to ignore.
         chosen: usize,
@@ -324,6 +326,8 @@ pub(crate) struct Write {
     /// Paths to track, each in its profile; `None` lets the engine pick: the profile of the
     /// tracked folder around it, else this machine's first (choices only).
     pub tracks: Vec<(HomePath, Option<ProfileName>)>,
+    /// Folders to track all of (choices only).
+    pub wholes: Vec<HomePath>,
     /// Paths to ignore from now on (choices only).
     pub ignores: Vec<HomePath>,
     /// Entries to stop tracking (choices only).
@@ -744,6 +748,7 @@ impl App {
             Ok(Planned::Choices {
                 view,
                 tracks,
+                wholes,
                 warnings,
                 chosen,
                 capture_on_track,
@@ -752,7 +757,7 @@ impl App {
                 let mut plan = plans::choices(
                     &self.palette,
                     &view,
-                    &tracks,
+                    (&tracks, &wholes),
                     &warnings,
                     chosen,
                     capture_on_track,
@@ -1658,6 +1663,7 @@ impl App {
             kind: WriteKind::Ignore,
             picks: Vec::new(),
             tracks: Vec::new(),
+            wholes: Vec::new(),
             ignores,
             untracks: Vec::new(),
             chosen: (0, count, 0),
@@ -1700,6 +1706,7 @@ impl App {
                 kind,
                 picks,
                 tracks: Vec::new(),
+                wholes: Vec::new(),
                 ignores: Vec::new(),
                 untracks: Vec::new(),
                 chosen: (0, 0, 0),
@@ -1727,6 +1734,7 @@ impl App {
             kind: WriteKind::Choices,
             picks: Vec::new(),
             tracks: Vec::new(),
+            wholes: Vec::new(),
             ignores: Vec::new(),
             untracks: Vec::new(),
             chosen: (0, 0, 0),
@@ -1745,6 +1753,10 @@ impl App {
                             }),
                             None => write.tracks.push((path.clone(), None)),
                         }
+                        tracked += 1;
+                    }
+                    TreeChoice::Whole => {
+                        write.wholes.push(path.clone());
                         tracked += 1;
                     }
                     TreeChoice::Ignore => {
@@ -1806,10 +1818,15 @@ impl App {
             Err(why) => return self.info(&why),
         };
         let current = tree.marks.get(&node.path).copied();
+        // `t` picks the first way to track the row.
+        let set = match set {
+            Some(TreeChoice::Track) => options.iter().find(|o| o.tracks()).copied().or(set),
+            set => set,
+        };
         let next = match set {
             Some(choice) if options.contains(&choice) => Some(choice),
             Some(_) => {
-                let words: Vec<&str> = options.iter().map(|o| choice_word(*o)).collect();
+                let words: Vec<&str> = options.iter().map(|o| choice_word(&node, *o)).collect();
                 let what = words.join(" or ");
                 return self.info(&format!("For {}, space chooses {what}.", node.path));
             }
@@ -2383,9 +2400,9 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
     if matches!(node.status, NodeStatus::LeftOut { .. }) {
         return Err(format!("dotlens never tracks {path}."));
     }
-    if node.membership == Membership::HoldsTaken {
+    if let Some(what) = holds_own(tree, node) {
         return Err(format!(
-            "{path} holds tracked entries: choose what's inside it."
+            "{path} holds {what} tracked on their own: choose inside it."
         ));
     }
     let implied = tree.implied(path);
@@ -2405,7 +2422,7 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
         implied,
         Some((_, TreeChoice::Ignore | TreeChoice::StopTracking))
     );
-    let comes_along = matches!(implied, Some((_, TreeChoice::Track)))
+    let comes_along = implied.is_some_and(|(_, choice)| choice.tracks())
         && tree.outcomes.get(path).copied().flatten() == Some(Outcome::Track);
     if let Some(too_large) = node.too_large {
         return match node.membership {
@@ -2416,12 +2433,15 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
     let has_tracked = matches!(node.status, NodeStatus::Tracked | NodeStatus::HasTracked);
     Ok(match node.membership {
         _ if kept => vec![TreeChoice::Track],
+        _ if comes_along && has_tracked => vec![TreeChoice::StopTracking],
         _ if comes_along => vec![TreeChoice::Ignore],
+        _ if node.rest => vec![TreeChoice::Whole, TreeChoice::StopTracking],
+        _ if has_tracked => vec![TreeChoice::StopTracking],
+        _ if recipe_applies(node) => vec![TreeChoice::Track, TreeChoice::Whole],
         Membership::Entry if node.status == NodeStatus::New => {
             vec![TreeChoice::Track, TreeChoice::StopTracking]
         }
         Membership::Entry => vec![TreeChoice::StopTracking],
-        Membership::Taken if has_tracked => vec![TreeChoice::StopTracking],
         // A new file.
         Membership::Taken if node.kind != NodeKind::Folder => {
             vec![TreeChoice::Track, TreeChoice::Ignore]
@@ -2436,10 +2456,42 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
     })
 }
 
-/// A choice in words.
-pub(crate) fn choice_word(choice: TreeChoice) -> &'static str {
+/// What a folder holds that's tracked on its own, when that keeps it from being chosen itself:
+/// "folders", "files", or both.
+pub(crate) fn holds_own(tree: &Tree, node: &Node) -> Option<&'static str> {
+    if node.membership != Membership::HoldsTaken || node.entry.is_some() {
+        return None;
+    }
+    let inside = tree.insides.get(&node.path).and_then(Option::as_ref);
+    let (mut files, mut folders) = (false, false);
+    for held in inside.iter().flat_map(|inside| &inside.nodes) {
+        // A file in a tracked folder stands for that folder.
+        let itself = held.entry.as_ref() == Some(&held.path);
+        match held.kind {
+            _ if held.entry.is_none() => {}
+            NodeKind::File | NodeKind::Link if itself => files = true,
+            _ => folders = true,
+        }
+    }
+    Some(match (files, folders) {
+        (true, true) => "files and folders",
+        (true, false) => "files",
+        _ => "folders",
+    })
+}
+
+/// Tracking the folder takes its recipe's list, so taking all of it is another choice.
+fn recipe_applies(node: &Node) -> bool {
+    node.kind == NodeKind::Folder && node.recipe.is_some() && node.entry.is_none()
+}
+
+/// A choice for a row, in words.
+pub(crate) fn choice_word(node: &Node, choice: TreeChoice) -> &'static str {
     match choice {
+        TreeChoice::Track if recipe_applies(node) => "track recommended",
         TreeChoice::Track => "track",
+        TreeChoice::Whole if node.rest => "track the rest",
+        TreeChoice::Whole => "track everything",
         TreeChoice::Ignore => "ignore",
         TreeChoice::StopTracking => "stop tracking",
     }

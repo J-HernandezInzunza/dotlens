@@ -222,7 +222,7 @@ pub(crate) struct Here<'a> {
 pub(crate) fn choices(
     p: &Palette,
     view: &CaptureView,
-    tracks: &[HomePath],
+    (tracks, wholes): (&[HomePath], &[HomePath]),
     warnings: &[TrackWarning],
     chosen: usize,
     capture_on_track: bool,
@@ -231,9 +231,15 @@ pub(crate) fn choices(
     let Here { machine, repo } = here;
     let mut lines = Vec::new();
     let heading = |text: &str| prose(Line::styled(text.to_string(), bold().fg(p.capture)));
-    if !tracks.is_empty() {
+    let tracking = !tracks.is_empty() || !wholes.is_empty();
+    if tracking {
         lines.push(heading("Track:"));
         lines.extend(tracks.iter().map(|path| cut(format!("  {path}"))));
+        lines.extend(
+            wholes
+                .iter()
+                .map(|path| cut(format!("  {path} (all of it)"))),
+        );
         if !capture_on_track {
             lines.push(prose(Line::styled(
                 "capture_on_track = false: their files wait in Capture; capture them from there.",
@@ -262,7 +268,7 @@ pub(crate) fn choices(
         lines.push(blank());
     }
     if !view.items.is_empty() {
-        lines.push(heading(if tracks.is_empty() && view.ignores.is_empty() {
+        lines.push(heading(if !tracking && view.ignores.is_empty() {
             "Capture:"
         } else {
             "Capture, in the same commit:"

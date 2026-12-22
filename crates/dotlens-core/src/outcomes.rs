@@ -6,12 +6,15 @@ use serde::Serialize;
 use crate::Result;
 use crate::context::Context;
 use crate::listing::{Membership, Node, NodeKind, NodeStatus};
-use crate::paths::{HomePath, ProfileName};
+use crate::paths::HomePath;
+use crate::track::Track;
 
 /// Choices waiting to be saved together, by path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PathChoices {
     pub tracks: Vec<HomePath>,
+    /// Folders to track all of; see [`Track::whole`].
+    pub wholes: Vec<HomePath>,
     pub ignores: Vec<HomePath>,
     /// Entries, and paths inside one.
     pub untracks: Vec<HomePath>,
@@ -27,14 +30,19 @@ pub enum Outcome {
 }
 
 impl Context {
+    /// What `choices` track, each in the profile of the tracked folder around it, else this
+    /// machine's first.
+    pub fn tracks_of(&self, choices: &PathChoices) -> Vec<Track> {
+        let track = |path: &HomePath| Track::new(path.clone(), self.profile_for(path));
+        let whole = |path: &HomePath| Track::whole(path.clone(), self.profile_for(path));
+        let tracks = choices.tracks.iter().map(track);
+        tracks.chain(choices.wholes.iter().map(whole)).collect()
+    }
+
     /// What saving `choices` does to each of `nodes`, in their order; `None` when nothing
     /// changes for it. Reads only. Fails as saving would.
     pub fn outcomes(&self, choices: &PathChoices, nodes: &[Node]) -> Result<Vec<Option<Outcome>>> {
-        let tracks: Vec<(HomePath, ProfileName)> = choices
-            .tracks
-            .iter()
-            .map(|path| (path.clone(), self.profile_for(path)))
-            .collect();
+        let tracks = self.tracks_of(choices);
         let after = self
             .after(&tracks, &choices.ignores, &choices.untracks, false)?
             .ctx
@@ -44,10 +52,9 @@ impl Context {
             .map(|node| {
                 let is_dir = node.kind == NodeKind::Folder;
                 let after = after.membership(&node.path, is_dir)?;
-                let covered = choices
-                    .tracks
+                let covered = tracks
                     .iter()
-                    .any(|path| *path == node.path || path.contains(&node.path));
+                    .any(|track| track.path == node.path || track.path.contains(&node.path));
                 Ok(outcome(node, after, covered))
             })
             .collect()
@@ -63,8 +70,10 @@ fn outcome(node: &Node, after: Membership, covered: bool) -> Option<Outcome> {
         _ if matches!(node.status, NodeStatus::LeftOut { .. }) => None,
         (_, Entry | Taken) => {
             let taken_already = matches!(node.membership, Entry | Taken);
-            let all_tracked = node.status == NodeStatus::Tracked;
-            let track = !all_tracked && node.too_large.is_none() && (!taken_already || covered);
+            // Nothing is added to a folder tracked but for what's ignored in it.
+            let nothing_to_add = node.status == NodeStatus::Tracked
+                || (taken_already && node.status == NodeStatus::HasTracked && !node.rest);
+            let track = !nothing_to_add && node.too_large.is_none() && (!taken_already || covered);
             track.then_some(Outcome::Track)
         }
         // Something in it stays; its own rows say what.
@@ -159,6 +168,13 @@ include = ["config", "deep/one"]
     fn track(list: &[&str]) -> PathChoices {
         PathChoices {
             tracks: paths(list),
+            ..PathChoices::default()
+        }
+    }
+
+    fn whole(list: &[&str]) -> PathChoices {
+        PathChoices {
+            wholes: paths(list),
             ..PathChoices::default()
         }
     }
@@ -286,13 +302,79 @@ include = ["config", "deep/one"]
     }
 
     #[test]
-    fn every_mark_is_what_saving_does() {
+    fn all_of_a_folder_marks_what_isnt_tracked_yet() {
         let f = fixture();
-        let choices = PathChoices {
-            tracks: paths(&["~/.claude", "~/.new", "~/.tool/scratch.md"]),
-            ignores: paths(&["~/.new/a", "~/.tool/NEW.md"]),
-            untracks: paths(&["~/.npmrc", "~/.tool/keys.toml", "~/.picked/config"]),
-        };
+        assert_eq!(
+            marks(&f, &whole(&["~/.claude"]), Some("~/.claude")),
+            named(&[
+                ("CLAUDE.md", Outcome::Track),
+                ("commands", Outcome::Track),
+                ("other.json", Outcome::Track),
+                ("settings.json", Outcome::Track)
+            ])
+        );
+        assert_eq!(
+            marks(&f, &whole(&["~/.picked"]), Some("~/.picked")),
+            named(&[("deep", Outcome::Track), ("other", Outcome::Track)])
+        );
+        assert_eq!(
+            marks(&f, &whole(&["~/.tool"]), Some("~/.tool")),
+            named(&[("NEW.md", Outcome::Track)]),
+            "what the user ignores stays ignored"
+        );
+    }
+
+    #[test]
+    fn a_folder_nothing_is_added_to_isnt_marked_with_the_one_above() {
+        let f = Fixture::new(
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\nignore = [\"/sub/mine\"]\n",
+            &["base"],
+        );
+        f.live(".tool/sub/a", "x").snapshot("base/.tool/sub/a", "x");
+        f.live(".tool/sub/mine", "x").live(".tool/new", "x");
+        assert_eq!(
+            marks(&f, &whole(&["~/.tool"]), Some("~/.tool")),
+            named(&[("new", Outcome::Track)])
+        );
+    }
+
+    #[test]
+    fn stopping_a_folder_with_picks_marks_them() {
+        let f = fixture();
+        assert_eq!(
+            marks(&f, &stop(&["~/.picked/deep"]), Some("~/.picked")),
+            named(&[("deep", Outcome::StopTracking)])
+        );
+        assert_eq!(
+            marks(&f, &stop(&["~/.picked/deep"]), Some("~/.picked/deep")),
+            named(&[("one", Outcome::StopTracking)])
+        );
+    }
+
+    #[test]
+    fn every_mark_is_what_saving_does() {
+        for choices in [
+            PathChoices {
+                tracks: paths(&["~/.claude", "~/.new", "~/.tool/scratch.md"]),
+                ignores: paths(&["~/.new/a", "~/.tool/NEW.md"]),
+                untracks: paths(&["~/.npmrc", "~/.tool/keys.toml", "~/.picked/config"]),
+                ..PathChoices::default()
+            },
+            whole(&["~/.claude", "~/.tool", "~/.picked"]),
+            whole(&["~/.picked/deep"]),
+            PathChoices {
+                wholes: paths(&["~/.claude", "~/.picked"]),
+                ignores: paths(&["~/.claude/other.json"]),
+                untracks: paths(&["~/.picked/deep"]),
+                ..PathChoices::default()
+            },
+        ] {
+            each_mark_is_what_saving_does(&choices);
+        }
+    }
+
+    fn each_mark_is_what_saving_does(choices: &PathChoices) {
+        let f = fixture();
         let mut ctx = Context::load(f.env.clone()).unwrap();
         let listed = |ctx: &Context| {
             let mut nodes = Vec::new();
@@ -306,13 +388,9 @@ include = ["config", "deep/one"]
             nodes
         };
         let before = listed(&ctx);
-        let outcomes = ctx.outcomes(&choices, &before).unwrap();
+        let outcomes = ctx.outcomes(choices, &before).unwrap();
 
-        let tracks: Vec<_> = choices
-            .tracks
-            .iter()
-            .map(|path| (path.clone(), ctx.profile_for(path)))
-            .collect();
+        let tracks = ctx.tracks_of(choices);
         let planned = ctx
             .plan_choices(&tracks, &[], &choices.ignores, &choices.untracks)
             .unwrap();

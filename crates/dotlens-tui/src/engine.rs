@@ -9,7 +9,7 @@ use std::sync::{Arc, mpsc};
 use dotlens_core::{
     BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
     MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan,
-    RestoreView, UndoView, view,
+    RestoreView, Track, UndoView, view,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -595,13 +595,13 @@ impl<'a> Engine<'a> {
 
     /// Each track's profile: as given, or the profile of the tracked folder around the path,
     /// or this machine's first.
-    fn profiles(&self, tracks: &[(HomePath, Option<ProfileName>)]) -> Vec<(HomePath, ProfileName)> {
+    fn profiles(&self, tracks: &[(HomePath, Option<ProfileName>)]) -> Vec<Track> {
         tracks
             .iter()
             .map(|(path, profile)| {
                 let profile = profile.clone();
                 let profile = profile.unwrap_or_else(|| self.ctx.profile_for(path));
-                (path.clone(), profile)
+                Track::new(path.clone(), profile)
             })
             .collect()
     }
@@ -729,7 +729,10 @@ impl<'a> Engine<'a> {
                 Ok(Planned::Capture(view, kind))
             }
             WriteKind::Choices | WriteKind::Ignore => {
-                let tracks = self.profiles(&write.tracks);
+                let mut tracks = self.profiles(&write.tracks);
+                let whole =
+                    |path: &HomePath| Track::whole(path.clone(), self.ctx.profile_for(path));
+                tracks.extend(write.wholes.iter().map(whole));
                 let planned = self.ctx.plan_choices(
                     &tracks,
                     &write.picks,
@@ -744,6 +747,7 @@ impl<'a> Engine<'a> {
                 Ok(Planned::Choices {
                     view: planned.view,
                     tracks: write.tracks.into_iter().map(|(path, _)| path).collect(),
+                    wholes: write.wholes,
                     warnings: planned.warnings,
                     chosen: write.count,
                     capture_on_track: self.ctx.config().capture_on_track,

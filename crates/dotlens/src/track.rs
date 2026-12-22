@@ -13,13 +13,15 @@ pub(crate) fn track(
     term: &mut Terminal,
     target: &HomePath,
     profile: Option<String>,
+    all: bool,
     yes: bool,
 ) -> Result<(), CliError> {
     let tracked =
         ctx.manifest().entries.iter().find(|entry| {
             &entry.target == target && ctx.config().profiles.contains(&entry.profile)
         });
-    if let Some(entry) = tracked {
+    let own = tracked.map(|entry| entry.profile.clone());
+    if let Some(entry) = tracked.filter(|_| !all) {
         let profile = entry.profile.clone();
         return match ctx
             .recipe_offers()
@@ -61,10 +63,12 @@ pub(crate) fn track(
         };
     }
 
-    // A path inside a tracked folder opts in to it, in that folder's profile.
-    let containing = ctx
-        .entry_containing(target)
-        .map(|entry| entry.profile.clone());
+    // A path inside a tracked folder opts in to it, in that folder's profile; so does the rest
+    // of the folder itself.
+    let containing = own.or_else(|| {
+        ctx.entry_containing(target)
+            .map(|entry| entry.profile.clone())
+    });
     let profile = match (profile, containing) {
         (Some(name), _) => ProfileName::try_from(name).map_err(CliError::Message)?,
         (None, Some(profile)) => profile,
@@ -80,7 +84,11 @@ pub(crate) fn track(
         },
     };
 
-    let plan = ctx.plan_track(target, &profile)?;
+    let plan = if all {
+        ctx.plan_track_whole(target, &profile)?
+    } else {
+        ctx.plan_track(target, &profile)?
+    };
     let is_dir = target.under(&ctx.env().home).is_dir();
     print_tracked(
         term.out,

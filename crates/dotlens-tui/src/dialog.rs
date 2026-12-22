@@ -390,7 +390,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ),
                 (
                     "space",
-                    "choose for the row: track, ignore or stop tracking, whichever applies; again for the next, then nothing",
+                    "choose for the row: track, ignore or stop tracking, whichever applies; again for the next, then nothing. Some folders can be tracked in part (recommended) or whole (everything, the rest)",
                 ),
                 ("t / i", "choose track / ignore"),
                 ("s", "review and save every choice in one commit"),

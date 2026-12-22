@@ -271,7 +271,11 @@ fn a_folder_says_what_is_true_of_its_files_now() {
         "a folder above a tracked one",
         "~/.pi",
         "has tracked files",
-        &["✓ agent/"],
+        &[
+            "Holds folders tracked on their own.",
+            "Choose inside it.",
+            "✓ agent/",
+        ],
     );
     tree.expect(
         "some tracked, with a recipe",
@@ -337,12 +341,16 @@ fn a_recipes_folder_says_so_whatever_is_tracked_in_it() {
         ],
     );
     tree.space("~/.claude", 1);
-    let chosen = &[
-        "Saving tracks:",
-        "→ CLAUDE.md :: recommended",
-        "→ settings.json :: recommended",
-    ];
-    tree.expect("chosen", "~/.claude", "claude recipe · → track", chosen);
+    tree.expect(
+        "chosen",
+        "~/.claude",
+        "claude recipe · → track recommended",
+        &[
+            "Saving tracks 2 files:",
+            "→ CLAUDE.md :: recommended",
+            "→ settings.json :: recommended",
+        ],
+    );
     // Inside, only what saving takes is marked.
     for (at, row) in [
         ("~/.claude/CLAUDE.md", "recommended · → track"),
@@ -530,7 +538,7 @@ fn one_choice_says_what_saving_does_from_every_starting_point() {
         (
             "a folder with tracked files",
             "~/.grown",
-            1,
+            2,
             "→ stop tracking",
             &["Saving stops tracking:", "− config.toml", "− themes/"],
         ),
@@ -597,22 +605,242 @@ fn a_folder_chosen_to_track_says_what_happens_to_each_file_in_it() {
 fn a_file_tracked_already_stays_so_in_a_folder_chosen_to_track() {
     let (_world, mut mini) = home();
     let mut tree = Tree::open(&mut mini);
-    // Opted in whole, over the one file picked in it.
-    let deep = HomePath::try_from("~/.picked/deep".to_string()).unwrap();
-    tree.go("~/.picked/deep/two");
-    let node = {
-        let listing = &tree.app.tree.as_ref().unwrap().listings[&deep.parent()];
-        listing
-            .nodes
-            .iter()
-            .find(|n| n.path == deep)
-            .unwrap()
-            .clone()
-    };
-    let choice = Some(crate::tree::TreeChoice::Track);
-    tree.app.tree.as_mut().unwrap().choose(&node, choice);
+    // Tracked whole, over the one file picked in it.
+    tree.space("~/.picked/deep", 1);
     tree.expect("tracked", "~/.picked/deep/one", "✓ tracked", &["Tracked."]);
     assert_eq!(tree.says("~/.picked/deep/two").0, "→ track");
+}
+
+#[test]
+fn a_recipes_folder_can_be_tracked_past_its_recommended_files() {
+    let (_world, mut mini) = home_without_claude();
+    let mut tree = Tree::open(&mut mini);
+    tree.space("~/.claude", 2);
+    tree.expect(
+        "everything",
+        "~/.claude",
+        "claude recipe · → track everything",
+        &[
+            "Saving tracks 5 files:",
+            "→ CLAUDE.md :: recommended",
+            "→ commands/ :: recommended",
+            "→ other.json",
+            "→ settings.json :: recommended",
+            "→ skills/",
+        ],
+    );
+    for (at, row) in [
+        ("~/.claude/other.json", "→ track"),
+        ("~/.claude/skills", "→ track"),
+        ("~/.claude/projects", "app data · left out"),
+    ] {
+        assert_eq!(tree.says(at).0, row, "{at}");
+    }
+    tree.space("~/.claude/other.json", 1);
+    tree.expect(
+        "everything, but one",
+        "~/.claude",
+        "1 chosen inside · claude recipe · → track everything",
+        &[
+            "Saving tracks:",
+            "× other.json :: → ignore",
+            "→ CLAUDE.md :: recommended",
+            "→ commands/ :: recommended",
+            "→ settings.json :: recommended",
+            "→ skills/",
+        ],
+    );
+    tree.press("s⏎");
+    assert_eq!(tree.says("~/.claude/skills").0, "✓ tracked");
+    assert_eq!(tree.says("~/.claude/other.json").0, "× ignored");
+    // The third press takes the choice back.
+    let (_world, mut mini) = home_without_claude();
+    let mut tree = Tree::open(&mut mini);
+    tree.space("~/.claude", 3);
+    assert_eq!(tree.says("~/.claude").0, "claude recipe · not tracked");
+}
+
+#[test]
+fn a_recipes_folder_without_its_recommended_files_says_so() {
+    let (_world, mut mini) = home_without_claude();
+    for file in ["CLAUDE.md", "settings.json"] {
+        std::fs::remove_file(mini.env().home.join(".claude").join(file)).unwrap();
+    }
+    let mut tree = Tree::open(&mut mini);
+    tree.space("~/.claude", 1);
+    tree.expect(
+        "none here",
+        "~/.claude",
+        "claude recipe · → track recommended",
+        &["Saving tracks its recommended files.", "None are here yet."],
+    );
+}
+
+#[test]
+fn a_folder_with_tracked_files_offers_the_rest_then_to_stop() {
+    let stops = |first: &str| vec!["Saving stops tracking:".to_string(), format!("− {first}")];
+    let (_world, mut mini) = home();
+    let mut tree = Tree::open(&mut mini);
+    for (at, labels, rest, stop) in [
+        (
+            "~/.picked",
+            "",
+            &["Saving tracks 2 more files:", "→ deep/two", "→ other"][..],
+            "config",
+        ),
+        (
+            "~/.picked/deep",
+            "",
+            &["Saving tracks 1 more file:", "→ two"],
+            "one",
+        ),
+        (
+            "~/.grown",
+            "",
+            &["Saving tracks 1 more file:", "→ NEW.md"],
+            "config.toml",
+        ),
+        (
+            "~/.mostly/keep",
+            "",
+            &[
+                "Saving tracks 5 more files:",
+                "→ a",
+                "→ b",
+                "→ c",
+                "→ d",
+                "→ e",
+            ],
+            "one",
+        ),
+        (
+            "~/.claude",
+            "claude recipe · ",
+            &[
+                "Saving tracks 2 more files:",
+                "→ commands/ :: recommended",
+                "→ other.json",
+            ],
+            "CLAUDE.md :: recommended",
+        ),
+    ] {
+        tree.space(at, 1);
+        tree.expect("the rest", at, &format!("{labels}→ track the rest"), rest);
+        tree.space(at, 1);
+        let (row, lines) = tree.says(at);
+        assert_eq!(row, format!("{labels}→ stop tracking"), "{at}");
+        assert_eq!(lines[..2], stops(stop), "{at}");
+        tree.space(at, 1);
+        assert_eq!(
+            tree.says(at).0,
+            format!("{labels}has tracked files"),
+            "{at}"
+        );
+    }
+    // Nothing left but what the user ignores.
+    tree.space("~/.mostly", 1);
+    assert_eq!(tree.says("~/.mostly").0, "→ stop tracking");
+}
+
+#[test]
+fn the_rest_is_tracked_as_it_says_and_a_folder_with_picks_stops_whole() {
+    let (_world, mut mini) = home();
+    let mut tree = Tree::open(&mut mini);
+    for at in ["~/.picked", "~/.grown", "~/.mostly/keep", "~/.claude"] {
+        tree.space(at, 1);
+    }
+    tree.press("s⏎");
+    for at in ["~/.picked", "~/.grown", "~/.mostly/keep"] {
+        assert_eq!(tree.says(at).0, "✓ tracked", "{at}");
+    }
+    assert_eq!(
+        tree.says("~/.claude").0,
+        "claude recipe · has tracked files",
+        "settings.json is still ignored"
+    );
+
+    let (_world, mut mini) = home();
+    let mut tree = Tree::open(&mut mini);
+    tree.space("~/.picked/deep", 2);
+    tree.space("~/.mostly/keep", 2);
+    tree.press("s⏎");
+    assert_eq!(tree.says("~/.picked/deep").0, "not tracked");
+    assert_eq!(tree.says("~/.mostly/keep").0, "× ignored");
+}
+
+#[test]
+fn a_folder_in_one_chosen_whole_can_be_kept_out() {
+    let (_world, mut mini) = home();
+    let mut tree = Tree::open(&mut mini);
+    tree.space("~/.picked", 1);
+    tree.space("~/.picked/deep", 1);
+    assert_eq!(tree.says("~/.picked/deep").0, "→ stop tracking");
+    tree.expect(
+        "the folder above",
+        "~/.picked",
+        "1 chosen inside · → track the rest",
+        &["Saving tracks:", "− deep/", "→ other"],
+    );
+    tree.press("s⏎");
+    assert_eq!(tree.says("~/.picked/deep").0, "× ignored");
+    assert_eq!(tree.says("~/.picked/other").0, "✓ tracked");
+}
+
+#[test]
+fn a_folder_holding_others_tracked_on_their_own_says_to_choose_inside() {
+    let (_world, mut mini) = home();
+    let mut tree = Tree::open(&mut mini);
+    tree.expect(
+        "before the key",
+        "~/.pi",
+        "has tracked files",
+        &[
+            "Holds folders tracked on their own.",
+            "Choose inside it.",
+            "✓ agent/",
+        ],
+    );
+    tree.space("~/.pi", 1);
+    assert_eq!(
+        tree.app.notice.as_ref().unwrap().text,
+        "~/.pi holds folders tracked on their own: choose inside it."
+    );
+    assert_eq!(tree.says("~/.pi").0, "has tracked files", "nothing chosen");
+}
+
+#[test]
+fn t_picks_the_first_way_to_track() {
+    let (_world, mut mini) = home_without_claude();
+    let mut tree = Tree::open(&mut mini);
+    for (at, row) in [
+        ("~/.claude", "claude recipe · → track recommended"),
+        ("~/.picked", "→ track the rest"),
+        ("~/.plain", "→ track"),
+    ] {
+        tree.go(at);
+        tree.press("t");
+        assert_eq!(tree.says(at).0, row);
+    }
+    tree.go("~/.picked");
+    tree.press("i");
+    assert_eq!(
+        tree.app.notice.as_ref().unwrap().text,
+        "For ~/.picked, space chooses track the rest or stop tracking."
+    );
+}
+
+#[test]
+fn the_save_review_says_which_folders_are_tracked_whole() {
+    let (_world, mut mini) = home();
+    let mut tree = Tree::open(&mut mini);
+    tree.space("~/.picked", 1);
+    tree.space("~/.plain", 1);
+    tree.press("s");
+    let text = super::tests::plan_text(&tree.app);
+    assert!(
+        text.contains("  ~/.plain\n  ~/.picked (all of it)"),
+        "{text}"
+    );
 }
 
 #[test]

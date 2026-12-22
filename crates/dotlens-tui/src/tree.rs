@@ -16,16 +16,26 @@ use ratatui::layout::Rect;
 pub(crate) enum TreeChoice {
     /// Track it: a new entry, an opt-in, an exception, or taking back an ignore.
     Track,
+    /// Track all of a folder: more than its recipe's list, or the rest of one with some of its
+    /// files tracked.
+    Whole,
     /// Leave it out of its tracked folder, on every machine.
     Ignore,
     /// Stop tracking it; its files here stay.
     StopTracking,
 }
 
+impl TreeChoice {
+    /// It tracks the row, or all of it.
+    pub(crate) fn tracks(self) -> bool {
+        matches!(self, TreeChoice::Track | TreeChoice::Whole)
+    }
+}
+
 impl From<TreeChoice> for Outcome {
     fn from(choice: TreeChoice) -> Outcome {
         match choice {
-            TreeChoice::Track => Outcome::Track,
+            TreeChoice::Track | TreeChoice::Whole => Outcome::Track,
             TreeChoice::Ignore => Outcome::Ignore,
             TreeChoice::StopTracking => Outcome::StopTracking,
         }
@@ -384,10 +394,13 @@ impl Tree {
             let means_something = match (self.marks[&path], above) {
                 // The entry goes with everything in it.
                 (_, Some((TreeChoice::StopTracking, true))) => false,
-                (TreeChoice::Track, Some((TreeChoice::Track, _)) | None) => {
+                // Its new files come with the folder above.
+                (TreeChoice::Whole, Some((above, _))) if above.tracks() => !taken,
+                (TreeChoice::Track, Some((above, _))) if above.tracks() => {
                     !taken || node.status == NodeStatus::New
                 }
-                (TreeChoice::Ignore, Some((TreeChoice::Track, _))) => true,
+                (TreeChoice::Track, None) => !taken || node.status == NodeStatus::New,
+                (TreeChoice::Ignore, Some((above, _))) if above.tracks() => true,
                 (TreeChoice::Ignore, _) => node.entry.is_some(),
                 _ => true,
             };
@@ -431,6 +444,7 @@ impl Tree {
         };
         PathChoices {
             tracks: with(TreeChoice::Track),
+            wholes: with(TreeChoice::Whole),
             ignores: with(TreeChoice::Ignore),
             untracks: with(TreeChoice::StopTracking),
         }

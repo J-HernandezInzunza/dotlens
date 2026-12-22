@@ -16,10 +16,11 @@ use crate::context::Context;
 use crate::diff::BINARY_CHECK_BYTES;
 use crate::manifest::Entry;
 use crate::paths::HomePath;
-use crate::recipes::recipes;
+use crate::recipes::{recipe_for, recipes};
 use crate::rules::{HiddenNames, Rules, TOOLCHAINS, anchor, compile};
 use crate::scripts::is_script;
 use crate::secrets::mask_lines;
+use crate::track::Track;
 use crate::{Error, Result};
 
 /// What's in one folder.
@@ -58,6 +59,9 @@ pub struct Node {
     pub too_large: Option<TooLarge>,
     /// Where a link points.
     pub link_to: Option<String>,
+    /// A folder with some of its files tracked, holding others that tracking all of it would
+    /// take: not just what the user ignores in it, or files too large.
+    pub rest: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -123,7 +127,19 @@ pub struct Inside {
     pub ignored: Vec<(HomePath, usize)>,
     /// What tracking the folder takes, when that isn't every file in it: a recipe's list, or
     /// all but what an ignore list leaves out.
-    pub takes: Option<Vec<Node>>,
+    pub takes: Option<Takes>,
+    /// What tracking all of it takes that isn't tracked already, when that's a choice of its
+    /// own: a recipe's folder, or one with some of its files tracked. See [`Track::whole`].
+    pub whole: Option<Takes>,
+}
+
+/// What tracking a folder adds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Takes {
+    /// A folder standing for its files when every one is added.
+    pub nodes: Vec<Node>,
+    /// How many files that is.
+    pub files: usize,
 }
 
 /// What a file holds, for looking at it before choosing what to do with it. Never written
@@ -201,6 +217,8 @@ struct Seen {
     ignored: bool,
     /// Something neither tracked nor ignored.
     other: bool,
+    /// The same, and not too large to track.
+    takeable: bool,
 }
 
 impl Context {
@@ -329,11 +347,31 @@ impl Context {
         };
         inside.nodes.sort_by_key(group);
         inside.takes = self.takes(&lister, dir)?;
+        inside.whole = self.takes_whole(&lister, dir)?;
         Ok(inside)
     }
 
+    /// What tracking all of `dir` adds, when that's a choice of its own; see [`Inside::whole`].
+    fn takes_whole(&self, lister: &Lister, dir: &HomePath) -> Result<Option<Takes>> {
+        let judged = lister.judge(dir, true)?;
+        let recipe = judged.entry.is_none()
+            && judged.membership == Membership::Outside
+            && judged.left_out.is_none()
+            && recipe_for(dir).is_some();
+        if !recipe && !lister.folder_status(dir, judged.membership).1 {
+            return Ok(None);
+        }
+        let track = [Track::whole(dir.clone(), self.profile_for(dir))];
+        // What can't be tracked says why when it's chosen.
+        let Ok(after) = self.after(&track, &[], &[], false) else {
+            return Ok(None);
+        };
+        let (takes, _) = after.ctx.lister()?.added(lister, dir)?;
+        Ok(Some(takes))
+    }
+
     /// What tracking `dir` takes, when it isn't every file in it.
-    fn takes(&self, lister: &Lister, dir: &HomePath) -> Result<Option<Vec<Node>>> {
+    fn takes(&self, lister: &Lister, dir: &HomePath) -> Result<Option<Takes>> {
         let judged = lister.judge(dir, true)?;
         let choosable = matches!(
             judged.membership,
@@ -343,7 +381,7 @@ impl Context {
             return Ok(None);
         }
         // What can't be tracked says why when it's chosen.
-        let track = [(dir.clone(), self.profile_for(dir))];
+        let track = [Track::new(dir.clone(), self.profile_for(dir))];
         let Ok(after) = self.after(&track, &[], &[], false) else {
             return Ok(None);
         };
@@ -356,19 +394,8 @@ impl Context {
         if whole {
             return Ok(None);
         }
-        let after = after.ctx.lister()?;
-        if after.takes_all(dir)? {
-            return Ok(None);
-        }
-        let mut taken = Vec::new();
-        after.taken(dir, &mut taken)?;
-        // As they are now, not as they'd be.
-        for node in &mut taken {
-            node.membership = lister.membership(&node.path, node.kind == NodeKind::Folder)?;
-            node.status = NodeStatus::NotTracked;
-            lister.finish(node);
-        }
-        Ok(Some(taken))
+        let (takes, all) = after.ctx.lister()?.added(lister, dir)?;
+        Ok((!all).then_some(takes))
     }
 }
 
@@ -497,6 +524,7 @@ impl Lister {
                 script: false,
                 too_large: None,
                 link_to: None,
+                rest: false,
             });
         }
         nodes.sort_by_key(|node| {
@@ -600,10 +628,11 @@ impl Lister {
             return;
         }
         let live = node.path.under(&self.home);
-        node.status = match node.kind {
+        (node.status, node.rest) = match node.kind {
             NodeKind::Folder => self.folder_status(&node.path, node.membership),
             NodeKind::File | NodeKind::Link => {
-                self.file_status(&node.path, node.membership, node.entry.as_ref())
+                let status = self.file_status(&node.path, node.membership, node.entry.as_ref());
+                (status, false)
             }
         };
         match node.kind {
@@ -668,32 +697,39 @@ impl Lister {
         self.synced.contains(&repo_path) || fs::symlink_metadata(self.repo.join(&repo_path)).is_ok()
     }
 
-    /// A folder's one word, from the files in it. The data repo says whether any is tracked;
-    /// whether all are takes a walk, which stops at the first that settles it.
-    fn folder_status(&self, dir: &HomePath, membership: Membership) -> NodeStatus {
+    /// A folder's one word, from the files in it, and whether it has a [`Node::rest`]. The data
+    /// repo says whether any is tracked; the others take a walk, which stops at the first that
+    /// settles it.
+    fn folder_status(&self, dir: &HomePath, membership: Membership) -> (NodeStatus, bool) {
         let in_entry = self.entries.iter().any(|entry| entry.target.contains(dir));
         if membership == Membership::Outside && !in_entry {
-            return NodeStatus::NotTracked;
+            return (NodeStatus::NotTracked, false);
         }
         let tracked = self.holds_tracked(dir);
         // Only the way through such a folder is listed, so the rest of it isn't looked at.
         if !self.free(dir) {
-            return if tracked {
+            let status = if tracked {
                 NodeStatus::HasTracked
             } else {
                 NodeStatus::NotTracked
             };
+            return (status, false);
         }
         let mut seen = Seen::default();
         self.look(dir, tracked, &mut seen);
-        match (tracked, seen.ignored, seen.other) {
+        // Tracking a folder ignored itself takes that back; one holding whole entries can't be
+        // tracked.
+        let rest = seen.takeable || (seen.ignored && membership == Membership::Ignored);
+        let rest = tracked && rest && (in_entry || membership == Membership::Entry);
+        let status = match (tracked, seen.ignored, seen.other) {
             (true, false, false) => NodeStatus::Tracked,
             (true, ..) => NodeStatus::HasTracked,
             (false, true, false) => NodeStatus::Ignored,
             // Nothing in it to go by.
             (false, false, false) if membership == Membership::Ignored => NodeStatus::Ignored,
             _ => NodeStatus::NotTracked,
-        }
+        };
+        (status, rest)
     }
 
     /// Some file at or below `dir` is tracked and on this machine: read from the data repo,
@@ -742,15 +778,14 @@ impl Lister {
     }
 
     /// Looks through the files in `dir` for one that isn't tracked, files before folders. With
-    /// something `tracked`, any settles the folder's word; with nothing, only one that isn't
-    /// ignored.
+    /// something `tracked`, one that could be settles it; with nothing, any that isn't ignored.
     fn look(&self, dir: &HomePath, tracked: bool, seen: &mut Seen) {
         // What can't be read can't be said to be tracked.
         let Ok(read) = fs::read_dir(dir.under(&self.home)) else {
             seen.other = true;
             return;
         };
-        let settled = |seen: &Seen| seen.other || (tracked && seen.ignored);
+        let settled = |seen: &Seen| if tracked { seen.takeable } else { seen.other };
         let mut folders = Vec::new();
         for child in read {
             let path = child.ok().and_then(|child| {
@@ -776,7 +811,11 @@ impl Lister {
             match self.file_status(&path, judged.membership, entry) {
                 NodeStatus::Tracked => {}
                 NodeStatus::Ignored => seen.ignored = true,
-                _ => seen.other = true,
+                _ => {
+                    seen.other = true;
+                    let live = path.under(&self.home);
+                    seen.takeable |= tracked && self.too_large(&live).is_none();
+                }
             }
             if settled(seen) {
                 return;
@@ -830,46 +869,39 @@ impl Lister {
         Ok(())
     }
 
-    /// The lists take every file in `dir` that can be tracked.
-    fn takes_all(&self, dir: &HomePath) -> Result<bool> {
-        for node in self.read(Some(dir))?.nodes {
-            if matches!(node.status, NodeStatus::LeftOut { .. }) {
-                continue;
-            }
-            let all = match node.kind {
-                NodeKind::Folder => self.takes_all(&node.path)?,
-                _ => {
-                    node.membership == Membership::Taken
-                        && self.too_large(&node.path.under(&self.home)).is_none()
-                }
-            };
-            if !all {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    /// Adds what the lists take in `dir` to `taken`: a folder when they take all of it.
-    fn taken(&self, dir: &HomePath, taken: &mut Vec<Node>) -> Result<()> {
+    /// What these lists take in `dir` that isn't tracked by the lists `now`, each path as it is
+    /// now; and whether that's every file in it that can be tracked.
+    fn added(&self, now: &Lister, dir: &HomePath) -> Result<(Takes, bool)> {
+        let mut takes = Takes::default();
+        let mut all = true;
         for mut node in self.read(Some(dir))?.nodes {
             if matches!(node.status, NodeStatus::LeftOut { .. }) {
                 continue;
             }
-            if node.kind == NodeKind::Folder {
-                if node.membership == Membership::Taken && self.takes_all(&node.path)? {
-                    taken.push(node);
+            let folder = node.kind == NodeKind::Folder;
+            let taken = node.membership == Membership::Taken;
+            node.membership = now.membership(&node.path, folder)?;
+            if folder {
+                let (below, all_below) = self.added(now, &node.path)?;
+                all &= all_below;
+                takes.files += below.files;
+                if taken && all_below && below.files > 0 {
+                    now.finish(&mut node);
+                    takes.nodes.push(node);
                 } else {
-                    self.taken(&node.path, taken)?;
+                    takes.nodes.extend(below.nodes);
                 }
                 continue;
             }
-            self.finish(&mut node);
-            if node.membership == Membership::Taken && node.too_large.is_none() {
-                taken.push(node);
+            now.finish(&mut node);
+            if taken && node.status != NodeStatus::Tracked && node.too_large.is_none() {
+                takes.files += 1;
+                takes.nodes.push(node);
+            } else {
+                all = false;
             }
         }
-        Ok(())
+        Ok((takes, all))
     }
 
     /// The paths below `from` (home when `None`) whose path from there holds every
@@ -1852,7 +1884,13 @@ target = "~/.zshrc"
     fn takes(f: &Fixture, dir: &str) -> Option<Vec<String>> {
         let ctx = Context::load(f.env.clone()).unwrap();
         let taken = ctx.inside(&home(dir)).unwrap().takes?;
-        Some(taken.iter().map(|node| node.path.to_string()).collect())
+        Some(
+            taken
+                .nodes
+                .iter()
+                .map(|node| node.path.to_string())
+                .collect(),
+        )
     }
 
     #[test]
@@ -1882,5 +1920,141 @@ target = "~/.zshrc"
             ["~/.tool/skills/mine"]
         );
         assert_eq!(takes(&f, "~/.tool/skills/mine"), None);
+    }
+
+    /// What tracking all of `dir` adds, and how many files that is.
+    fn whole(f: &Fixture, dir: &str) -> Option<(Vec<String>, usize)> {
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let whole = ctx.inside(&home(dir)).unwrap().whole?;
+        let names = whole.nodes.iter().map(|node| node.path.to_string());
+        Some((names.collect(), whole.files))
+    }
+
+    #[test]
+    fn all_of_a_recipes_folder_is_a_choice_of_its_own() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        for path in [
+            "CLAUDE.md",
+            "settings.json",
+            "commands/a.md",
+            "commands/b/c.md",
+            "skills/mine.md",
+            "skills/synced/theirs.md",
+            "projects/p.jsonl",
+        ] {
+            f.live(&format!(".claude/{path}"), "x");
+        }
+        std::fs::create_dir_all(f.env.home.join(".claude/empty")).unwrap();
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let takes = ctx.inside(&home("~/.claude")).unwrap().takes.unwrap();
+        assert_eq!(takes.files, 2, "the recipe's");
+        let (names, files) = whole(&f, "~/.claude").unwrap();
+        assert_eq!(
+            names,
+            [
+                "~/.claude/CLAUDE.md",
+                "~/.claude/commands",
+                "~/.claude/settings.json",
+                "~/.claude/skills/mine.md",
+            ],
+            "not the app's own data, nor what the recipe ignores"
+        );
+        assert_eq!(files, 5);
+        assert_eq!(
+            whole(&f, "~/.claude/commands"),
+            None,
+            "no recipe of its own"
+        );
+        f.live(".tool/a", "x");
+        assert_eq!(whole(&f, "~/.tool"), None, "tracking it takes all of it");
+    }
+
+    #[test]
+    fn the_rest_of_a_folder_is_what_isnt_tracked_yet() {
+        let f = folder(
+            ".tool",
+            "include = [\"config\", \"deep/one\", \"full/\"]\nignore = [\"/mine.md\"]\n",
+            &[
+                "config",
+                "deep/one",
+                "deep/two*",
+                "full/a",
+                "mine.md*",
+                "new/a*",
+                "new/b*",
+                "other*",
+            ],
+        );
+        let (names, files) = whole(&f, "~/.tool").unwrap();
+        assert_eq!(names, ["~/.tool/deep/two", "~/.tool/new", "~/.tool/other"]);
+        assert_eq!(files, 4);
+        assert_eq!(
+            whole(&f, "~/.tool/deep").unwrap(),
+            (vec!["~/.tool/deep/two".to_string()], 1)
+        );
+        assert_eq!(whole(&f, "~/.tool/full"), None, "nothing left");
+        assert_eq!(whole(&f, "~/.tool/new"), None, "nothing tracked in it");
+    }
+
+    #[test]
+    fn a_folder_has_a_rest_only_when_tracking_all_of_it_would_add_something() {
+        let limits = "version = 1\n[limits]\nmax_file_kib = 1\n[profiles.base]\n";
+        let rest = |lists: &str, files: &[&str], dir: &str| {
+            let entry =
+                format!("{limits}[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\n{lists}");
+            let f = Fixture::new(&entry, &["base"]);
+            for file in files {
+                let path = format!(".tool/{}", file.trim_end_matches('*'));
+                f.live(&path, "x");
+                if !file.ends_with('*') {
+                    f.snapshot(&format!("base/{path}"), "x");
+                }
+            }
+            f.live(".tool/huge", &"a".repeat(1500));
+            let ctx = Context::load(f.env.clone()).unwrap();
+            let dir = home(dir);
+            let nodes = ctx.list_home(dir.parent().as_ref()).unwrap().nodes;
+            let node = nodes.into_iter().find(|node| node.path == dir).unwrap();
+            assert_eq!(node.status, NodeStatus::HasTracked, "{dir}");
+            node.rest
+        };
+        assert!(!rest("", &["a"], "~/.tool"), "only a file too large");
+        assert!(rest("", &["a", "new*"], "~/.tool"), "a new file");
+        assert!(
+            rest("include = [\"a\"]\n", &["a", "b*"], "~/.tool"),
+            "a pick"
+        );
+        assert!(
+            !rest("ignore = [\"/b\"]\n", &["a", "b*"], "~/.tool"),
+            "only what the user ignores"
+        );
+        assert!(
+            rest("ignore = [\"/b\"]\n", &["a", "b*", "z/new*"], "~/.tool"),
+            "something past what's ignored"
+        );
+        assert!(
+            rest(
+                "ignore = [\"/keep/\", \"!/keep/one\"]\n",
+                &["keep/one", "keep/two*"],
+                "~/.tool/keep"
+            ),
+            "the folder itself is what's ignored: tracking it takes that back"
+        );
+    }
+
+    #[test]
+    fn a_folder_holding_others_tracked_on_their_own_has_no_rest() {
+        let f = Fixture::new(
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.pi/agent\"\n",
+            &["base"],
+        );
+        f.live(".pi/agent/a", "x").snapshot("base/.pi/agent/a", "x");
+        f.live(".pi/other", "x");
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let nodes = ctx.list_home(None).unwrap().nodes;
+        let pi = nodes.iter().find(|n| n.path == home("~/.pi")).unwrap();
+        assert_eq!(pi.status, NodeStatus::HasTracked);
+        assert!(!pi.rest, "all of it can't be tracked");
+        assert_eq!(whole(&f, "~/.pi"), None);
     }
 }

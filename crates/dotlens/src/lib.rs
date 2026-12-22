@@ -76,6 +76,10 @@ pub enum Command {
         /// The profile to keep it in; needed when this machine uses more than one
         #[arg(long)]
         profile: Option<String>,
+        /// Take all of a folder: not only its recipe's files, or the rest of one that's partly
+        /// tracked
+        #[arg(long)]
+        all: bool,
         /// Track, capture what tracking adds, or accept a newer recipe, without asking
         #[arg(long, short)]
         yes: bool,
@@ -335,9 +339,14 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
         Command::Pull { rebase } => sync::pull(&mut ctx, term, rebase),
         Command::Tui { theme } => Ok(dotlens_tui::run(&mut ctx, theme.map(Into::into))?),
         Command::Status { all } => status::status(&ctx, term, all),
-        Command::Track { path, profile, yes } => {
+        Command::Track {
+            path,
+            profile,
+            all,
+            yes,
+        } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;
-            track::track(&mut ctx, term, &target, profile, yes)
+            track::track(&mut ctx, term, &target, profile, all, yes)
         }
         Command::Ignore { paths } => {
             let paths = args::home_paths(&paths, &ctx.env().home, cwd)?;

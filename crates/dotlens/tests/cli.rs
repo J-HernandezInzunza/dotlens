@@ -295,6 +295,41 @@ fn track_a_file_in_an_untracked_folder_writes_an_allowlist_entry() {
 }
 
 #[test]
+fn track_all_takes_a_recipes_whole_folder() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".claude/CLAUDE.md", "# Me\n")
+        .live(".claude/notes/todo.md", "- one\n")
+        .live(".claude/skills/synced/s.md", "# Theirs\n");
+
+    let out = fx.ok(&["track", "~/.claude", "--all", "--yes"]);
+
+    insta::assert_snapshot!(out);
+    insta::assert_snapshot!(fx.manifest());
+}
+
+#[test]
+fn track_all_takes_the_rest_of_a_tracked_folder() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".config/ghostty/config", "font-size = 13\n")
+        .live(".config/ghostty/themes/dusk", "bg = 0\n");
+    fx.ok(&["track", "~/.config/ghostty/config", "--yes"]);
+
+    let out = fx.ok(&["track", "~/.config/ghostty", "--all", "--yes"]);
+    let again = fx.run(&["track", "~/.config/ghostty", "--all", "--yes"]);
+
+    insta::assert_snapshot!(out);
+    assert!(fx.manifest().contains("include = [] # empty"));
+    assert!(
+        again
+            .err
+            .as_deref()
+            .is_some_and(|e| e.contains("already tracked")),
+        "{:?}",
+        again.err
+    );
+}
+
+#[test]
 fn track_inside_an_ignored_folder_adds_an_exception() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
     fx.capture_on_track(false);
