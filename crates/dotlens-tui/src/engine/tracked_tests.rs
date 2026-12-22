@@ -81,7 +81,7 @@ fn everything_in_sync_is_the_first_thing_shown() {
             "▸ ~/.config/herdr/ · 2 in sync",
             "~/.npmrc · in sync",
             "~/.zshrc · in sync",
-            "~/.claude/ · claude recipe · not tracked",
+            "~/.claude/ · claude recipe",
             "2 files in work · not used here",
         ]
     );

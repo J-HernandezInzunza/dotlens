@@ -81,6 +81,57 @@ fn a_title_too_long_for_its_box_ends_in_an_ellipsis() {
 }
 
 #[test]
+fn tracked_puts_recipes_under_a_separator() {
+    let app = App::new(fixture::quiet(), Theme::Dark);
+    let terminal = screen(&app, 100, 30);
+    let rows: Vec<String> = (0..30)
+        .map(|y| text_row(&terminal, y).chars().take(42).collect())
+        .collect();
+    let at = rows.iter().position(|r| r.contains("4 Tracked")).unwrap();
+    assert!(rows[at + 3].contains("starship.toml"), "{rows:#?}");
+    assert!(
+        rows[at + 4].starts_with("│ ─ not tracked here ─"),
+        "{rows:#?}"
+    );
+    assert!(rows[at + 5].contains("~/.pi/agent/"), "{rows:#?}");
+    assert!(rows[at + 5].ends_with(" pi recipe │"), "{rows:#?}");
+    assert!(rows[at + 7].starts_with("╰"), "{rows:#?}");
+
+    // Nothing tracked yet: that's said, above what could be.
+    let mut app = App::new(fixture::quiet(), Theme::Dark);
+    app.data.tracked.clear();
+    let terminal = screen(&app, 100, 30);
+    let text: Vec<String> = (0..30).map(|y| text_row(&terminal, y)).collect();
+    let at = text.iter().position(|r| r.contains("4 Tracked")).unwrap();
+    assert!(text[at + 1].contains("Nothing tracked yet."), "{text:#?}");
+    assert!(text[at + 2].contains("not tracked here"), "{text:#?}");
+    assert!(text[at + 3].contains("pi recipe"), "{text:#?}");
+}
+
+#[test]
+fn two_paths_cut_to_the_same_name_show_what_tells_them_apart() {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    let mut rows = app.data.overview.capture[..1].to_vec();
+    rows.push(rows[0].clone());
+    rows[0].file.path = fixture::path("~/.pi/profiles/personal/settings.json");
+    rows[1].file.path = fixture::path("~/.pi/profiles/workstand/settings.json");
+    app.data.overview.capture = rows;
+    let terminal = screen(&app, 80, 24);
+    let shown = |y| -> String { text_row(&terminal, y).chars().take(33).collect() };
+    assert!(shown(2).contains("…sonal/settings.json"), "{}", shown(2));
+    assert!(shown(3).contains("…stand/settings.json"), "{}", shown(3));
+
+    // With room for the folder, it shows whole.
+    let terminal = screen(&app, 100, 24);
+    let shown = |y| -> String { text_row(&terminal, y).chars().take(42).collect() };
+    assert!(
+        shown(2).contains("…/personal/settings.json"),
+        "{}",
+        shown(2)
+    );
+}
+
+#[test]
 fn the_keys_screen() {
     let mut app = App::new(fixture::scenario(), Theme::Dark);
     app.update(crate::app::Msg::Key(

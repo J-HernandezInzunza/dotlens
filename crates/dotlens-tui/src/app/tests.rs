@@ -1169,38 +1169,124 @@ fn enter_on_a_folder_with_a_recipe_opens_the_tree_on_it() {
     );
 }
 
+/// Each panel's height on a screen this tall.
+fn heights(app: &App, height: u16) -> [u16; Panel::COUNT] {
+    let area = ratatui::layout::Rect::new(0, 0, 100, height);
+    let areas = crate::layout::areas(app, area).unwrap();
+    areas.panels.map(|rect| rect.height)
+}
+
 #[test]
-fn tracked_takes_the_room_the_others_leave_and_never_crowds_them_out() {
-    let heights = |app: &App, height: u16| {
-        let area = ratatui::layout::Rect::new(0, 0, 100, height);
-        crate::layout::areas(app, area)
-            .unwrap()
-            .panels
-            .map(|rect| rect.height)
-    };
-    // Capture 4 lines, Apply 3, Conflicts 1, each with its border.
-    let mut app = app();
-    assert_eq!(heights(&app, 40), [6, 5, 3, 22]);
-    assert_eq!(heights(&app, 30), [6, 5, 3, 12]);
-    assert_eq!(heights(&app, 21), [6, 5, 3, 3]);
-    // Focused, it asks for half.
-    press(&mut app, "4");
-    assert_eq!(heights(&app, 40), [6, 5, 3, 22]);
-    let tight = heights(&app, 21);
-    assert!(tight[3] >= 8, "{tight:?}");
-    assert_eq!(tight.iter().sum::<u16>(), 17);
-    // Nothing to do: nearly all of it.
+fn room_to_spare_goes_to_the_panels_with_something_to_do() {
+    // Nothing waiting: two rows each at least, and Tracked no taller than what it lists (three
+    // files, the separator, a recipe and a profile).
     let quiet = App::new(fixture::quiet(), Theme::Dark);
     assert_eq!(quiet.focus, Panel::Tracked);
-    assert_eq!(heights(&quiet, 30), [3, 3, 3, 17]);
+    assert_eq!(heights(&quiet, 24), [4, 4, 4, 8]);
+    assert_eq!(heights(&quiet, 50), [13, 13, 12, 8]);
+    // Capture 4 lines, Apply 3, Conflicts 1, Tracked 8 files and what's under them.
+    let app = app();
+    assert_eq!(heights(&app, 30), [6, 5, 4, 11]);
+    assert_eq!(heights(&app, 40), [9, 8, 6, 13]);
+    // Where the keys are changes nothing while everything fits.
+    let mut tracked = App::new(fixture::scenario(), Theme::Dark);
+    tracked.focus = Panel::Tracked;
+    assert_eq!(heights(&tracked, 40), heights(&app, 40));
+}
+
+/// The scenario with `n` files tracked, each by itself.
+fn with_tracked(n: usize) -> App {
+    let mut app = app();
+    let row = app.data.tracked[0].clone();
+    app.data.tracked = (0..n)
+        .map(|k| {
+            let mut row = row.clone();
+            row.file.path = fixture::path(&format!("~/.file{k:03}"));
+            row
+        })
+        .collect();
+    app
+}
+
+#[test]
+fn a_long_tracked_list_takes_half_the_screen_and_more_only_with_the_keys_in_it() {
+    let mut app = with_tracked(200);
+    assert_eq!(heights(&app, 54), [10, 8, 7, 25]);
+    app.focus = Panel::Tracked;
+    // The others keep every line they have.
+    assert_eq!(heights(&app, 54), [6, 5, 4, 35]);
+}
+
+#[test]
+fn short_of_room_the_panel_with_the_keys_shows_the_most() {
+    let mut app = app();
+    assert_eq!(heights(&app, 24), [6, 5, 4, 5]);
+    press(&mut app, "4");
+    let tight = heights(&app, 24);
+    assert!(tight[3] >= 9, "{tight:?}");
     // However little room there is, the panels fit in it.
     for height in 5..60 {
         for panel in Panel::ALL {
             app.focus = panel;
             let sum: u16 = heights(&app, height).iter().sum();
             assert!(sum <= height - 4, "{panel:?} at {height}: {sum}");
+            if height >= 24 {
+                assert_eq!(sum, height - 4, "{panel:?} at {height}: all used");
+            }
         }
     }
+}
+
+#[test]
+fn what_isnt_tracked_stays_at_the_bottom_of_tracked_while_the_files_scroll() {
+    use crate::layout::Slot;
+    let mut app = with_tracked(200);
+    press(&mut app, "4");
+    let slots = |app: &App| {
+        let height = heights(app, 30)[Panel::Tracked.index()] - 2;
+        crate::layout::slots(app, Panel::Tracked, height)
+    };
+    let shown = slots(&app);
+    let room = shown.len() - 3;
+    assert_eq!(shown[0], Slot::Line(0));
+    assert_eq!(
+        shown[room..],
+        [Slot::Rule, Slot::Line(200), Slot::Line(201)],
+        "under a separator"
+    );
+    // To the last file: the files scroll, the rest stays.
+    press(&mut app, "G");
+    assert_eq!(app.selected[3], 201, "the last line is under the separator");
+    press(&mut app, "kk");
+    assert_eq!(app.selected[3], 199);
+    let shown = slots(&app);
+    assert_eq!(shown[room - 1], Slot::Line(199));
+    assert_eq!(
+        shown[room..],
+        [Slot::Rule, Slot::Line(200), Slot::Line(201)]
+    );
+    // Down into it: the files stay where they were.
+    press(&mut app, "j");
+    assert_eq!(slots(&app)[..room], shown[..room]);
+}
+
+#[test]
+fn a_click_under_the_separator_selects_what_is_there_and_on_it_nothing() {
+    let mut app = app();
+    app.update(Msg::Resize {
+        width: 100,
+        height: 40,
+    });
+    let areas = crate::layout::areas(&app, app.area).unwrap();
+    let bottom = areas.panels[3].bottom() - 1;
+    app.update(click(5, bottom - 2));
+    assert_eq!(
+        (app.focus, app.selected[3]),
+        (Panel::Tracked, 8),
+        "the recipe"
+    );
+    app.update(click(5, bottom - 3));
+    assert_eq!(app.selected[3], 8, "the separator isn't a line");
 }
 
 #[test]

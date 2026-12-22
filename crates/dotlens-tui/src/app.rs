@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
 use crate::dialog::{self, Confirm, Dialog, Then};
-use crate::layout;
+use crate::layout::{self, Slot};
 use crate::pane;
 use crate::plans::{self, CaptureKind};
 use crate::theme::Palette;
@@ -1900,9 +1900,13 @@ impl App {
             .zip(areas.panels)
             .find(|(_, rect)| inside(*rect))?;
         let inner = layout::inner(rect);
-        let index = (inside(inner))
-            .then(|| self.offset[panel.index()] + (row - inner.y) as usize)
-            .filter(|index| *index < self.len(panel));
+        let slot = inside(inner)
+            .then(|| layout::slots(self, panel, inner.height))
+            .and_then(|slots| slots.get((row - inner.y) as usize).copied());
+        let index = match slot {
+            Some(Slot::Line(index)) => Some(index),
+            _ => None,
+        };
         Some(Hit::Panel(panel, index))
     }
 
@@ -2000,14 +2004,19 @@ impl App {
         for panel in Panel::ALL {
             let i = panel.index();
             self.selected[i] = self.selected[i].min(self.len(panel).saturating_sub(1));
-            let visible = self.visible_rows(panel).max(1);
+            let height = self.visible_rows(panel);
+            let (scroll, visible) = layout::scrolling(self, panel, height as u16);
+            let visible = visible.max(1);
             let selected = self.selected[i];
-            if selected < self.offset[i] {
-                self.offset[i] = selected;
-            } else if selected >= self.offset[i] + visible {
-                self.offset[i] = selected + 1 - visible;
+            // What stays at the bottom is in view already.
+            if selected < scroll {
+                if selected < self.offset[i] {
+                    self.offset[i] = selected;
+                } else if selected >= self.offset[i] + visible {
+                    self.offset[i] = selected + 1 - visible;
+                }
             }
-            self.offset[i] = self.offset[i].min(self.len(panel).saturating_sub(visible));
+            self.offset[i] = self.offset[i].min(scroll.saturating_sub(visible));
         }
         let pane = layout::areas(self, self.area)
             .map_or(Rect::default(), |areas| layout::pane_text(areas.pane));
@@ -2060,6 +2069,17 @@ impl App {
     /// How many lines the panel has.
     pub(crate) fn len(&self, panel: Panel) -> usize {
         self.lines(panel).len()
+    }
+
+    /// How many of the panel's lines, the last ones, aren't tracked here: they have their own
+    /// place in Tracked.
+    pub(crate) fn apart(&self, panel: Panel) -> usize {
+        match panel {
+            Panel::Tracked => {
+                self.data.inventory.recipes.len() + self.data.inventory.elsewhere.len()
+            }
+            _ => 0,
+        }
     }
 
     /// The panel's files, in path order.

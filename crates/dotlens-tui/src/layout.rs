@@ -83,40 +83,111 @@ pub(crate) fn areas(app: &App, area: Rect) -> Option<Areas> {
     })
 }
 
-/// Each panel's height: what it lists plus borders. The last, Tracked, takes the room the others
-/// leave: with nothing to do it's most of the screen, and it never crowds out what needs doing.
-/// When the others don't fit beside it, they share as before, the focused one getting the most.
+/// Rows a panel shows at least, when there's room: one alone reads as a caption.
+const FEW: u16 = 2;
+/// A box's border, above and below.
+const BORDER: u16 = 2;
+
+/// Each panel's height. Every panel first gets a couple of rows; then the focused one what it
+/// lists, then the others. Tracked, which asks for nothing to be done, comes last and stays within
+/// half the screen unless it has the keys. What's left goes to the other three, evenly.
 fn panel_heights(app: &App, total: u16) -> [u16; Panel::COUNT] {
-    const LEAST: u16 = 3;
-    let want = Panel::ALL.map(|p| u16::try_from(app.len(p).max(1)).unwrap_or(total) + 2);
-    let last = Panel::COUNT - 1;
+    let last = Panel::Tracked.index();
     let focus = app.focus.index();
-    let others: u16 = want[..last].iter().fold(0, |sum, h| sum.saturating_add(*h));
-    // Focused, it asks for more than a glance's worth.
-    let least = if focus == last { total / 2 } else { LEAST };
-    let mut heights = want;
-    if others.saturating_add(least) <= total {
-        heights[last] = total - others;
+    let need = Panel::ALL.map(|panel| rows_needed(app, panel).max(1).saturating_add(BORDER));
+
+    let mut heights = need.map(|h| h.min(FEW + BORDER));
+    if heights.iter().sum::<u16>() > total {
+        heights = [1 + BORDER; Panel::COUNT];
+    }
+    if heights.iter().sum::<u16>() > total {
+        // Only titles, but for the focused one.
+        heights = [BORDER; Panel::COUNT];
+        let others = BORDER * (Panel::COUNT as u16 - 1);
+        heights[focus] = total.saturating_sub(others).max(1 + BORDER);
         return heights;
     }
-    let cap = (total / 6).max(LEAST);
-    for (i, h) in heights.iter_mut().enumerate() {
-        *h = if i == focus { 0 } else { want[i].min(cap) };
-    }
-    let mut rest = total.saturating_sub(heights.iter().sum());
-    if rest < LEAST {
-        for (i, h) in heights.iter_mut().enumerate() {
-            *h = if i == focus { 0 } else { 2 };
-        }
-        rest = total.saturating_sub(heights.iter().sum());
-    }
-    // What the focused one doesn't need goes to the last.
-    heights[focus] = rest.max(LEAST);
-    if focus != last && heights[focus] > want[focus] {
-        heights[last] += heights[focus] - want[focus];
-        heights[focus] = want[focus];
+    let mut left = total - heights.iter().sum::<u16>();
+    let mut grow = |i: usize, to: u16| {
+        let more = to.saturating_sub(heights[i]).min(left);
+        heights[i] += more;
+        left -= more;
+    };
+    let half = total / 2;
+    grow(
+        focus,
+        if focus == last {
+            need[last].min(half)
+        } else {
+            need[focus]
+        },
+    );
+    (0..last).for_each(|i| grow(i, need[i]));
+    (0..last).for_each(|i| grow(i, FEW + BORDER));
+    grow(
+        last,
+        if focus == last {
+            need[last]
+        } else {
+            need[last].min(half)
+        },
+    );
+    for (i, h) in heights[..last].iter_mut().enumerate() {
+        let share = left / last as u16;
+        *h += share + u16::from((i as u16) < left % last as u16);
     }
     heights
+}
+
+/// The rows a panel would fill: its lines, and in Tracked the separator, and the line that says
+/// nothing is tracked.
+fn rows_needed(app: &App, panel: Panel) -> u16 {
+    let lines = app.len(panel);
+    let apart = app.apart(panel);
+    let extra = usize::from(apart > 0) + usize::from(apart > 0 && apart == lines);
+    u16::try_from(lines + extra).unwrap_or(u16::MAX)
+}
+
+/// What one row of a panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slot {
+    /// A line, by its index in the panel.
+    Line(usize),
+    /// The separator above what isn't tracked here.
+    Rule,
+    /// That the panel has nothing to list.
+    Nothing,
+    Blank,
+}
+
+/// How many of the panel's lines scroll, and in how many rows: all of them, but where the last
+/// ones have their own place at the bottom.
+pub(crate) fn scrolling(app: &App, panel: Panel, height: u16) -> (usize, usize) {
+    const FILES: usize = 3;
+    let (lines, height) = (app.len(panel), height as usize);
+    let apart = app.apart(panel);
+    let above = lines - apart;
+    // With too little room for both, they scroll as one list.
+    if apart == 0 || height < apart + 1 + above.clamp(1, FILES) {
+        return (lines, height);
+    }
+    (above, height - apart - 1)
+}
+
+/// What each row of a panel shows, `height` rows from its top.
+pub(crate) fn slots(app: &App, panel: Panel, height: u16) -> Vec<Slot> {
+    let (scroll, room) = scrolling(app, panel, height);
+    let offset = app.offset[panel.index()];
+    let mut slots: Vec<Slot> = (offset..scroll).take(room).map(Slot::Line).collect();
+    if scroll == 0 && room > 0 {
+        slots.push(Slot::Nothing);
+    }
+    if scroll < app.len(panel) {
+        slots.resize(room, Slot::Blank);
+        slots.push(Slot::Rule);
+        slots.extend((scroll..app.len(panel)).map(Slot::Line));
+    }
+    slots
 }
 
 /// The rows inside a box: its area less the border.
