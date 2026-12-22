@@ -318,6 +318,10 @@ impl<'a> Engine<'a> {
                 self.stop_search();
                 Msg::Nothing
             }
+            Request::Preview(path) => Msg::Previewed {
+                preview: self.ctx.preview(&path).map_err(|err| self.say(&err)),
+                path,
+            },
             Request::List(dir) => Msg::Listed {
                 listing: self
                     .ctx

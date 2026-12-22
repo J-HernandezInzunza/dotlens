@@ -1,15 +1,18 @@
 //! Boxes over the screen: "Keys and setup" (`?`), every key that works by group with the data
-//! repo, this machine, its profiles and the settings; and a plan, what a write will do, shown
-//! before it's confirmed.
+//! repo, this machine, its profiles and the settings; a plan, what a write will do, shown
+//! before it's confirmed; and the viewer, a file read-only.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
+use dotlens_core::{HomePath, Preview};
+
 use crate::app::{App, Backup, Request};
-use crate::pane::{PaneLine, flow, wrap};
+use crate::pane::{PaneLine, cut, flow, prose, wrap};
 use crate::plans::{count, kind_word};
+use crate::theme::Palette;
 use crate::ui::{bold, fg};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +23,8 @@ pub(crate) enum Dialog {
     Plan(Plan),
     /// "Quit": what isn't saved or pushed; `esc` or `q` again quits, `enter` goes back.
     Quit(Plan),
+    /// A file, read-only, over the tree: `esc` goes back to it as it was.
+    View(View),
     /// "Undo an apply or merge": the backups, newest first, one selected.
     Undo {
         backups: Vec<Backup>,
@@ -35,6 +40,7 @@ impl Dialog {
             Dialog::Keys { scroll }
             | Dialog::Plan(Plan { scroll, .. })
             | Dialog::Quit(Plan { scroll, .. })
+            | Dialog::View(View { scroll, .. })
             | Dialog::Undo { scroll, .. } => scroll,
         }
     }
@@ -53,6 +59,68 @@ pub(crate) struct Plan {
     /// `None` when there's nothing to confirm (everything was left out): esc closes it.
     pub confirm: Option<Confirm>,
     pub scroll: usize,
+}
+
+/// A file in the viewer: its numbered lines, or why it isn't shown.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct View {
+    /// "~/.claude/settings.json · 12 lines".
+    pub title: String,
+    pub lines: Vec<PaneLine>,
+    pub scroll: usize,
+}
+
+/// The viewer on `path`: every line numbered and cut at the box's edge, or why it isn't shown.
+pub(crate) fn viewer(p: &Palette, path: &HomePath, preview: &Result<Preview, String>) -> View {
+    let (title, lines) = match preview {
+        Ok(Preview::Text { lines }) => {
+            let count = match lines.len() {
+                1 => "1 line".to_string(),
+                n => format!("{n} lines"),
+            };
+            let width = lines.len().to_string().len();
+            let numbered = if lines.is_empty() {
+                vec![prose(Line::styled("Empty.", fg(p.muted)))]
+            } else {
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(k, line)| {
+                        cut(Line::from(vec![
+                            Span::styled(format!("{:>width$}  ", k + 1), fg(p.muted)),
+                            Span::raw(line.clone()),
+                        ]))
+                    })
+                    .collect()
+            };
+            (format!("{path} · {count}"), numbered)
+        }
+        other => (
+            path.to_string(),
+            vec![prose(Line::styled(not_shown(other), fg(p.muted)))],
+        ),
+    };
+    View {
+        title,
+        lines,
+        scroll: 0,
+    }
+}
+
+/// Why a file's contents aren't shown, as a sentence; `Text` has nothing to say.
+pub(crate) fn not_shown(preview: &Result<Preview, String>) -> String {
+    match preview {
+        Ok(Preview::Text { .. }) => String::new(),
+        Ok(Preview::TooLarge { bytes, limit }) => format!(
+            "Not shown: {} KiB, over the {} KiB dotlens tracks.",
+            bytes.div_ceil(1024),
+            limit / 1024
+        ),
+        Ok(Preview::Binary) => "Not shown: it isn't text.".into(),
+        Ok(Preview::LeftOut { .. }) => "Not shown: dotlens leaves it out.".into(),
+        Ok(Preview::Link { target }) => format!("A link to {target}: dotlens doesn't follow it."),
+        Err(err) => format!("Not shown: {err}"),
+    }
 }
 
 /// What `enter` does, named on the box and in the hints.
@@ -106,6 +174,8 @@ pub(crate) fn place(app: &App, screen: Rect) -> Option<Place> {
         Dialog::Keys { .. } | Dialog::Quit(_) => KEYS_WIDTH,
         Dialog::Plan(_) => PLAN_WIDTH,
         Dialog::Undo { .. } => UNDO_WIDTH,
+        // As wide as the screen allows: lines are cut, never wrapped.
+        Dialog::View(_) => u16::MAX,
     };
     let width = screen.width.saturating_sub(4).min(widest);
     let lines = lines(app, width.saturating_sub(4)).len() as u16;
@@ -135,6 +205,7 @@ pub(crate) fn lines(app: &App, width: u16) -> Vec<Line<'static>> {
     match &app.dialog {
         Some(Dialog::Keys { .. }) => keys(app, width as usize),
         Some(Dialog::Plan(plan) | Dialog::Quit(plan)) => flow(plan.lines.iter().cloned(), width),
+        Some(Dialog::View(view)) => flow(view.lines.iter().cloned(), width),
         Some(Dialog::Undo {
             backups, selected, ..
         }) => undo(app, backups, *selected, width as usize),
@@ -331,6 +402,10 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "go into a folder, showing only what's in it; h goes back up",
                 ),
                 (
+                    "enter on a file",
+                    "read it, secrets masked; nothing there changes what's tracked",
+                ),
+                (
                     "/",
                     "search below the folder shown, every word anywhere in the path; ↓ or enter to the results, where keys work again",
                 ),
@@ -448,6 +523,17 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
                 ]),
                 plan.scroll,
             )
+        }
+        Dialog::View(view) => {
+            let footer = Line::from(vec![
+                Span::styled(
+                    " looking only: nothing here changes what's tracked · ",
+                    fg(p.focus),
+                ),
+                key("esc"),
+                Span::styled(" back ", fg(p.focus)),
+            ]);
+            (format!(" {} ", view.title), footer, view.scroll)
         }
         Dialog::Plan(plan) => {
             let footer = match &plan.confirm {

@@ -9,7 +9,7 @@ use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
 use dotlens_core::{
     AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, Found, HomePath, Hunk,
     LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Mode, Node, NodeKind, NodeStatus,
-    Overview, RepoState, Row, Side, State,
+    Overview, Preview, RepoState, Row, Side, State,
 };
 
 use crate::app::{Data, Settings};
@@ -456,6 +456,27 @@ pub(crate) fn listing(dir: Option<&str>) -> Option<Listing> {
         Some("~/.config/herdr") => herdr(),
         Some(_) => return None,
     })
+}
+
+/// What the scenario's files hold, as the engine previews them.
+pub(crate) fn preview(at: &HomePath) -> Preview {
+    let text = |lines: &[&str]| Preview::Text {
+        lines: lines.iter().map(|l| l.to_string()).collect(),
+    };
+    match at.to_string().as_str() {
+        "~/.claude/settings.json" => {
+            text(&["{", "  \"model\": \"opus\",", "  \"key\": \"****\"", "}"])
+        }
+        "~/.claude/statusline.sh" => Preview::Text {
+            lines: (1..=40).map(|n| format!("echo line {n}")).collect(),
+        },
+        "~/.zshrc.orig" => Preview::Binary,
+        "~/.gitconfig" => Preview::TooLarge {
+            bytes: 3_200_000,
+            limit: 2 * 1024 * 1024,
+        },
+        other => text(&[&format!("# {other}")]),
+    }
 }
 
 /// A search over the scenario's listings, as the engine answers it: one batch per folder with

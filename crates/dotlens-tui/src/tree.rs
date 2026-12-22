@@ -2,9 +2,9 @@
 //! that searches below the folder shown. Folders are read only when gone into; the state here
 //! is what's listed, the folder shown, the filter, and what's selected.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use dotlens_core::{HomePath, Listing, Node, NodeKind, NodeStatus};
+use dotlens_core::{HomePath, Listing, Node, NodeKind, NodeStatus, Preview};
 use ratatui::layout::Rect;
 
 /// A choice on a row, until saved.
@@ -41,6 +41,12 @@ pub(crate) struct Tree {
     pub came_from: Option<CameFrom>,
     /// Searches asked for so far; each one's answers carry its number.
     pub searches: u64,
+    /// What files hold, read for the pane and the viewer, by path (or why they couldn't be).
+    pub previews: BTreeMap<HomePath, Result<Preview, String>>,
+    /// Files asked for and not answered yet.
+    pub reading: BTreeSet<HomePath>,
+    /// A file `enter` was pressed on before it was read: the viewer opens once it is.
+    pub view_when_read: Option<HomePath>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +120,12 @@ pub(crate) struct TreeRow<'a> {
 }
 
 impl TreeRow<'_> {
+    /// A file (or a link) whose contents can be looked at: not one dotlens leaves out.
+    pub(crate) fn readable(&self) -> bool {
+        self.node.kind != NodeKind::Folder
+            && !matches!(self.node.status, NodeStatus::LeftOut { .. })
+    }
+
     /// A folder that can be gone into: left-out folders stay shut.
     pub(crate) fn opens(&self) -> bool {
         self.node.kind == NodeKind::Folder

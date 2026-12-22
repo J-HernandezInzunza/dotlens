@@ -18,7 +18,7 @@ use similar::{ChangeTag, TextDiff};
 /// Lines of unchanged text shown around each change.
 const CONTEXT_LINES: usize = 3;
 /// Git's binary check: a NUL byte in the first 8,000 bytes.
-const BINARY_CHECK_BYTES: usize = 8000;
+pub(crate) const BINARY_CHECK_BYTES: usize = 8000;
 
 /// Which way the change goes, so removed and added lines read the right way round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

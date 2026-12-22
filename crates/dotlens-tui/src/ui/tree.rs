@@ -1,7 +1,7 @@
 //! Draws the home tree: each row's name with what dotlens does with it at the right edge, and
 //! beside the rows, details on the selected one.
 
-use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, SEARCH_CAP};
+use dotlens_core::{HomePath, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -12,6 +12,7 @@ use super::{bold, fg, framed};
 use dotlens_core::view::Choice;
 
 use crate::app::{App, choice_word, tree_options};
+use crate::dialog::not_shown;
 use crate::layout::TreeAreas;
 use crate::pane::wrap;
 use crate::tree::TreeRow;
@@ -737,5 +738,38 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             .into_iter()
             .flat_map(|line| wrap(line, width as usize)),
     );
+    lines.extend(contents(app, row, width as usize));
     (title, lines)
+}
+
+/// The top of a file, under the details: as many lines as the pane has room for, cut at its
+/// edge; or why it isn't shown.
+fn contents(app: &App, row: TreeRow, width: usize) -> Vec<Line<'static>> {
+    let p = &app.palette;
+    let node = row.node;
+    if node.kind == NodeKind::Folder {
+        return Vec::new();
+    }
+    let preview = match &node.status {
+        NodeStatus::LeftOut { reason, .. } => Ok(Preview::LeftOut {
+            reason: reason.clone(),
+        }),
+        _ => match app.tree.as_ref().and_then(|t| t.previews.get(&node.path)) {
+            Some(preview) => preview.clone(),
+            None => return Vec::new(),
+        },
+    };
+    let mut lines = vec![Line::raw("")];
+    match &preview {
+        Ok(Preview::Text { lines: text }) => {
+            lines.push(Line::from(vec![
+                Span::styled("─ contents · ", fg(p.muted)),
+                Span::styled("enter", bold().fg(p.key)),
+                Span::styled(" shows it all ─", fg(p.muted)),
+            ]));
+            lines.extend(text.iter().map(|line| Line::raw(line.clone())));
+        }
+        other => lines.extend(wrap(Line::styled(not_shown(other), fg(p.muted)), width)),
+    }
+    lines
 }

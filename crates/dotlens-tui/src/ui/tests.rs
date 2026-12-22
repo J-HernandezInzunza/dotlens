@@ -759,3 +759,66 @@ fn a_script_short_of_room_drops_its_detail_whole() {
         assert!(row.contains("not tracked"), "at {width}: {row}");
     }
 }
+
+/// The details pane's lines for the row at `at`, its preview read.
+fn pane_for(at: &str) -> Vec<String> {
+    let mut app = crate::tree::tests::opened();
+    if let Some(folder) = fixture::path(at).parent() {
+        app.tree.as_mut().unwrap().select_path(&folder);
+        tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        crate::tree::tests::answer(&mut app);
+    }
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Char('.'));
+    app.tree.as_mut().unwrap().select_path(&fixture::path(at));
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    crate::tree::tests::answer(&mut app);
+    let (_, lines) = super::tree::details(&app, 40);
+    lines.iter().map(|l| l.to_string()).collect()
+}
+
+#[test]
+fn the_pane_shows_the_top_of_a_file() {
+    let lines = pane_for("~/.claude/settings.json");
+    let at = lines
+        .iter()
+        .position(|l| l.contains("contents · enter shows it all"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(lines[at + 1], "{");
+    assert_eq!(lines[at + 3], "  \"key\": \"****\"");
+}
+
+#[test]
+fn the_pane_says_why_a_file_isnt_shown() {
+    // Joined as the words read, across the pane's wrapping.
+    let said = |at: &str| pane_for(at).join(" ");
+    assert!(said("~/.zshrc.orig").contains("Not shown: it isn't text."));
+    assert!(
+        said("~/.gitconfig").contains("Not shown: 3125 KiB, over the 2048 KiB dotlens tracks.")
+    );
+    assert!(said("~/.claude/.credentials.json").contains("Not shown: dotlens leaves it out."));
+}
+
+#[test]
+fn the_viewer_at_100_by_30() {
+    let mut app = crate::tree::tests::opened();
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude"));
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+    crate::tree::tests::answer(&mut app);
+    app.tree
+        .as_mut()
+        .unwrap()
+        .select_path(&fixture::path("~/.claude/statusline.sh"));
+    app.update(crate::app::Msg::Resize {
+        width: 100,
+        height: 30,
+    });
+    crate::tree::tests::answer(&mut app);
+    tree_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}
