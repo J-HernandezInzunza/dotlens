@@ -29,6 +29,38 @@ use crate::state::Op;
 use crate::view::CaptureView;
 use crate::{Error, Result, git};
 
+/// A path to track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub path: HomePath,
+    pub profile: ProfileName,
+    /// All of a folder: not only its recipe's list, nor only what was picked in it. What the
+    /// built-in lists and its `ignore` list leave out stays out.
+    pub whole: bool,
+}
+
+impl Track {
+    pub fn new(path: HomePath, profile: ProfileName) -> Track {
+        Track {
+            path,
+            profile,
+            whole: false,
+        }
+    }
+
+    pub fn whole(path: HomePath, profile: ProfileName) -> Track {
+        Track {
+            whole: true,
+            ..Track::new(path, profile)
+        }
+    }
+
+    fn subject(&self, profile: &ProfileName) -> String {
+        let what = if self.whole { "all of " } else { "" };
+        format!("Track {what}{} in {profile}", self.path)
+    }
+}
+
 /// What [`Context::ignore`] committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoreOutcome {
@@ -251,27 +283,31 @@ impl Context {
     ///
     /// Commits only the manifest; [`Context::plan_track`] also captures, per the machine config.
     pub fn track(&mut self, target: &HomePath, profile: &ProfileName) -> Result<TrackOutcome> {
-        let plan = self.plan_track_with(target, profile, false)?;
+        let track = Track::new(target.clone(), profile.clone());
+        let plan = self.plan_track_with(&track, false)?;
         self.apply_track(plan)
     }
 
     /// What [`Context::track`] would change, and with `capture_on_track` the capture of the
     /// files it adds (new files at or under `target`). Reads only; refuses as `track` does.
     pub fn plan_track(&self, target: &HomePath, profile: &ProfileName) -> Result<TrackPlan> {
-        self.plan_track_with(target, profile, self.config.capture_on_track)
+        let track = Track::new(target.clone(), profile.clone());
+        self.plan_track_with(&track, self.config.capture_on_track)
     }
 
-    fn plan_track_with(
-        &self,
-        target: &HomePath,
-        profile: &ProfileName,
-        capture: bool,
-    ) -> Result<TrackPlan> {
+    /// [`Context::plan_track`], taking all of the folder `target`; see [`Track::whole`].
+    pub fn plan_track_whole(&self, target: &HomePath, profile: &ProfileName) -> Result<TrackPlan> {
+        let track = Track::whole(target.clone(), profile.clone());
+        self.plan_track_with(&track, self.config.capture_on_track)
+    }
+
+    fn plan_track_with(&self, track: &Track, capture: bool) -> Result<TrackPlan> {
         let head = self.head()?;
         let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
-        let change = self.change_for(&text, target, profile, true)?;
+        let change = self.change_for(&text, track, true)?;
+        let same_lists = change.text == text;
         let capture = if capture {
-            let (plan, mut view) = self.capture_after(&change.manifest, target)?;
+            let (plan, mut view) = self.capture_after(&change.manifest, &track.path)?;
             view.manifest = None;
             Some((plan, view))
         } else {
@@ -280,6 +316,13 @@ impl Context {
         let items = capture
             .as_ref()
             .map_or(&[] as &[CaptureItem], |(plan, _)| plan.items());
+        // Its lists take all of it already; what's left out of the capture is worth showing.
+        let left_out = capture
+            .as_ref()
+            .is_some_and(|(_, view)| !view.left_out.is_empty());
+        if track.whole && same_lists && items.is_empty() && !left_out {
+            return Err(Error::AlreadyTracked(track.path.clone()));
+        }
         let manifest = manifest_diff(&self.repo, &self.track_text(&change, items)?)?;
         Ok(TrackPlan {
             head,
@@ -291,11 +334,12 @@ impl Context {
 
     /// Several choices in one commit: tracks each of `tracks` as [`Context::track`] would (each
     /// building on the ones before), captures `picks` and, with `capture_on_track`, the new
-    /// files the tracks add, ignores `ignores` from now on, and stops tracking `untracks`: whole
+    /// files the tracks add (a folder tracked whole: its new files either way, since they wait
+    /// to be captured already), ignores `ignores` from now on, and stops tracking `untracks`: whole
     /// entries, or paths inside one. Reads only; apply the plan with [`Context::apply_capture`].
     pub fn plan_choices(
         &self,
-        tracks: &[(HomePath, ProfileName)],
+        tracks: &[Track],
         picks: &[Pick],
         ignores: &[HomePath],
         untracks: &[HomePath],
@@ -330,15 +374,25 @@ impl Context {
                 .retain(|repo_path| !still_tracked.contains(&repo_path.as_str()));
         }
         let mut all = picks.to_vec();
-        if self.config.capture_on_track {
+        // Files waiting in Capture before the save.
+        let waiting: Vec<String> = if tracks.iter().any(|track| track.whole) {
+            let new = self.status()?.files.into_iter();
+            new.filter(|file| file.state == State::Untracked)
+                .map(|file| file.repo_path)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.config.capture_on_track || !waiting.is_empty() {
             let added = status
                 .files
                 .iter()
                 .filter(|file| file.state == State::Untracked)
+                .filter(|file| self.config.capture_on_track || waiting.contains(&file.repo_path))
                 .filter(|file| {
                     tracks
                         .iter()
-                        .any(|(target, _)| *target == file.path || target.contains(&file.path))
+                        .any(|track| track.path == file.path || track.path.contains(&file.path))
                 })
                 .filter(|file| !picks.iter().any(|pick| pick.repo_path == file.repo_path))
                 .map(|file| Pick {
@@ -367,7 +421,7 @@ impl Context {
     /// what's worth knowing first, which reads them.
     pub(crate) fn after(
         &self,
-        tracks: &[(HomePath, ProfileName)],
+        tracks: &[Track],
         ignores: &[HomePath],
         untracks: &[HomePath],
         warn: bool,
@@ -402,10 +456,10 @@ impl Context {
             left_out.any(|ignore| ignore.contains(target))
         };
         let (exceptions, plain): (Vec<_>, Vec<_>) =
-            tracks.iter().partition(|(target, _)| under_ignore(target));
-        for (target, profile) in plain {
-            let covered = tracks.iter().any(|(folder, _)| folder.contains(target));
-            let change = match after.change_for(&text, target, profile, warn) {
+            tracks.iter().partition(|track| under_ignore(&track.path));
+        for track in plain {
+            let covered = tracks.iter().any(|t| t.path.contains(&track.path));
+            let change = match after.change_for(&text, track, warn) {
                 // A folder tracked in the same save takes it already.
                 Err(Error::AlreadyTracked(_)) if covered => continue,
                 change => change?,
@@ -439,8 +493,8 @@ impl Context {
                 removed: change.removed,
             });
         }
-        for (target, profile) in exceptions {
-            let change = after.change_for(&text, target, profile, warn)?;
+        for track in exceptions {
+            let change = after.change_for(&text, track, warn)?;
             text = change.text;
             after.manifest = change.manifest;
             subjects.push(change.subject);
@@ -456,10 +510,14 @@ impl Context {
         })
     }
 
-    /// The profile a track of `path` goes to when none is named: its tracked folder's, else
-    /// this machine's first.
+    /// The profile a track of `path` goes to when none is named: its own entry's or its tracked
+    /// folder's, else this machine's first.
     pub fn profile_for(&self, path: &HomePath) -> ProfileName {
-        self.entry_containing(path)
+        self.manifest
+            .entries
+            .iter()
+            .filter(|entry| self.config.profiles.contains(&entry.profile))
+            .find(|entry| entry.target == *path || entry.target.contains(path))
             .map_or_else(|| self.config.profiles[0].clone(), |e| e.profile.clone())
     }
 
@@ -590,13 +648,15 @@ impl Context {
     /// The manifest change tracking `target` makes; see [`Context::track`].
     /// `text` is the manifest's text as `self.manifest` stands; the change edits it. Without
     /// `warn` it carries no warnings, and doesn't read files to look for them.
-    fn change_for(
-        &self,
-        text: &str,
-        target: &HomePath,
-        profile: &ProfileName,
-        warn: bool,
-    ) -> Result<ManifestChange> {
+    fn change_for(&self, text: &str, track: &Track, warn: bool) -> Result<ManifestChange> {
+        let Track {
+            path: target,
+            profile,
+            whole,
+        } = track;
+        if *whole && let Some(change) = self.widen(text, track, warn)? {
+            return Ok(change);
+        }
         if let Some(entry) = self.entry_containing(target).cloned() {
             if &entry.profile != profile {
                 return Err(Error::InvalidMachineConfig {
@@ -609,7 +669,7 @@ impl Context {
                     }],
                 });
             }
-            return self.opt_in(text, entry, target, warn);
+            return self.opt_in(text, entry, track, warn);
         }
         if !self.config.profiles.contains(profile) {
             return Err(Error::ProfileNotChosen(profile.clone()));
@@ -627,17 +687,19 @@ impl Context {
             return self.folder_change(text, &folder, target, is_dir, profile, warn);
         }
         let recipe = recipe_for(target).filter(|_| is_dir);
+        // All of it: the recipe's list doesn't apply, what it ignores still does.
+        let listed = recipe.filter(|_| !*whole);
         let entry = Entry {
             profile: profile.clone(),
             target: target.clone(),
             target_linux: recipe
                 .and_then(|r| r.target_linux.as_ref())
                 .and_then(|linux| HomePath::try_from(format!("~/{linux}")).ok()),
-            recipe: recipe.map(|r| RecipePin {
+            recipe: listed.map(|r| RecipePin {
                 name: r.name.clone(),
                 version: r.version,
             }),
-            include: recipe.map(|r| r.include.clone()).unwrap_or_default(),
+            include: listed.map(|r| r.include.clone()).unwrap_or_default(),
             added: Vec::new(),
             ignore: recipe.map(|r| r.ignore.clone()).unwrap_or_default(),
         };
@@ -670,11 +732,93 @@ impl Context {
             entry,
             manifest,
             text,
-            subject: format!("Track {target} in {profile}"),
+            subject: track.subject(profile),
             warnings,
             added: None,
             available,
         })
+    }
+
+    /// Takes all of a folder that's an entry already: its picks or its recipe's list go, and
+    /// the recipe with them; what its `ignore` list leaves out stays out. `None` when `track`
+    /// isn't such a folder. The text is unchanged when the lists take all of it already.
+    fn widen(&self, text: &str, track: &Track, warn: bool) -> Result<Option<ManifestChange>> {
+        let home = &self.env.home;
+        let is_entry =
+            |entry: &&Entry| entry.target == track.path && entry.profile == track.profile;
+        let Some(entry) = self.manifest.entries.iter().find(is_entry) else {
+            return Ok(None);
+        };
+        if !track.path.under(home).is_dir() {
+            return Ok(None);
+        }
+        let updated = Entry {
+            recipe: None,
+            include: Vec::new(),
+            added: Vec::new(),
+            ..entry.clone()
+        };
+        let warnings = if warn {
+            let rules = Rules::for_entry(&updated, home, true)?;
+            self.new_warnings(self.track_warnings(&updated, &rules)?, &updated)
+        } else {
+            Vec::new()
+        };
+        let text = if updated == *entry {
+            text.to_string()
+        } else {
+            edited_text(&Manifest::path(&self.repo), text, |doc| {
+                let table = entry_table(doc, &entry.profile, &entry.target)?;
+                table.remove("recipe");
+                set_list(table, "include", &updated.include);
+                set_list(table, "added", &updated.added);
+                set_list(table, "ignore", &updated.ignore);
+                show_lists(table);
+                Ok(())
+            })?
+        };
+        let mut manifest = self.manifest.clone();
+        for slot in &mut manifest.entries {
+            if slot.profile == entry.profile && slot.target == entry.target {
+                *slot = updated.clone();
+            }
+        }
+        Ok(Some(ManifestChange {
+            subject: track.subject(&entry.profile),
+            entry: updated,
+            manifest,
+            text,
+            warnings,
+            added: None,
+            available: Vec::new(),
+        }))
+    }
+
+    /// `warnings` without what `entry` tracks already: it was told then.
+    fn new_warnings(&self, warnings: Vec<TrackWarning>, entry: &Entry) -> Vec<TrackWarning> {
+        let new = |path: &HomePath| {
+            let snapshot = self.repo.join(entry.profile.as_str()).join(path.relative());
+            fs::symlink_metadata(snapshot).is_err()
+        };
+        let mut kept = Vec::new();
+        for mut warning in warnings {
+            let any = match &mut warning {
+                TrackWarning::Scripts { scripts, .. } => {
+                    scripts.retain(new);
+                    !scripts.is_empty()
+                }
+                TrackWarning::HiddenNames { files, .. } => {
+                    files.retain(|(file, _)| new(file));
+                    !files.is_empty()
+                }
+                TrackWarning::MixedFile { path, .. }
+                | TrackWarning::LinkOutsideHome { path, .. } => new(path),
+            };
+            if any {
+                kept.push(warning);
+            }
+        }
+        kept
     }
 
     /// The folder that becomes an entry when `path`, outside every tracked folder, is tracked:
@@ -793,14 +937,16 @@ impl Context {
     /// Tracks `path` inside `entry`'s folder: takes back an ignore written for exactly it, and
     /// when the entry has an allowlist, adds it to the entry's `added` list. Refuses, changing
     /// nothing, a path that's missing, denied by the built-in lists, already tracked, or still
-    /// left out by a broader ignore pattern.
+    /// left out by a broader ignore pattern. All of a folder with some of it tracked isn't
+    /// "already tracked"; the text is unchanged when the lists take the rest already.
     fn opt_in(
         &self,
         text: &str,
         entry: Entry,
-        path: &HomePath,
+        track: &Track,
         warn: bool,
     ) -> Result<ManifestChange> {
+        let path = &track.path;
         let home = &self.env.home;
         let live = path.under(home);
         let is_dir = match fs::symlink_metadata(&live) {
@@ -826,7 +972,7 @@ impl Context {
         let included = rules.includes_path(&live, is_dir) || entry.added.contains(&pattern);
         // Judged by what a scan tracks under the path: a pattern like `skills/**` leaves every
         // file inside out without matching the folder itself.
-        if included && self.tracks_under(&entry, path)? {
+        if !(track.whole && is_dir) && included && self.tracks_under(&entry, path)? {
             return Err(Error::AlreadyTracked(path.clone()));
         }
 
@@ -857,7 +1003,7 @@ impl Context {
         }
         let new_rules = Rules::for_entry(&updated, home, true)?;
 
-        let warnings = if warn {
+        let mut warnings: Vec<TrackWarning> = if warn {
             self.track_warnings(&updated, &new_rules)?
                 .into_iter()
                 .filter_map(|warning| scoped(warning, path))
@@ -865,14 +1011,21 @@ impl Context {
         } else {
             Vec::new()
         };
-        let text = edited_text(&Manifest::path(&self.repo), text, |doc| {
-            let table = entry_table(doc, &entry.profile, &entry.target)?;
-            set_list(table, "include", &updated.include);
-            set_list(table, "added", &updated.added);
-            set_list(table, "ignore", &updated.ignore);
-            show_lists(table);
-            Ok(())
-        })?;
+        if track.whole {
+            warnings = self.new_warnings(warnings, &updated);
+        }
+        let text = if updated == entry {
+            text.to_string()
+        } else {
+            edited_text(&Manifest::path(&self.repo), text, |doc| {
+                let table = entry_table(doc, &entry.profile, &entry.target)?;
+                set_list(table, "include", &updated.include);
+                set_list(table, "added", &updated.added);
+                set_list(table, "ignore", &updated.ignore);
+                show_lists(table);
+                Ok(())
+            })?
+        };
         let mut manifest = self.manifest.clone();
         for slot in &mut manifest.entries {
             if slot.profile == entry.profile && slot.target == entry.target {
@@ -881,7 +1034,7 @@ impl Context {
         }
         let available = self.available(&updated);
         Ok(ManifestChange {
-            subject: format!("Track {path} in {}", entry.profile),
+            subject: track.subject(&entry.profile),
             entry: updated,
             manifest,
             text,
@@ -1000,12 +1153,15 @@ impl Context {
         let manifest_path = Manifest::path(&self.repo);
 
         // Files picked one by one stand in `include`; a recipe's list there is the recipe's.
-        let picked = |pattern: &String| {
-            entry.recipe.is_none() && pattern.trim_start_matches('/') == opted_in
+        // A folder takes the ones in it along.
+        let at_or_in = |pattern: &str| {
+            pattern == opted_in || (is_dir && pattern.starts_with(opted_in.as_str()))
         };
+        let picked =
+            |pattern: &String| entry.recipe.is_none() && at_or_in(pattern.trim_start_matches('/'));
         let mut updated = entry.clone();
         updated.include.retain(|p| !picked(p));
-        updated.added.retain(|p| *p != opted_in);
+        updated.added.retain(|p| !at_or_in(p));
         let dropped = updated != entry;
         if dropped && updated.include.is_empty() && !entry.include.is_empty() {
             // An entry with no picks would take the whole folder: the last one takes it along.
@@ -1021,8 +1177,10 @@ impl Context {
             });
         }
         let live = path.under(&self.env.home);
-        // An exception for exactly this path is taken back first; that may be enough.
-        updated.ignore.retain(|p| *p != format!("!/{opted_in}"));
+        // An exception for this path, or for one in it, is taken back first; that may be enough.
+        updated
+            .ignore
+            .retain(|p| !p.strip_prefix("!/").is_some_and(at_or_in));
         let rules = Rules::for_entry(&updated, &self.env.home, true)?;
         let pattern = format!("/{opted_in}");
         // A pick dropped is out already, unless another one covers it.
@@ -1914,7 +2072,7 @@ include = ["settings.json", "old.json"]
 
         let planned = ctx
             .plan_choices(
-                &[(home("~/.pi/agent/themes"), profile("base"))],
+                &[Track::new(home("~/.pi/agent/themes"), profile("base"))],
                 &[pick_track("base/.config/app/new.conf")],
                 &[home("~/.config/app/skip.conf")],
                 &[],
@@ -1984,7 +2142,7 @@ include = ["settings.json", "old.json"]
 
         let planned = ctx
             .plan_choices(
-                &[(home("~/.pi/agent/themes"), profile("base"))],
+                &[Track::new(home("~/.pi/agent/themes"), profile("base"))],
                 &[],
                 &[],
                 &[home("~/.config/app")],
@@ -2160,7 +2318,10 @@ include = ["settings.json", "old.json"]
 
         let planned = ctx
             .plan_choices(
-                &[(home("~/.config/ghostty/themes/dusk"), profile("base"))],
+                &[Track::new(
+                    home("~/.config/ghostty/themes/dusk"),
+                    profile("base"),
+                )],
                 &[],
                 &[],
                 &[home("~/.config/ghostty/themes")],
@@ -2202,7 +2363,10 @@ include = ["settings.json", "old.json"]
 
         let planned = ctx
             .plan_choices(
-                &[(home("~/.config/app/sub/keep.conf"), profile("base"))],
+                &[Track::new(
+                    home("~/.config/app/sub/keep.conf"),
+                    profile("base"),
+                )],
                 &[],
                 &[home("~/.config/app/sub")],
                 &[],
@@ -2240,7 +2404,10 @@ include = ["settings.json", "old.json"]
 
         let planned = ctx
             .plan_choices(
-                &[(home("~/.config/app/sub/keep.conf"), profile("base"))],
+                &[Track::new(
+                    home("~/.config/app/sub/keep.conf"),
+                    profile("base"),
+                )],
                 &[],
                 &[home("~/.config/app/sub")],
                 &[],
@@ -2285,8 +2452,8 @@ include = ["settings.json", "old.json"]
         let planned = ctx
             .plan_choices(
                 &[
-                    (home("~/.tool"), profile("base")),
-                    (home("~/.tool/a"), profile("base")),
+                    Track::new(home("~/.tool"), profile("base")),
+                    Track::new(home("~/.tool/a"), profile("base")),
                 ],
                 &[],
                 &[],
@@ -2307,8 +2474,8 @@ include = ["settings.json", "old.json"]
         let planned = ctx
             .plan_choices(
                 &[
-                    (home("~/.pi/agent/themes"), profile("base")),
-                    (home("~/.pi/agent/skills"), profile("base")),
+                    Track::new(home("~/.pi/agent/themes"), profile("base")),
+                    Track::new(home("~/.pi/agent/skills"), profile("base")),
                 ],
                 &[],
                 &[],
@@ -2335,7 +2502,7 @@ include = ["settings.json", "old.json"]
 
         let planned = ctx
             .plan_choices(
-                &[(home("~/.pi/agent/themes"), profile("base"))],
+                &[Track::new(home("~/.pi/agent/themes"), profile("base"))],
                 &[pick_track("base/.config/app/new.conf")],
                 &[],
                 &[],
@@ -3134,5 +3301,247 @@ ignore = ["cache/", "/scratch.json", "!/cache/keep.json"]
             entry.ignore,
             ["state/", "/scratch.json", "!/cache/keep.json"]
         );
+    }
+
+    /// Tracks all of `target`, capturing what it adds; what was captured.
+    fn track_whole(f: &Fixture, target: &str) -> Result<Vec<String>> {
+        let mut ctx = ctx(f);
+        let profile = ctx.profile_for(&home(target));
+        let plan = ctx.plan_track_whole(&home(target), &profile)?;
+        Ok(ctx.apply_track(plan)?.captured)
+    }
+
+    fn entry_of(f: &Fixture, target: &str) -> Entry {
+        let manifest = Manifest::load(&f.repo).unwrap();
+        let found = manifest
+            .entries
+            .into_iter()
+            .find(|e| e.target == home(target));
+        found.unwrap_or_else(|| panic!("no entry for {target}"))
+    }
+
+    fn claude() -> Fixture {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        for path in [
+            "CLAUDE.md",
+            "commands/c.md",
+            "other.json",
+            "skills/synced/s.md",
+        ] {
+            f.live(&format!(".claude/{path}"), "x");
+        }
+        f
+    }
+
+    #[test]
+    fn all_of_a_recipes_folder_is_tracked_without_the_recipe_but_with_its_ignores() {
+        let f = claude();
+        assert_eq!(
+            track_whole(&f, "~/.claude").unwrap(),
+            [
+                "base/.claude/CLAUDE.md",
+                "base/.claude/commands/c.md",
+                "base/.claude/other.json"
+            ]
+        );
+        let entry = entry_of(&f, "~/.claude");
+        assert_eq!(entry.recipe, None);
+        assert_eq!(entry.include, Vec::<String>::new());
+        assert_eq!(entry.ignore, ["skills/synced/"]);
+        let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            subject.trim(),
+            "Track all of ~/.claude in base and capture 3 files"
+        );
+    }
+
+    #[test]
+    fn the_rest_of_a_folder_tracked_with_its_recipe_drops_the_recipe() {
+        let f = claude();
+        let mut c = ctx(&f);
+        let plan = c.plan_track(&home("~/.claude"), &profile("base")).unwrap();
+        c.apply_track(plan).unwrap();
+        c.ignore(&home("~/.claude/commands")).unwrap();
+        assert_eq!(
+            track_whole(&f, "~/.claude").unwrap(),
+            ["base/.claude/other.json"],
+            "what's tracked stays as it is, what's ignored stays out"
+        );
+        let entry = entry_of(&f, "~/.claude");
+        assert_eq!((entry.recipe, entry.include), (None, Vec::new()));
+        assert_eq!(entry.ignore, ["skills/synced/", "/commands/"]);
+        let text = entry_text(&f, "~/.claude");
+        assert!(!text.contains("recipe"), "{text}");
+        assert!(!text.contains("added"), "{text}");
+    }
+
+    #[test]
+    fn the_rest_of_a_folder_with_picks_takes_the_whole_folder() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        for path in [
+            ".tool/config",
+            ".tool/deep/one",
+            ".tool/deep/two",
+            ".tool/other",
+        ] {
+            f.live(path, "x");
+        }
+        for pick in ["~/.tool/config", "~/.tool/deep/one"] {
+            let mut c = ctx(&f);
+            let plan = c.plan_track(&home(pick), &profile("base")).unwrap();
+            c.apply_track(plan).unwrap();
+        }
+        assert_eq!(
+            track_whole(&f, "~/.tool/deep").unwrap(),
+            ["base/.tool/deep/two"]
+        );
+        assert_eq!(
+            entry_of(&f, "~/.tool").include,
+            ["config", "deep/one", "deep/"]
+        );
+        assert_eq!(track_whole(&f, "~/.tool").unwrap(), ["base/.tool/other"]);
+        assert_eq!(entry_of(&f, "~/.tool").include, Vec::<String>::new());
+        assert!(
+            matches!(track_whole(&f, "~/.tool"), Err(Error::AlreadyTracked(_))),
+            "nothing left to track"
+        );
+    }
+
+    #[test]
+    fn the_rest_of_a_folder_tracked_whole_is_its_new_files() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        f.live(".tool/a", "x");
+        track_whole(&f, "~/.tool").unwrap();
+        let before = entry_text(&f, "~/.tool");
+        f.live(".tool/sub/new", "x");
+        assert_eq!(track_whole(&f, "~/.tool").unwrap(), ["base/.tool/sub/new"]);
+        assert_eq!(entry_text(&f, "~/.tool"), before, "nothing to change there");
+        f.live(".tool/sub/newer", "x");
+        assert_eq!(
+            track_whole(&f, "~/.tool/sub").unwrap(),
+            ["base/.tool/sub/newer"]
+        );
+        assert_eq!(entry_text(&f, "~/.tool"), before);
+    }
+
+    #[test]
+    fn new_files_of_a_folder_chosen_whole_are_captured_whatever_capture_on_track_says() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        f.live(".tool/a", "x");
+        track_whole(&f, "~/.tool").unwrap();
+        f.live(".tool/new", "x");
+        let mut ctx = ctx(&f);
+        ctx.config.capture_on_track = false;
+        let planned = ctx
+            .plan_choices(
+                &[Track::whole(home("~/.tool"), profile("base"))],
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            planned.view.items.len(),
+            1,
+            "it waits in Capture already: saving is what captures it"
+        );
+        ctx.apply_capture(planned.plan).unwrap();
+    }
+
+    #[test]
+    fn a_folder_ignored_but_for_one_file_can_be_tracked_whole_or_stopped() {
+        let manifest = "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\nignore = [\"/keep/\", \"!/keep/one\"]\n";
+        let fixture = || {
+            let f = Fixture::new(manifest, &["base"]);
+            f.live(".tool/a", "x").live(".tool/keep/one", "x");
+            f.live(".tool/keep/two", "x");
+            f.snapshot("base/.tool/a", "x")
+                .snapshot("base/.tool/keep/one", "x");
+            f
+        };
+        let f = fixture();
+        assert_eq!(
+            track_whole(&f, "~/.tool/keep").unwrap(),
+            ["base/.tool/keep/two"]
+        );
+        let f = fixture();
+        let stopped = ctx(&f).ignore(&home("~/.tool/keep")).unwrap();
+        assert_eq!(stopped.removed, [home("~/.tool/keep/one")]);
+        assert_eq!(entry_of(&f, "~/.tool").ignore, ["/keep/"]);
+        assert!(!f.status().contains_key(".tool/keep/one"));
+    }
+
+    #[test]
+    fn stopping_a_folder_drops_the_picks_in_it() {
+        let picked = |include: &str| {
+            let f = Fixture::new(
+                &format!(
+                    "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\ninclude = {include}\n"
+                ),
+                &["base"],
+            );
+            for path in ["config", "deep/one", "deep/two"] {
+                f.live(&format!(".tool/{path}"), "x")
+                    .snapshot(&format!("base/.tool/{path}"), "x");
+            }
+            f
+        };
+        let f = picked("[\"config\", \"deep/one\", \"deep/\"]");
+        ctx(&f).ignore(&home("~/.tool/deep")).unwrap();
+        let entry = entry_of(&f, "~/.tool");
+        assert_eq!(
+            (entry.include, entry.ignore),
+            (vec!["config".into()], vec![])
+        );
+
+        let f = picked("[\"deep/one\"]");
+        ctx(&f).ignore(&home("~/.tool/deep")).unwrap();
+        let manifest = Manifest::load(&f.repo).unwrap();
+        assert_eq!(
+            manifest.entries,
+            [],
+            "the last pick takes the entry with it"
+        );
+    }
+
+    #[test]
+    fn tracking_the_rest_warns_only_about_what_it_adds() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        f.live(".tool/old.sh", "x").live(".tool/new.sh", "x");
+        let mut c = ctx(&f);
+        let plan = c
+            .plan_track(&home("~/.tool/old.sh"), &profile("base"))
+            .unwrap();
+        c.apply_track(plan).unwrap();
+        let plan = c
+            .plan_track_whole(&home("~/.tool"), &profile("base"))
+            .unwrap();
+        assert_eq!(
+            plan.warnings(),
+            [TrackWarning::Scripts {
+                path: home("~/.tool"),
+                scripts: vec![home("~/.tool/new.sh")]
+            }]
+        );
+    }
+
+    #[test]
+    fn the_profile_of_a_tracked_folder_is_its_own() {
+        let f = Fixture::new(
+            "version = 1\n[profiles.base]\n[profiles.work]\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.tool\"\ninclude = [\"a\"]\n",
+            &["base", "work"],
+        );
+        f.live(".tool/a", "x").snapshot("work/.tool/a", "x");
+        f.live(".tool/b", "x");
+        assert_eq!(ctx(&f).profile_for(&home("~/.tool")), profile("work"));
+        assert_eq!(track_whole(&f, "~/.tool").unwrap(), ["work/.tool/b"]);
+    }
+
+    #[test]
+    fn a_folder_holding_others_tracked_on_their_own_cant_be_tracked_whole() {
+        let f = pi_tracked();
+        f.live(".pi/other", "x");
+        let err = track_whole(&f, "~/.pi").unwrap_err();
+        assert!(matches!(err, Error::InvalidManifest { .. }), "{err:?}");
     }
 }

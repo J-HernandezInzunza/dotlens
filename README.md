@@ -116,7 +116,7 @@ Everything the view does is also a command, for scripts and for a quick look:
 | `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
 | `dotlens apply [paths]` | Write the data repo's changes onto this machine, after a backup |
 | `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull fast-forwards, and `pull --rebase` puts this machine's commits after the remote's when both moved on |
-| `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only) |
+| `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only). `--all` takes all of a folder: more than its recipe's files, or the rest of one that's partly tracked |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
 | `dotlens untrack <path>` | Stop tracking a whole file or folder: its copies leave the repo, the files here stay |
 | `dotlens undo` | Put back what the last apply or merge replaced (`--list` shows the backups) |
@@ -180,7 +180,8 @@ get a recipe: a short list of the config files worth sharing. Recipes start smal
 `~/.claude` takes `CLAUDE.md`, `settings.json` and `keybindings.json`,
 and never `.credentials.json`, `projects/` or `history.jsonl`. Then it lists the folders you
 could add, such as `skills/` or `agents/`. Add one with `dotlens track ~/.claude/skills`; take it
-back with `dotlens ignore`.
+back with `dotlens ignore`. `dotlens track ~/.claude --all` takes the whole folder instead, without
+the recipe: new files in it then wait in Capture.
 
 `dotlens rules claude` shows a recipe in full, and `dotlens rules` shows the lists every folder gets
 (secrets, logs, caches, `node_modules/`, state files).

@@ -346,6 +346,7 @@ fn node(
         NodeStatus::Ignored => Membership::Ignored,
         NodeStatus::LeftOut { .. } | NodeStatus::NotTracked => Membership::Outside,
     };
+    let rest = status == NodeStatus::HasTracked && membership == Membership::Entry;
     Node {
         path: path(path_),
         kind,
@@ -359,6 +360,7 @@ fn node(
         script: false,
         too_large: None,
         link_to: None,
+        rest,
     }
 }
 
@@ -498,7 +500,9 @@ pub(crate) fn outcome(choices: &PathChoices, node: &Node) -> Option<Outcome> {
     match node.status {
         NodeStatus::LeftOut { .. } => None,
         _ if choices.ignores.contains(&node.path) => Some(Outcome::Ignore),
-        _ if holds(&choices.tracks) => (!tracked).then_some(Outcome::Track),
+        _ if holds(&choices.tracks) || holds(&choices.wholes) => {
+            (!tracked).then_some(Outcome::Track)
+        }
         _ if holds(&choices.untracks) || (tracked && holds(&choices.ignores)) => {
             Some(Outcome::StopTracking)
         }

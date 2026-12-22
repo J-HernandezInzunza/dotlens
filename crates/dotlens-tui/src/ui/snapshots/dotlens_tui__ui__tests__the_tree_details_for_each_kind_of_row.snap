@@ -29,7 +29,8 @@ is.
   commands/                  recommended
 
 [~/.config/]
-
+Holds folders tracked on their own.
+Choose inside it.
 
 [~/.gitconfig]
 Tracked.

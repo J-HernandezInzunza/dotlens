@@ -43,7 +43,7 @@ pub use error::{Error, Problem, Result};
 pub use git::RepoState;
 pub use listing::{
     Found, Inside, Lister, Listing, Membership, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP,
-    SearchEnd, TooLarge,
+    SearchEnd, Takes, TooLarge,
 };
 pub use machine::{MachineConfig, MachineName, RepoPath, Theme};
 pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
@@ -57,7 +57,8 @@ pub use setup::{clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, Fetcher, PullOutcome, PushFinding, PushPlan};
 pub use track::{
-    ChoicesPlan, IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning, UntrackPlan,
+    ChoicesPlan, IgnoreOutcome, RecipeOffer, Track, TrackOutcome, TrackPlan, TrackWarning,
+    UntrackPlan,
 };
 pub use view::{
     CaptureEntry, CaptureView, Elsewhere, Header, Inventory, LastCapture, LeftOutEntry, MergeEntry,

@@ -1,7 +1,9 @@
 //! Draws the home tree: each row's name with what dotlens does with it at the right edge, and
 //! beside the rows, details on the selected one.
 
-use dotlens_core::{HomePath, Inside, Node, NodeKind, NodeStatus, Outcome, Preview, SEARCH_CAP};
+use dotlens_core::{
+    HomePath, Inside, Node, NodeKind, NodeStatus, Outcome, Preview, SEARCH_CAP, Takes,
+};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -9,12 +11,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use super::{bold, fg, framed};
-use crate::app::{App, too_large_said};
+use crate::app::{App, choice_word, holds_own, too_large_said};
 use crate::dialog::not_shown;
 use crate::layout::TreeAreas;
 use crate::pane::wrap;
 use crate::tree::TreeRow;
-use crate::tree::{Filter, Tree};
+use crate::tree::{Filter, Tree, TreeChoice};
 
 pub(crate) fn draw(app: &App, buf: &mut Buffer, areas: TreeAreas) {
     let p = &app.palette;
@@ -390,6 +392,20 @@ fn chosen(app: &App, node: &Node) -> Option<Chosen> {
     Some(Chosen::With(folder.clone(), outcome))
 }
 
+/// The row's own choice.
+fn own_choice(app: &App, node: &Node) -> Option<TreeChoice> {
+    app.tree.as_ref()?.marks.get(&node.path).copied()
+}
+
+/// What the folder's own choice adds, or tracking it would: some of what's in it.
+fn takes<'a>(app: &App, folder: &Node, inside: Option<&'a Inside>) -> Option<&'a Takes> {
+    let inside = inside?;
+    match own_choice(app, folder) {
+        Some(TreeChoice::Whole) => inside.whole.as_ref(),
+        _ => inside.takes.as_ref(),
+    }
+}
+
 /// Paths chosen inside a folder, one by one.
 fn chosen_inside(app: &App, folder: &HomePath) -> Vec<(HomePath, Outcome)> {
     let Some(tree) = &app.tree else {
@@ -424,12 +440,13 @@ pub(crate) fn words(app: &App, node: &Node) -> Vec<(String, Color)> {
     }
     words.extend(labels(app, node));
     if let Some(chosen) = chosen(app, node) {
-        let then = match chosen.outcome() {
-            Outcome::Track => "→ track",
-            Outcome::Ignore => "→ ignore",
-            Outcome::StopTracking => "→ stop tracking",
+        let then = match (own_choice(app, node), chosen.outcome()) {
+            (Some(choice), _) => choice_word(node, choice),
+            (None, Outcome::Track) => "track",
+            (None, Outcome::Ignore) => "ignore",
+            (None, Outcome::StopTracking) => "stop tracking",
         };
-        words.push((then.into(), p.mark));
+        words.push((format!("→ {then}"), p.mark));
         return words;
     }
     let (outcome, color) = match &node.status {
@@ -686,6 +703,16 @@ fn items(app: &App, folder: &Node, inside: Option<&Inside>) -> Vec<Item> {
 
     let chosen_here = chosen_inside(app, &folder.path);
     let is_chosen = |node: &Node| chosen_here.iter().any(|(path, _)| *path == node.path);
+    // What a choice further in says about it stands there instead.
+    let taken = || {
+        let takes = takes(app, folder, inside);
+        let nodes = takes.into_iter().flat_map(|takes| &takes.nodes);
+        nodes.filter(|node| {
+            let decided =
+                |(path, _): &(HomePath, Outcome)| *path == node.path || path.contains(&node.path);
+            !chosen_here.iter().any(decided)
+        })
+    };
     let mut items: Vec<Item> = chosen_here
         .iter()
         .map(|(path, outcome)| match known(path) {
@@ -708,12 +735,7 @@ fn items(app: &App, folder: &Node, inside: Option<&Inside>) -> Vec<Item> {
     let rest = || inside.nodes.iter().filter(|node| !is_chosen(node));
     match own {
         Some(Outcome::Track) => {
-            let takes = inside
-                .takes
-                .iter()
-                .flatten()
-                .filter(|node| !is_chosen(node));
-            items.extend(takes.map(|node| item(node, Some(Outcome::Track))));
+            items.extend(taken().map(|node| item(node, Some(Outcome::Track))));
             return items;
         }
         Some(Outcome::StopTracking) => {
@@ -727,12 +749,7 @@ fn items(app: &App, folder: &Node, inside: Option<&Inside>) -> Vec<Item> {
     match folder.status {
         NodeStatus::Tracked | NodeStatus::Ignored | NodeStatus::LeftOut { .. } => return items,
         NodeStatus::NotTracked if folder.recipe.is_some() => {
-            let takes = inside
-                .takes
-                .iter()
-                .flatten()
-                .filter(|node| !is_chosen(node));
-            items.extend(takes.map(|node| item(node, None)));
+            items.extend(taken().map(|node| item(node, None)));
             return items;
         }
         _ => {}
@@ -782,7 +799,8 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
         .and_then(|tree| tree.insides.get(&node.path))
         .and_then(Option::as_ref);
     // Only some of what's in it: listed below.
-    let takes = inside.and_then(|inside| inside.takes.as_ref());
+    let takes = takes(app, node, inside);
+    let holds = app.tree.as_ref().and_then(|tree| holds_own(tree, node));
     let what = if is_folder { "folder" } else { "file" };
 
     // A fact, then what goes with it, quieter.
@@ -791,11 +809,8 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             let folder = folder.relative().rsplit('/').next().unwrap_or_default();
             (format!("Chosen with {folder}/."), None)
         }
-        (Some(Chosen::Own(Outcome::Track)), _) if is_folder && takes.is_some() => {
-            ("Saving tracks:".into(), None)
-        }
         (Some(Chosen::Own(Outcome::Track)), _) if is_folder => {
-            ("Saving tracks every file in this folder.".into(), None)
+            saving_tracks(app, node, takes.map(|takes| takes.files))
         }
         (Some(Chosen::Own(Outcome::Track)), status) => (
             "Saving tracks this file.".into(),
@@ -816,6 +831,11 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             "Saving stops tracking this file on every machine.".into(),
             Some("Each keeps its own copy.".into()),
         ),
+        // Before any other: the row looks like ones that can be chosen.
+        (None, _) if let Some(what) = holds => (
+            format!("Holds {what} tracked on their own."),
+            Some("Choose inside it.".into()),
+        ),
         (None, NodeStatus::Tracked) if is_folder => {
             ("Tracked: every file in this folder.".into(), None)
         }
@@ -827,7 +847,7 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
         (None, NodeStatus::LeftOut { .. }) => ("dotlens never tracks this.".into(), None),
         (None, NodeStatus::NotTracked) => match (node.too_large, takes) {
             (Some(too_large), _) => (too_large_said(too_large), None),
-            (None, Some(takes)) if node.recipe.is_some() && !takes.is_empty() => {
+            (None, Some(takes)) if node.recipe.is_some() && !takes.nodes.is_empty() => {
                 ("Not tracked. Tracking it takes:".into(), None)
             }
             _ => ("Not tracked.".into(), about(node)),
@@ -853,6 +873,30 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
     }
     lines.extend(contents(app, row, width as usize));
     (title, lines)
+}
+
+/// What saving a folder chosen to track does, before the list of what it adds: `files` of them,
+/// or every file in it (`None`).
+fn saving_tracks(app: &App, folder: &Node, files: Option<usize>) -> (String, Option<String>) {
+    let Some(files) = files else {
+        return ("Saving tracks every file in this folder.".into(), None);
+    };
+    // The choices inside it change the count; the save review has the real one.
+    if !chosen_inside(app, &folder.path).is_empty() {
+        return ("Saving tracks:".into(), None);
+    }
+    if files == 0 {
+        return (
+            "Saving tracks its recommended files.".into(),
+            Some("None are here yet.".into()),
+        );
+    }
+    let more = match folder.status {
+        NodeStatus::HasTracked => "more ",
+        _ => "",
+    };
+    let noun = if files == 1 { "file" } else { "files" };
+    (format!("Saving tracks {files} {more}{noun}:"), None)
 }
 
 /// What a file is, when that matters for sharing it.

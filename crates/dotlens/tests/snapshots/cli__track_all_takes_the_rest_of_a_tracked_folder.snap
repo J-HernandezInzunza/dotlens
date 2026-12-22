@@ -1,0 +1,23 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Tracking ~/.config/ghostty in base.
+  Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
+
+Capture into the data repo:
+
+  ~/.config/ghostty/themes/dusk  new
+    @@ -0,0 +1 @@
+    +bg = 0
+
+In the data repo's dotlens.toml:
+    @@ -5,5 +5,5 @@
+     [[entry]]
+     profile = "base"
+     target = "~/.config/ghostty"
+    -include = ["config"]
+    +include = [] # empty: everything in the folder
+     ignore = []
+
+Tracked ~/.config/ghostty and captured 1 file.

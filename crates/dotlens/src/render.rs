@@ -98,6 +98,9 @@ pub(crate) fn diff(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> 
 
 /// The change to `dotlens.toml`, under its own heading.
 pub(crate) fn manifest(out: &mut dyn Write, diff: &FileDiff) -> std::io::Result<()> {
+    if diff.hunks.is_empty() {
+        return Ok(());
+    }
     writeln!(out, "\nIn the data repo's dotlens.toml:")?;
     self::diff(out, diff)
 }
