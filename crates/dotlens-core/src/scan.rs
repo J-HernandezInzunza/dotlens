@@ -542,6 +542,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn what_claude_writes_at_the_top_of_its_folder_is_left_out() {
+        let home = Home::new();
+        home.put_all(&[
+            ".claude/.last-cleanup",
+            ".claude/.last-update-result.json",
+            ".claude/daemon-auth-cooldown",
+            ".claude/daemon-auth-status.json",
+            ".claude/gh-pr-status-cache.json",
+            ".claude/remote-settings.json",
+            ".claude/remote-settings.json.synced-at",
+            // The user's own, by the same names further in or close to them.
+            ".claude/.gitignore",
+            ".claude/keybindings.json",
+            ".claude/skills/s/daemon-auth-notes.md",
+        ]);
+
+        assert_eq!(
+            home.paths(&entry("~/.claude")),
+            [
+                ".claude/.gitignore",
+                ".claude/keybindings.json",
+                ".claude/skills/s/daemon-auth-notes.md",
+            ]
+        );
+    }
+
     // Tracking a subfolder still gets its tool's rules, and a target inside a denied folder
     // yields nothing.
     #[test]
