@@ -54,6 +54,9 @@ pub enum Error {
     #[error("can't run git at `{path}`; dotlens needs git installed")]
     GitNotFound { path: PathBuf, source: io::Error },
 
+    #[error("can't run git at `{path}`")]
+    GitNotStarted { path: PathBuf, source: io::Error },
+
     #[error("`git {args}` failed: {stderr}")]
     Git { args: String, stderr: String },
 
