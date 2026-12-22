@@ -1,9 +1,8 @@
-//! Draws the `App` into a frame: header, the four panels, the right pane, the notice line and
+//! Draws the `App` into a frame: header, the three panels, the right pane, the notice line and
 //! two rows of key hints. Reads the state; never changes it.
 
 use dotlens_core::view::Upstream;
-use dotlens_core::view::{Choice, ChoiceSummary, Mark};
-use dotlens_core::{Row, State};
+use dotlens_core::{HomePath, Row, State};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -11,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
-use crate::app::{App, NoticeKind, Panel, UndecidedRow};
+use crate::app::{App, NoticeKind, Panel, PanelRow, came_along};
 use crate::dialog::{self, Dialog};
 use crate::layout::{self, Areas};
 use crate::pane;
@@ -76,11 +75,11 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
         Span::styled(names, bold()),
     ];
     // In sync against every tracked file, so the count has something to move against: files
-    // in the panels (Undecided's aren't tracked yet) and the ones in sync.
+    // in the panels (new ones that came with a folder aren't tracked yet) and the ones in sync.
     let overview = &app.data.overview;
     let synced = overview.in_sync.len();
-    let tracked =
-        synced + overview.capture.len() + overview.restore.len() + overview.conflicts.len();
+    let to_capture = overview.capture.iter().filter(|row| !came_along(row));
+    let tracked = synced + to_capture.count() + overview.restore.len() + overview.conflicts.len();
     let in_sync = match (synced, tracked) {
         (_, 0) => " · nothing tracked yet ".to_string(),
         (1, 1) => " · 1 file in sync ".to_string(),
@@ -171,45 +170,17 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             continue;
         }
         let focused = app.focus == panel && !app.diff;
-        let count = match panel {
-            Panel::Undecided => {
-                let (new, suggested) = app.undecided_counts();
-                let parts: Vec<String> = [(new, "new"), (suggested, "suggested")]
-                    .into_iter()
-                    .filter(|(n, _)| *n > 0)
-                    .map(|(n, what)| format!("{n} {what}"))
-                    .collect();
-                if parts.is_empty() {
-                    "0".to_string()
-                } else {
-                    parts.join(" · ")
-                }
-            }
-            _ => app.len(panel).to_string(),
+        // Files, not lines: a folder of new ones is one line.
+        let count = app.rows(panel).len();
+        let marked = match app.marked[panel.index()].len() {
+            0 => String::new(),
+            n => format!(" · {n} chosen"),
         };
-        let marked = match (panel, app.marked[panel.index()].len(), app.choices.len()) {
-            (Panel::Undecided, _, 0) => String::new(),
-            (Panel::Undecided, _, n) => format!(" · {n} chosen"),
-            (_, 0, _) => String::new(),
-            (_, n, _) => format!(" · {n} marked"),
-        };
-        let title = |count: &str| {
-            format!(
-                " {} {} ({count}){marked} ",
-                panel.index() + 1,
-                panel.title()
-            )
-        };
-        let mut title = title(&count);
-        // Tight with choices made: Undecided's count loses its detail so "· N chosen" shows.
-        // Without choices the detail stays (a bare count read as unclear), cut if need be.
-        if panel == Panel::Undecided
-            && !marked.is_empty()
-            && title.chars().count() + 2 > rect.width as usize
-        {
-            // "(3)" beside "4 chosen" would mix rows with files.
-            title = format!(" {} {}{marked} ", panel.index() + 1, panel.title());
-        }
+        let title = format!(
+            " {} {} ({count}){marked} ",
+            panel.index() + 1,
+            panel.title()
+        );
         let len = app.len(panel);
         let inner = layout::inner(rect);
         let visible = inner.height as usize;
@@ -231,7 +202,6 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
                 Panel::Capture => "Nothing to capture.",
                 Panel::Apply => "Nothing to apply.",
                 Panel::Conflicts => "No conflicts.",
-                Panel::Undecided => "Nothing new to track.",
             };
             Span::styled(empty, fg(p.muted)).render(
                 Rect {
@@ -244,24 +214,11 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             );
             continue;
         }
-        let lines: Vec<RowText> = match panel {
-            Panel::Undecided => app
-                .undecided_rows()
-                .iter()
-                .map(|row| undecided_text(app, row))
-                .collect(),
-            _ => app
-                .rows(panel)
-                .iter()
-                .map(|row| {
-                    let mut text = row_text(p, row);
-                    if app.marked[panel.index()].contains(&row.file.path) {
-                        text.lead = "● ";
-                    }
-                    text
-                })
-                .collect(),
-        };
+        let lines: Vec<RowText> = app
+            .lines(panel)
+            .iter()
+            .map(|line| line_text(app, panel, line))
+            .collect();
         for (k, line) in lines.iter().skip(offset).take(visible).enumerate() {
             let at = Rect {
                 y: inner.y + k as u16,
@@ -357,123 +314,51 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
     }
 }
 
-fn undecided_text(app: &App, row: &UndecidedRow) -> RowText {
+/// A panel's line: a file, or a folder of new ones, with how many of them are chosen.
+fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
     let p = &app.palette;
-    let fold = |open: bool| if open { "▾ " } else { "▸ " };
-    let name = |path: &dotlens_core::HomePath| {
-        let path = path.to_string();
-        path.rsplit('/').next().unwrap_or(&path).to_string()
-    };
-    const INSIDE: &str = "    ";
-    // A file's choice, as its note.
-    let file_note = |path: &dotlens_core::HomePath, otherwise: &str, color: Color| match app
-        .choices
-        .get(path)
-    {
-        Some(Choice::Track) => ("→ track".to_string(), p.mark),
-        Some(Choice::Ignore) => ("→ ignore".to_string(), p.mark),
-        None => (otherwise.to_string(), color),
-    };
-    // A folder's choices, so they show folded too: "1 track · 1 ignore · 2 new".
-    let folder_note = |summary: ChoiceSummary, open_word: &str, unchosen: (String, Color)| {
-        if summary.mark() == Mark::None {
-            return unchosen;
+    let marked = &app.marked[panel.index()];
+    match line {
+        PanelRow::File { row, inside } => {
+            let mut text = row_text(p, row);
+            if marked.contains(&row.file.path) {
+                text.lead = "● ";
+            }
+            if let Some(folder) = inside {
+                text.prefix = "    ";
+                text.label = below(folder, &row.file.path);
+            }
+            text
         }
-        let parts: Vec<String> = [
-            (summary.track, "track"),
-            (summary.ignore, "ignore"),
-            (summary.open, open_word),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| format!("{n} {what}"))
-        .collect();
-        let color = match summary.mark() {
-            Mark::Track => p.fresh,
-            Mark::Ignore => p.gone,
-            _ => p.mark,
-        };
-        (parts.join(" · "), color)
-    };
-    let files = |paths: Vec<&dotlens_core::HomePath>| ChoiceSummary::of(paths, &app.choices);
-    let (prefix, label, (note, note_color), summary) = match *row {
-        UndecidedRow::File { row, inside } => (
-            if inside { INSIDE } else { "" },
-            if inside {
-                name(&row.file.path)
-            } else {
-                row.file.path.to_string()
-            },
-            file_note(&row.file.path, "new", p.muted),
-            files(vec![&row.file.path]),
-        ),
-        UndecidedRow::Folder { group, open } => {
-            let group = &app.data.overview.undecided[group];
-            let folder = group.folder.as_ref().expect("a folder group");
-            let summary = files(group.files.iter().map(|row| &row.file.path).collect());
-            (
-                fold(open),
-                format!("{folder}/"),
-                folder_note(
-                    summary,
-                    "new",
-                    (format!("{} new", group.files.len()), p.fresh),
-                ),
-                summary,
-            )
+        PanelRow::Folder { path, rows, open } => {
+            let all = rows.len();
+            let chosen = rows
+                .iter()
+                .filter(|row| marked.contains(&row.file.path))
+                .count();
+            let (note, note_color) = match chosen {
+                0 => (format!("{all} new"), p.fresh),
+                n if n == all => (format!("{all} chosen"), p.mark),
+                n => (format!("{n} of {all} chosen"), p.mark),
+            };
+            RowText {
+                lead: if chosen == all { "● " } else { "  " },
+                lead_color: p.mark,
+                prefix: if *open { "▾ " } else { "▸ " },
+                label: format!("{path}/"),
+                short: note.clone(),
+                note,
+                note_color,
+            }
         }
-        UndecidedRow::Suggested { index, open } => {
-            let suggested = &app.data.suggested[index];
-            let summary = files(suggested.files.iter().collect());
-            (
-                fold(open),
-                format!("{}/", suggested.folder),
-                folder_note(
-                    summary,
-                    "suggested",
-                    (
-                        format!("{} files · suggested", suggested.files.len()),
-                        p.muted,
-                    ),
-                ),
-                summary,
-            )
-        }
-        UndecidedRow::SuggestedFile { path } => (
-            INSIDE,
-            name(path),
-            file_note(path, "suggested", p.muted),
-            files(vec![path]),
-        ),
-    };
-    // + all chosen to track, × all to ignore, ± a mix.
-    let (lead, lead_color) = match summary.mark() {
-        Mark::None => ("  ", p.mark),
-        Mark::Track => ("+ ", p.fresh),
-        Mark::Ignore => ("× ", p.gone),
-        Mark::Mixed => ("± ", p.mark),
-    };
-    // Tight: a file keeps its choice; a folder keeps what's chosen and drops what isn't.
-    let short = match summary.mark() {
-        Mark::Track => "→ track".to_string(),
-        Mark::Ignore => "→ ignore".to_string(),
-        Mark::Mixed => [(summary.track, "track"), (summary.ignore, "ignore")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect::<Vec<_>>()
-            .join(" · "),
-        Mark::None => note.split(" · ").last().unwrap_or(&note).to_string(),
-    };
-    RowText {
-        lead,
-        lead_color,
-        prefix,
-        label,
-        note,
-        short,
-        note_color,
     }
+}
+
+/// `path` as it reads under `folder`: from there down.
+fn below(folder: &HomePath, path: &HomePath) -> String {
+    let rest = path.relative().strip_prefix(folder.relative());
+    rest.map_or(path.relative(), |rest| rest.trim_start_matches('/'))
+        .to_string()
 }
 
 fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bool, focused: bool) {
@@ -614,15 +499,7 @@ fn notice(app: &App, buf: &mut Buffer, area: Rect) {
 /// the keys line up; a row that doesn't fit drops hints from its end, never cutting a key.
 fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let p = &app.palette;
-    let names = [
-        "Capture",
-        "Apply",
-        "Conflicts",
-        "Undecided",
-        "Diff",
-        "Global",
-        "Tree",
-    ];
+    let names = ["Capture", "Apply", "Conflicts", "Diff", "Global", "Tree"];
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
     let here = if let Some(Dialog::Plan(plan)) = &app.dialog {
         plan.title.as_str()

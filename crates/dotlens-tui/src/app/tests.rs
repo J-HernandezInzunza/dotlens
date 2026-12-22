@@ -70,10 +70,10 @@ fn esc_leaves_the_diff_then_clears_marks_before_it_asks_to_quit() {
 #[test]
 fn the_quit_question_says_what_isnt_saved_or_pushed() {
     let mut app = app();
-    app.choices.insert(
-        fixture::path("~/.config/herdr/keys.toml"),
-        dotlens_core::view::Choice::Track,
-    );
+    let mut tree = crate::tree::Tree::default();
+    let choice = Some(crate::tree::TreeChoice::StopTracking);
+    tree.choose(&fixture::home().nodes[1], choice);
+    app.tree = Some(tree);
     press(&mut app, "q");
     let place = crate::dialog::place(&app, app.area).unwrap();
     let text: Vec<String> = crate::dialog::lines(&app, place.body.width)
@@ -86,34 +86,158 @@ fn the_quit_question_says_what_isnt_saved_or_pushed() {
 }
 
 #[test]
-fn undecided_lists_files_then_folders_open_and_suggestions_folded() {
-    let app = App::new(fixture::scenario(), Theme::Dark);
-    let rows: Vec<String> = app
-        .undecided_rows()
-        .iter()
-        .map(|row| match row {
-            UndecidedRow::File { row, inside } => format!("file {} {inside}", row.file.path),
-            UndecidedRow::Folder { group, open } => {
-                format!(
-                    "folder {} {open}",
-                    app.data.overview.undecided[*group].folder.as_ref().unwrap()
-                )
-            }
-            UndecidedRow::Suggested { index, open } => {
-                format!("suggested {} {open}", app.data.suggested[*index].folder)
-            }
-            UndecidedRow::SuggestedFile { path } => format!("suggested file {path}"),
-        })
-        .collect();
+fn new_files_that_came_with_a_folder_are_one_line_until_opened() {
+    let mut app = app();
+    let lines = |app: &App| -> Vec<String> {
+        app.lines(Panel::Capture)
+            .iter()
+            .map(|line| match line {
+                PanelRow::File { row, inside } => {
+                    let indent = if inside.is_some() { "  " } else { "" };
+                    format!("{indent}{}", row.file.path)
+                }
+                PanelRow::Folder { path, rows, open } => {
+                    format!("{path}/ {} {open}", rows.len())
+                }
+            })
+            .collect()
+    };
     assert_eq!(
-        rows,
+        lines(&app),
         [
-            "file ~/.config/herdr/keys.toml false",
-            "folder ~/.config/herdr/themes true",
-            "file ~/.config/herdr/themes/dawn.toml true",
-            "file ~/.config/herdr/themes/dusk.toml true",
-            "suggested ~/.claude/commands false",
+            "~/.config/gh/config.yml",
+            "~/.config/herdr/keys.toml",
+            "~/.config/herdr/themes/ 2 false",
+            "~/.gitconfig",
         ]
+    );
+    press(&mut app, "jj");
+    app.update(key(KeyCode::Enter));
+    assert!(!app.diff, "enter shows its files");
+    assert_eq!(
+        lines(&app)[2..5],
+        [
+            "~/.config/herdr/themes/ 2 true",
+            "  ~/.config/herdr/themes/dawn.toml",
+            "  ~/.config/herdr/themes/dusk.toml",
+        ]
+    );
+    assert_eq!(app.selected[0], 2, "the cursor stays");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(lines(&app).len(), 4);
+
+    // One by itself needs no folder.
+    app.data.overview.capture.remove(3);
+    assert_eq!(lines(&app)[2], "~/.config/herdr/themes/dawn.toml");
+}
+
+fn marked(app: &App) -> Vec<String> {
+    app.marked[0].iter().map(|path| path.to_string()).collect()
+}
+
+#[test]
+fn space_on_a_folder_chooses_every_file_in_it() {
+    let mut app = app();
+    press(&mut app, "jj ");
+    let both = [
+        "~/.config/herdr/themes/dawn.toml",
+        "~/.config/herdr/themes/dusk.toml",
+    ];
+    assert_eq!(marked(&app), both);
+    press(&mut app, " ");
+    assert!(marked(&app).is_empty());
+    // With one of them chosen, the folder takes the rest too.
+    app.update(key(KeyCode::Enter));
+    press(&mut app, "j k ");
+    assert_eq!(marked(&app), both);
+}
+
+/// The scenario with its changed files taken by a capture of everything, as the engine says.
+fn with_defaults() -> App {
+    let mut app = app();
+    for row in &mut app.data.overview.capture {
+        if row.file.state != State::Untracked {
+            row.capture = Some(Action::Capture);
+        }
+    }
+    app
+}
+
+#[test]
+fn choosing_all_leaves_new_files_that_came_with_a_folder() {
+    let mut app = with_defaults();
+    press(&mut app, "A");
+    assert_eq!(marked(&app), ["~/.config/gh/config.yml", "~/.gitconfig"]);
+    assert_eq!(
+        app.notice.as_ref().unwrap().text,
+        "Chose 2 files. 3 new files came with a folder: choose those one by one."
+    );
+    // The ones chosen by hand stay; again clears them all.
+    press(&mut app, "A");
+    assert!(marked(&app).is_empty());
+    press(&mut app, "j A");
+    assert_eq!(marked(&app).len(), 3);
+
+    let mut app = with_defaults();
+    app.data
+        .overview
+        .capture
+        .retain(|row| row.file.state == State::Untracked);
+    app.data.overview.capture.truncate(1);
+    press(&mut app, "A");
+    assert!(marked(&app).is_empty());
+    assert_eq!(
+        app.notice.as_ref().unwrap().text,
+        "1 new file came with a folder: choose that one by itself."
+    );
+}
+
+/// The paths `i` asks to ignore.
+fn ignored(app: &mut App) -> Vec<String> {
+    app.take_requests()
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::Plan(write) if write.kind == WriteKind::Ignore => Some(write.ignores),
+            _ => None,
+        })
+        .flatten()
+        .map(|path| path.to_string())
+        .collect()
+}
+
+#[test]
+fn i_ignores_new_files_and_a_folder_whole() {
+    let mut app = app();
+    press(&mut app, "ji");
+    assert_eq!(ignored(&mut app), ["~/.config/herdr/keys.toml"]);
+    press(&mut app, "ji");
+    assert_eq!(ignored(&mut app), ["~/.config/herdr/themes"]);
+    // One of the folder's: only that one.
+    app.update(key(KeyCode::Enter));
+    press(&mut app, "ji");
+    assert_eq!(ignored(&mut app), ["~/.config/herdr/themes/dawn.toml"]);
+    // Chosen ones, with a changed file among them, which is left alone.
+    press(&mut app, "k ggj g ");
+    press(&mut app, "i");
+    assert_eq!(
+        ignored(&mut app),
+        ["~/.config/herdr/themes", "~/.config/herdr/keys.toml"]
+    );
+}
+
+#[test]
+fn i_on_a_tracked_file_says_how_to_stop_tracking_it() {
+    let mut app = app();
+    press(&mut app, "i");
+    assert!(ignored(&mut app).is_empty());
+    assert_eq!(
+        app.notice.as_ref().unwrap().text,
+        "i ignores new files. ~/.config/gh/config.yml is tracked: + stops tracking it."
+    );
+    press(&mut app, " i");
+    assert_eq!(
+        app.notice.as_ref().unwrap().text,
+        "i ignores new files, and none is chosen."
     );
 }
 
@@ -147,12 +271,11 @@ fn app() -> App {
 #[test]
 fn number_keys_focus_panels() {
     let mut app = app();
-    for (k, panel) in ['2', '3', '4', '1'].into_iter().zip([
-        Panel::Apply,
-        Panel::Conflicts,
-        Panel::Undecided,
-        Panel::Capture,
-    ]) {
+    for (k, panel) in
+        ['2', '3', '1']
+            .into_iter()
+            .zip([Panel::Apply, Panel::Conflicts, Panel::Capture])
+    {
         press(&mut app, &k.to_string());
         assert_eq!((app.focus, app.diff), (panel, false), "{k}");
     }
@@ -162,7 +285,7 @@ fn number_keys_focus_panels() {
 fn tab_cycles_through_the_panels_and_the_diff() {
     let mut app = app();
     let mut seen = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..4 {
         app.update(key(KeyCode::Tab));
         seen.push((app.focus, app.diff));
     }
@@ -171,16 +294,15 @@ fn tab_cycles_through_the_panels_and_the_diff() {
         [
             (Panel::Apply, false),
             (Panel::Conflicts, false),
-            (Panel::Undecided, false),
-            (Panel::Undecided, true),
+            (Panel::Conflicts, true),
             (Panel::Capture, false),
         ]
     );
-    // Back from Capture: the pane, still showing Capture's file, then Undecided.
+    // Back from Capture: the pane, still showing Capture's file, then Conflicts.
     app.update(key(KeyCode::BackTab));
     assert_eq!((app.focus, app.diff), (Panel::Capture, true));
     app.update(key(KeyCode::BackTab));
-    assert_eq!((app.focus, app.diff), (Panel::Undecided, false));
+    assert_eq!((app.focus, app.diff), (Panel::Conflicts, false));
 }
 
 #[test]
@@ -213,28 +335,6 @@ fn enter_and_0_focus_the_diff_and_esc_goes_back() {
     assert!(app.diff);
     press(&mut app, "3");
     assert_eq!((app.focus, app.diff), (Panel::Conflicts, false));
-}
-
-#[test]
-fn enter_on_an_undecided_folder_folds_it_and_stays() {
-    let mut app = app();
-    press(&mut app, "4j");
-    assert!(matches!(
-        app.undecided_rows()[1],
-        UndecidedRow::Folder { open: true, .. }
-    ));
-    app.update(key(KeyCode::Enter));
-    assert!(!app.diff);
-    assert_eq!(app.selected[3], 1);
-    assert_eq!(app.len(Panel::Undecided), 3, "its two files are hidden");
-    // The suggested folder is now the third row; enter opens it.
-    press(&mut app, "j");
-    app.update(key(KeyCode::Enter));
-    assert_eq!(app.len(Panel::Undecided), 5);
-    assert!(matches!(
-        app.undecided_rows()[3],
-        UndecidedRow::SuggestedFile { .. }
-    ));
 }
 
 #[test]
@@ -272,24 +372,25 @@ fn the_diff_scrolls_within_its_lines() {
 #[test]
 fn a_long_panel_scrolls_to_keep_the_selection_in_view_and_stays_put_going_back() {
     let mut app = app();
-    // At 18 rows high, focused Undecided shows 3 of its 5 rows.
+    // At 14 rows high, Capture shows some of its 6 lines, its folder open.
     app.update(Msg::Resize {
         width: 100,
-        height: 18,
+        height: 14,
     });
-    press(&mut app, "4");
-    let visible = app.visible_rows(Panel::Undecided);
-    assert!(visible < 5, "{visible}");
+    press(&mut app, "jj");
+    app.update(key(KeyCode::Enter));
+    let visible = app.visible_rows(Panel::Capture);
+    assert!((2..6).contains(&visible), "{visible}");
     press(&mut app, "G");
-    assert_eq!(app.offset[3], 5 - visible);
+    assert_eq!(app.offset[0], 6 - visible);
     press(&mut app, "k");
     assert_eq!(
-        app.offset[3],
-        5 - visible,
+        app.offset[0],
+        6 - visible,
         "moving up inside the view keeps it"
     );
     press(&mut app, "g");
-    assert_eq!(app.offset[3], 0);
+    assert_eq!(app.offset[0], 0);
 }
 
 fn click(column: u16, row: u16) -> Msg {
@@ -299,8 +400,8 @@ fn click(column: u16, row: u16) -> Msg {
 #[test]
 fn a_click_on_a_row_focuses_its_panel_and_selects_it() {
     let mut app = app();
-    // At 100x30 with Capture focused, Apply's rows are lines 13 to 15.
-    app.update(click(5, 14));
+    // At 100x30 with Capture focused, Apply's rows are lines 20 to 22.
+    app.update(click(5, 21));
     assert_eq!((app.focus, app.diff), (Panel::Apply, false));
     assert_eq!(app.selected[1], 1);
     // A click on a panel's border focuses it without moving its selection.
@@ -317,15 +418,14 @@ fn a_click_on_the_pane_focuses_the_diff() {
 }
 
 #[test]
-fn a_second_click_on_a_folder_folds_it() {
+fn a_second_click_on_a_folder_shows_its_files() {
     let mut app = app();
-    // Undecided's folder row at line 22 while Capture is focused.
-    app.update(click(5, 22));
-    assert_eq!((app.focus, app.selected[3]), (Panel::Undecided, 1));
-    assert_eq!(app.len(Panel::Undecided), 5);
-    // Focused, Undecided takes the spare height: its rows start at line 14.
-    app.update(click(5, 15));
-    assert_eq!(app.len(Panel::Undecided), 3);
+    // Capture's rows start at line 2: its folder is the third.
+    app.update(click(5, 4));
+    assert_eq!((app.focus, app.selected[0]), (Panel::Capture, 2));
+    assert_eq!(app.len(Panel::Capture), 4);
+    app.update(click(5, 4));
+    assert_eq!(app.len(Panel::Capture), 6);
 }
 
 #[test]
@@ -333,7 +433,7 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
     let mut app = app();
     app.update(Msg::Wheel {
         column: 5,
-        row: 14,
+        row: 21,
         down: true,
     });
     assert_eq!(app.selected[1], 1, "Restore's selection moves");
@@ -376,20 +476,22 @@ fn hints_name_only_keys_that_work_here() {
             ("enter", "view diff")
         ]
     );
-    press(&mut app, "4j");
-    assert_eq!(
-        hints(&app),
+    // On new files, i ignores.
+    press(&mut app, "1");
+    app.update(key(KeyCode::Esc));
+    press(&mut app, "jj");
+    let folder = |enter| {
         [
             ("space", "choose"),
-            ("s", "review and save"),
             ("A", "choose all"),
-            ("t", "track"),
+            ("c", "capture"),
             ("i", "ignore"),
-            ("enter", "hide files")
+            ("enter", enter),
         ]
-    );
+    };
+    assert_eq!(hints(&app), folder("show files"));
     app.update(key(KeyCode::Enter));
-    assert_eq!(hints(&app).last(), Some(&("enter", "show files")));
+    assert_eq!(hints(&app), folder("hide files"));
     press(&mut app, "0");
     assert_eq!(
         hints(&app),
@@ -406,7 +508,7 @@ fn hints_name_only_keys_that_work_here() {
     assert_eq!(
         app.global_hints(),
         [
-            ("1-4", "panels"),
+            ("1-3", "panels"),
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
@@ -664,11 +766,8 @@ fn a_change_waits_while_a_dialog_is_open_and_reads_again_once_it_closes() {
 #[test]
 fn a_refresh_keeps_the_selected_row_by_path() {
     let mut app = app();
-    press(&mut app, "j");
-    assert_eq!(
-        app.rows(Panel::Capture)[1].file.path,
-        fixture::path("~/.gitconfig")
-    );
+    press(&mut app, "G");
+    assert_eq!(app.selected[Panel::Capture.index()], 3, "~/.gitconfig");
 
     // A file changed here sorts before it.
     let mut data = fixture::scenario();
@@ -677,7 +776,7 @@ fn a_refresh_keeps_the_selected_row_by_path() {
     data.overview.capture.insert(0, first);
     app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
 
-    assert_eq!(app.selected[Panel::Capture.index()], 2);
+    assert_eq!(app.selected[Panel::Capture.index()], 4);
 }
 
 #[test]
@@ -698,14 +797,15 @@ fn a_refresh_leaves_the_cursor_on_a_deletion_the_person_chose() {
 }
 
 #[test]
-fn a_refresh_keeps_an_undecided_folder_selected() {
+fn a_refresh_keeps_a_folder_of_new_files_selected_and_open() {
     let mut app = app();
-    // keys.toml, then the themes folder.
-    press(&mut app, "4j");
+    press(&mut app, "jj");
+    app.update(key(KeyCode::Enter));
     let mut data = fixture::scenario();
-    data.overview.undecided.remove(0);
+    data.overview.capture.remove(0);
     app.update(Msg::Reloaded(Box::new(data), Reason::Refresh));
-    assert_eq!(app.selected[Panel::Undecided.index()], 0);
+    assert_eq!(app.selected[Panel::Capture.index()], 1);
+    assert_eq!(app.len(Panel::Capture), 5, "still open");
 }
 
 #[test]

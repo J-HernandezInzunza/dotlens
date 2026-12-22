@@ -531,13 +531,8 @@ fn one_choice_says_what_saving_does_from_every_starting_point() {
             "a folder with tracked files",
             "~/.grown",
             1,
-            "1 chosen inside · → stop tracking",
-            &[
-                "Saving stops tracking:",
-                "× NEW.md :: → ignore",
-                "− config.toml",
-                "− themes/",
-            ],
+            "→ stop tracking",
+            &["Saving stops tracking:", "− config.toml", "− themes/"],
         ),
         (
             "a tracked folder inside one",

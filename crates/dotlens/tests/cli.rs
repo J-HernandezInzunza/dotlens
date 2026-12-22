@@ -607,6 +607,33 @@ fn capture_skips_new_files_without_a_terminal_unless_named() {
 }
 
 #[test]
+fn capture_with_yes_skips_new_files_that_came_with_a_folder_on_a_terminal_too() {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live(".pi/agent/settings.json", "{}\n");
+    fx.ok(&["track", "~/.pi/agent", "--yes"]);
+    fx.live(".pi/agent/themes/dusk.json", "{}\n");
+    fx.ok(&["track", "~/.pi/agent/themes", "--yes"]);
+    fx.live(".pi/agent/themes/dawn.json", "{}\n")
+        .live(".pi/agent/AGENTS.md", "# Agents\n");
+
+    // No question is asked: there's no answer to give one.
+    let run = fx.answer(&["capture", "--yes"], "");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    assert!(
+        fx.repo.join("base/.pi/agent/AGENTS.md").exists(),
+        "on the recipe's list"
+    );
+    assert!(!fx.repo.join("base/.pi/agent/themes/dawn.json").exists());
+    assert!(
+        run.out
+            .contains("1 new file in tracked folders (name them, or leave out --yes to choose)"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
 fn capture_takes_new_files_in_a_recipe_folder_without_asking() {
     let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
     fx.capture_on_track(false);

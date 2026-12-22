@@ -43,7 +43,7 @@ pub(crate) enum Unlisted {
 
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
-    /// Choices by path, until saved or discarded. New files' choices live with Undecided's.
+    /// Choices by path, until saved or discarded.
     pub marks: BTreeMap<HomePath, TreeChoice>,
     /// Each chosen path as its row said it when chosen.
     pub chosen: BTreeMap<HomePath, Node>,
@@ -384,7 +384,9 @@ impl Tree {
             let means_something = match (self.marks[&path], above) {
                 // The entry goes with everything in it.
                 (_, Some((TreeChoice::StopTracking, true))) => false,
-                (TreeChoice::Track, Some((TreeChoice::Track, _)) | None) => !taken,
+                (TreeChoice::Track, Some((TreeChoice::Track, _)) | None) => {
+                    !taken || node.status == NodeStatus::New
+                }
                 (TreeChoice::Ignore, Some((TreeChoice::Track, _))) => true,
                 (TreeChoice::Ignore, _) => node.entry.is_some(),
                 _ => true,
@@ -404,12 +406,26 @@ impl Tree {
         self.outcomes.clear();
     }
 
-    /// The choices, as the engine takes them.
+    /// Tracking the chosen `path` only captures it: it's new, and its folder's lists take it
+    /// already, with nothing above it chosen to leave them.
+    pub(crate) fn captures(&self, path: &HomePath) -> bool {
+        let new = self
+            .chosen
+            .get(path)
+            .is_some_and(|node| node.status == NodeStatus::New);
+        let leaves = matches!(
+            self.implied(path),
+            Some((_, TreeChoice::Ignore | TreeChoice::StopTracking))
+        );
+        new && !leaves && self.marks.get(path) == Some(&TreeChoice::Track)
+    }
+
+    /// The choices that change what `dotlens.toml` tracks, as the engine takes them.
     pub(crate) fn choices(&self) -> PathChoices {
         let with = |wanted: TreeChoice| {
             self.marks
                 .iter()
-                .filter(|(_, choice)| **choice == wanted)
+                .filter(|(path, choice)| **choice == wanted && !self.captures(path))
                 .map(|(path, _)| path.clone())
                 .collect()
         };

@@ -1,11 +1,11 @@
 //! A main screen's data built by hand, shaped like the scenario the screens were designed on:
 //! two files to capture, three to apply, one conflict, new files in a tracked folder and a
-//! suggested folder.
+//! folder of new files.
 
 use std::collections::BTreeMap;
 
 use dotlens_core::secrets::Finding;
-use dotlens_core::view::{Header, NewFiles, Suggested, Upstream};
+use dotlens_core::view::{Header, Upstream};
 use dotlens_core::{
     AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, Found, HomePath, Hunk,
     Inside, LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Membership, Mode, Node, NodeKind,
@@ -50,7 +50,16 @@ pub(crate) fn row(path: &str, state: State, changed_by: Option<&str>) -> Row {
         actions: file.state.actions().to_vec(),
         capture: None,
         restore: None,
+        folder: None,
         file,
+    }
+}
+
+/// A new file that came with the tracked `~/.config/herdr`, `folder` the one it's in there.
+fn new_file(path_: &str, folder: Option<&str>) -> Row {
+    Row {
+        folder: folder.map(path),
+        ..row(path_, State::Untracked, None)
     }
 }
 
@@ -101,6 +110,7 @@ pub(crate) fn scenario() -> Data {
         mode_only: false,
         mergeable: true,
     };
+    let themes = Some("~/.config/herdr/themes");
     let overview = Overview {
         header: Header {
             machine: "mini".to_string().try_into().unwrap(),
@@ -108,6 +118,9 @@ pub(crate) fn scenario() -> Data {
         },
         capture: vec![
             row("~/.config/gh/config.yml", changed, None),
+            new_file("~/.config/herdr/keys.toml", None),
+            new_file("~/.config/herdr/themes/dawn.toml", themes),
+            new_file("~/.config/herdr/themes/dusk.toml", themes),
             row("~/.gitconfig", changed, None),
         ],
         restore: vec![
@@ -120,19 +133,6 @@ pub(crate) fn scenario() -> Data {
             row("~/.npmrc", State::DeletedThere, Some("laptop")),
         ],
         conflicts: vec![row("~/.zshrc", conflict, Some("laptop"))],
-        undecided: vec![
-            NewFiles {
-                folder: None,
-                files: vec![row("~/.config/herdr/keys.toml", State::Untracked, None)],
-            },
-            NewFiles {
-                folder: Some(path("~/.config/herdr/themes")),
-                files: vec![
-                    row("~/.config/herdr/themes/dawn.toml", State::Untracked, None),
-                    row("~/.config/herdr/themes/dusk.toml", State::Untracked, None),
-                ],
-            },
-        ],
         in_sync: [
             "~/.bashrc",
             "~/.claude/CLAUDE.md",
@@ -142,16 +142,6 @@ pub(crate) fn scenario() -> Data {
         .map(|p| row(p, State::Clean { record_base: false }, None))
         .collect(),
     };
-    let suggested = vec![Suggested {
-        profile: "base".to_string().try_into().unwrap(),
-        entry: path("~/.claude"),
-        folder: path("~/.claude/commands"),
-        recipe: "claude".to_string(),
-        files: vec![
-            path("~/.claude/commands/review.md"),
-            path("~/.claude/commands/ship.md"),
-        ],
-    }];
     let mut diffs = BTreeMap::new();
     let mut add = |p: &str, d: FileDiff| {
         diffs.insert(path(p), Ok(d));
@@ -298,7 +288,6 @@ pub(crate) fn scenario() -> Data {
             ahead: 1,
             behind: 0,
         }),
-        suggested,
         diffs,
         conflicts,
         held,
@@ -318,8 +307,6 @@ pub(crate) fn quiet() -> Data {
     data.overview.capture.clear();
     data.overview.restore.clear();
     data.overview.conflicts.clear();
-    data.overview.undecided.clear();
-    data.suggested.clear();
     data.upstream = None;
     data
 }

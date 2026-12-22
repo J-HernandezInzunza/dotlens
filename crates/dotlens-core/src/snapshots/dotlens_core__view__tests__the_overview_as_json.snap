@@ -35,7 +35,32 @@ expression: overview(&fx)
         "capture"
       ],
       "capture": "capture",
-      "restore": null
+      "restore": null,
+      "folder": null
+    },
+    {
+      "file": {
+        "profile": "base",
+        "path": "~/.config/app/themes/dark.toml",
+        "repo_path": "base/.config/app/themes/dark.toml",
+        "live": {
+          "kind": "file",
+          "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac",
+          "mode": "0644"
+        },
+        "snapshot": null,
+        "state": {
+          "kind": "untracked"
+        },
+        "changed_by": null
+      },
+      "actions": [
+        "track",
+        "ignore"
+      ],
+      "capture": null,
+      "restore": null,
+      "folder": "~/.config/app/themes"
     }
   ],
   "restore": [
@@ -60,7 +85,8 @@ expression: overview(&fx)
         "keep_live"
       ],
       "capture": null,
-      "restore": "restore"
+      "restore": "restore",
+      "folder": null
     }
   ],
   "conflicts": [
@@ -93,37 +119,8 @@ expression: overview(&fx)
         "merge"
       ],
       "capture": null,
-      "restore": null
-    }
-  ],
-  "undecided": [
-    {
-      "folder": "~/.config/app/themes",
-      "files": [
-        {
-          "file": {
-            "profile": "base",
-            "path": "~/.config/app/themes/dark.toml",
-            "repo_path": "base/.config/app/themes/dark.toml",
-            "live": {
-              "kind": "file",
-              "sha256": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac",
-              "mode": "0644"
-            },
-            "snapshot": null,
-            "state": {
-              "kind": "untracked"
-            },
-            "changed_by": null
-          },
-          "actions": [
-            "track",
-            "ignore"
-          ],
-          "capture": null,
-          "restore": null
-        }
-      ]
+      "restore": null,
+      "folder": null
     }
   ],
   "in_sync": [
@@ -150,7 +147,8 @@ expression: overview(&fx)
       },
       "actions": [],
       "capture": null,
-      "restore": null
+      "restore": null,
+      "folder": null
     }
   ]
 }

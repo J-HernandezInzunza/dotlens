@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::manifest::Entry;
+use crate::paths::HomePath;
 use crate::{Error, Result};
 
 /// A named group of patterns: one category of the lists every tracked folder gets, or of the
@@ -443,6 +444,24 @@ impl Rules {
                 .is_ignore()
         })
     }
+}
+
+/// True when a pattern of `entry`'s allowlist is for the file `path` itself, not for a folder it's
+/// in. A pattern that doesn't compile fails every scan already; it names nothing here.
+pub(crate) fn names_file(entry: &Entry, home: &Path, path: &HomePath) -> bool {
+    let patterns: Vec<String> = entry
+        .include
+        .iter()
+        .chain(&entry.added)
+        .map(|pattern| anchor(pattern))
+        .collect();
+    let patterns: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let target = entry.target.under(home);
+    let Ok(matcher) = compile(&target, &patterns) else {
+        return false;
+    };
+    let live = path.under(home);
+    relative_to(&target, &live).is_some_and(|inside| matcher.matched(inside, false).is_ignore())
 }
 
 /// The built-in lists for an entry whose generic list applies from `folder`: the combined

@@ -9,7 +9,7 @@ use crate::app::{App, Panel};
 pub(crate) struct Areas {
     pub header: Rect,
     /// By `Panel::index`; a panel with no room left has an empty rect.
-    pub panels: [Rect; 4],
+    pub panels: [Rect; Panel::COUNT],
     pub pane: Rect,
     pub notice: Rect,
     /// The panel's hints, then the global ones.
@@ -65,7 +65,7 @@ pub(crate) fn areas(app: &App, area: Rect) -> Option<Areas> {
             },
         )
     };
-    let mut panels = [Rect::default(); 4];
+    let mut panels = [Rect::default(); Panel::COUNT];
     let mut y = left.y;
     for (rect, height) in panels.iter_mut().zip(panel_heights(app, left.height)) {
         let height = height.min(left.bottom().saturating_sub(y));
@@ -85,7 +85,7 @@ pub(crate) fn areas(app: &App, area: Rect) -> Option<Areas> {
 
 /// Each panel's height: what it lists plus borders, with the focused one taking what's spare.
 /// When they don't all fit, the others shrink first, down to just their titled border.
-fn panel_heights(app: &App, total: u16) -> [u16; 4] {
+fn panel_heights(app: &App, total: u16) -> [u16; Panel::COUNT] {
     let want = Panel::ALL.map(|p| app.len(p).max(1) as u16 + 2);
     let focus = app.focus.index();
     let sum: u16 = want.iter().sum();
