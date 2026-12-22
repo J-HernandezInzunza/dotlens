@@ -280,8 +280,8 @@ impl Context {
 
     /// Several choices in one commit: tracks each of `tracks` as [`Context::track`] would (each
     /// building on the ones before), captures `picks` and, with `capture_on_track`, the new
-    /// files the tracks add, and ignores `ignores` from now on. Reads only; apply the plan with
-    /// [`Context::apply_capture`].
+    /// files the tracks add, ignores `ignores` from now on, and stops tracking `untracks`: whole
+    /// entries, or paths inside one. Reads only; apply the plan with [`Context::apply_capture`].
     pub fn plan_choices(
         &self,
         tracks: &[(HomePath, ProfileName)],
@@ -296,6 +296,7 @@ impl Context {
             if let Some(path) = path
                 && ignores
                     .iter()
+                    .chain(untracks)
                     .any(|ignore| *ignore == path || ignore.contains(&path))
             {
                 return Err(Error::PickedAndIgnored(path.to_string()));
@@ -306,7 +307,11 @@ impl Context {
         let mut subjects = Vec::new();
         let mut warnings = Vec::new();
         let mut untracked = Vec::new();
-        for path in untracks {
+        // An entry goes whole; a path inside one stays out of it from now on.
+        let (entries, stops): (Vec<&HomePath>, Vec<&HomePath>) = untracks
+            .iter()
+            .partition(|path| self.entry_containing(path).is_none());
+        for path in entries {
             let change = after.untrack_change(&text, path)?;
             subjects.push(format!(
                 "Stop tracking {} in {}",
@@ -319,10 +324,13 @@ impl Context {
                 removed: change.removed,
             });
         }
-        // A track under a path ignored in the same save is an exception to that ignore: it
-        // goes after it. Every other track goes first, so ignores inside a folder tracked in
+        // A track under a path ignored (or no longer tracked) in the same save is an exception
+        // to that: it goes after it. Every other track goes first, so ignores inside a folder tracked in
         // the same save land in its new entry.
-        let under_ignore = |target: &HomePath| ignores.iter().any(|ignore| ignore.contains(target));
+        let under_ignore = |target: &HomePath| {
+            let mut left_out = ignores.iter().chain(stops.iter().copied());
+            left_out.any(|ignore| ignore.contains(target))
+        };
         let (exceptions, plain): (Vec<_>, Vec<_>) =
             tracks.iter().partition(|(target, _)| under_ignore(target));
         for (target, profile) in plain {
@@ -331,6 +339,18 @@ impl Context {
             after.manifest = change.manifest;
             subjects.push(change.subject);
             warnings.extend(change.warnings);
+        }
+        for path in stops {
+            let change = after.ignore_change(&after.manifest, &text, path)?;
+            if let Some(new) = change.text {
+                text = new;
+            }
+            after.manifest = change.manifest;
+            subjects.push(format!("Stop tracking {path} in {}", change.profile));
+            untracked.push(IgnoreItem {
+                path: path.clone(),
+                removed: change.removed,
+            });
         }
         let mut ignored = Vec::new();
         for path in ignores {
@@ -354,7 +374,7 @@ impl Context {
         let status = after.status()?;
         // An ignore removes the snapshots it leaves out; an exception keeps its own.
         let still_tracked: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
-        for ignore in &mut ignored {
+        for ignore in ignored.iter_mut().chain(&mut untracked) {
             ignore
                 .removed
                 .retain(|repo_path| !still_tracked.contains(&repo_path.as_str()));
@@ -841,7 +861,7 @@ impl Context {
 
     /// Leaves `path` out of the tracked folder it's in, from now on, and commits that, with
     /// any snapshots under it removed from the data repo in the same commit: ignoring means not
-    /// sharing. A path the user opted in to is taken out of the entry's `added` list instead.
+    /// sharing. A path the user opted in to or picked is taken out of the entry's list instead.
     pub fn ignore(&mut self, path: &HomePath) -> Result<IgnoreOutcome> {
         let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
         let IgnoreChange {
@@ -890,7 +910,8 @@ impl Context {
 
     /// What ignoring `path` changes, starting from `manifest` (whose text is `text`): the
     /// entry's lists, and the snapshots committed at or under the path, which are removed. A
-    /// path the user opted in to leaves the entry's `added` list instead.
+    /// path the user opted in to or picked leaves the entry's `added` or `include` list instead,
+    /// and the last pick takes the entry with it.
     pub(crate) fn ignore_change(
         &self,
         manifest: &Manifest,
@@ -911,37 +932,55 @@ impl Context {
         let removed = self.committed_under(&snapshot)?;
         let manifest_path = Manifest::path(&self.repo);
 
+        // Files picked one by one stand in `include`; a recipe's list there is the recipe's.
+        let picked = |pattern: &String| {
+            entry.recipe.is_none() && pattern.trim_start_matches('/') == opted_in
+        };
         let mut updated = entry.clone();
-        let (text, subject) = if entry.added.contains(&opted_in) {
-            updated.added.retain(|p| *p != opted_in);
-            let text = edited_text(&manifest_path, text, |doc| {
+        updated.include.retain(|p| !picked(p));
+        updated.added.retain(|p| *p != opted_in);
+        let dropped = updated != entry;
+        if dropped && updated.include.is_empty() && !entry.include.is_empty() {
+            // An entry with no picks would take the whole folder: the last one takes it along.
+            let without = self
+                .with_manifest(manifest.clone())
+                .untrack_change(text, &entry.target)?;
+            return Ok(IgnoreChange {
+                manifest: without.manifest,
+                text: Some(without.text),
+                removed,
+                subject: format!("Stop tracking {path}"),
+                profile: entry.profile,
+            });
+        }
+        let live = path.under(&self.env.home);
+        // An exception for exactly this path is taken back first; that may be enough.
+        updated.ignore.retain(|p| *p != format!("!/{opted_in}"));
+        let rules = Rules::for_entry(&updated, &self.env.home, true)?;
+        let pattern = format!("/{opted_in}");
+        // A pick dropped is out already, unless another one covers it.
+        if !rules.ignored_by_entry(&live, is_dir)
+            && (!dropped || rules.includes_path(&live, is_dir))
+            && !updated.ignore.contains(&pattern)
+        {
+            updated.ignore.push(pattern);
+        }
+        let text = if updated == entry {
+            None
+        } else {
+            Some(edited_text(&manifest_path, text, |doc| {
                 let table = entry_table(doc, &entry.profile, &entry.target)?;
+                set_list(table, "include", &updated.include);
                 set_list(table, "added", &updated.added);
+                set_list(table, "ignore", &updated.ignore);
                 show_lists(table);
                 Ok(())
-            })?;
-            (Some(text), format!("Stop tracking {path}"))
+            })?)
+        };
+        let subject = if dropped {
+            format!("Stop tracking {path}")
         } else {
-            // An exception for exactly this path is taken back first; that may be enough.
-            updated.ignore.retain(|p| *p != format!("!/{opted_in}"));
-            let live = path.under(&self.env.home);
-            let pattern = format!("/{opted_in}");
-            if !Rules::for_entry(&updated, &self.env.home, true)?.ignored_by_entry(&live, is_dir)
-                && !updated.ignore.contains(&pattern)
-            {
-                updated.ignore.push(pattern);
-            }
-            let text = if updated.ignore == entry.ignore {
-                None
-            } else {
-                Some(edited_text(&manifest_path, text, |doc| {
-                    let table = entry_table(doc, &entry.profile, &entry.target)?;
-                    set_list(table, "ignore", &updated.ignore);
-                    show_lists(table);
-                    Ok(())
-                })?)
-            };
-            (text, format!("Ignore {path}"))
+            format!("Ignore {path}")
         };
         let mut manifest = manifest.clone();
         for slot in &mut manifest.entries {
@@ -1915,6 +1954,176 @@ include = ["settings.json", "old.json"]
             Some("a"),
             "the file here stays"
         );
+    }
+
+    /// setup(), with ghostty's `config` and `themes/` picked and captured.
+    fn picked() -> Fixture {
+        let f = setup();
+        f.live(".config/ghostty/config", "font-size = 13")
+            .live(".config/ghostty/themes/dusk", "bg = 0")
+            .live(".config/ghostty/notes.txt", "x");
+        for path in ["~/.config/ghostty/config", "~/.config/ghostty/themes"] {
+            let plan = ctx(&f).plan_track(&home(path), &profile("base")).unwrap();
+            ctx(&f).apply_track(plan).unwrap();
+        }
+        f
+    }
+
+    #[test]
+    fn ignoring_a_picked_path_drops_the_pick() {
+        let f = picked();
+
+        let outcome = ctx(&f).ignore(&home("~/.config/ghostty/themes")).unwrap();
+
+        assert_eq!(outcome.removed, [home("~/.config/ghostty/themes/dusk")]);
+        let entry = last_entry(&f);
+        assert_eq!(entry.include, ["config"]);
+        assert!(entry.ignore.is_empty(), "no rule is left behind: {entry:?}");
+        let status = f.status();
+        assert!(status.contains_key(".config/ghostty/config"));
+        assert!(!status.contains_key(".config/ghostty/themes/dusk"));
+        assert!(f.read_live(".config/ghostty/themes/dusk").is_some());
+    }
+
+    #[test]
+    fn dropping_the_last_pick_removes_the_entry_rather_than_tracking_the_folder_whole() {
+        let f = picked();
+        ctx(&f).ignore(&home("~/.config/ghostty/themes")).unwrap();
+
+        ctx(&f).ignore(&home("~/.config/ghostty/config")).unwrap();
+
+        let manifest = Manifest::load(&f.repo).unwrap();
+        assert!(
+            manifest
+                .entries
+                .iter()
+                .all(|entry| entry.target != home("~/.config/ghostty")),
+            "{:?}",
+            manifest.entries
+        );
+        assert!(f.status().keys().all(|path| !path.contains("ghostty")));
+    }
+
+    #[test]
+    fn a_pick_another_pick_covers_gets_an_ignore_rule_too() {
+        let f = picked();
+        let text = manifest_text(&f).replace(
+            "include = [\"config\", \"themes/\"]",
+            "include = [\"config\", \"themes/\", \"themes/dusk\"]",
+        );
+        write(&f.repo.join("dotlens.toml"), &text);
+        git(&f.repo, &["commit", "-q", "-am", "pick it twice"]);
+
+        ctx(&f)
+            .ignore(&home("~/.config/ghostty/themes/dusk"))
+            .unwrap();
+
+        let entry = last_entry(&f);
+        assert_eq!(entry.include, ["config", "themes/"]);
+        assert_eq!(entry.ignore, ["/themes/dusk"]);
+        assert!(!f.status().contains_key(".config/ghostty/themes/dusk"));
+    }
+
+    #[test]
+    fn choices_stop_tracking_a_picked_file_and_one_that_came_with_its_folder() {
+        let f = picked();
+        f.live(".config/app/a.conf", "a")
+            .live(".config/app/b.conf", "b");
+        let mut ctx = ctx(&f);
+        let plan = ctx
+            .plan_capture(&[
+                pick_track("base/.config/app/a.conf"),
+                pick_track("base/.config/app/b.conf"),
+            ])
+            .unwrap();
+        ctx.apply_capture(plan).unwrap();
+
+        let planned = ctx
+            .plan_choices(
+                &[],
+                &[],
+                &[],
+                &[
+                    home("~/.config/ghostty/config"),
+                    home("~/.config/app/a.conf"),
+                ],
+            )
+            .unwrap();
+        assert!(planned.view.ignores.is_empty());
+        let stopped: Vec<_> = planned
+            .view
+            .untracks
+            .iter()
+            .map(|item| (item.path.to_string(), item.removed.clone()))
+            .collect();
+        assert_eq!(
+            stopped,
+            [
+                (
+                    "~/.config/ghostty/config".to_string(),
+                    strings(&["base/.config/ghostty/config"])
+                ),
+                (
+                    "~/.config/app/a.conf".to_string(),
+                    strings(&["base/.config/app/a.conf"])
+                ),
+            ]
+        );
+        ctx.apply_capture(planned.plan).unwrap();
+
+        let subject = git(&f.repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(
+            subject.trim(),
+            "Stop tracking ~/.config/ghostty/config in base; stop tracking ~/.config/app/a.conf in base"
+        );
+        let manifest = Manifest::load(&f.repo).unwrap();
+        assert_eq!(manifest.entries[0].ignore, ["/a.conf"], "came with it");
+        assert_eq!(last_entry(&f).include, ["themes/"], "picked");
+        assert!(!f.repo.join("base/.config/app/a.conf").exists());
+        assert!(f.read_live(".config/app/a.conf").is_some(), "files stay");
+        assert!(f.read_live(".config/ghostty/config").is_some());
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn choices_stop_tracking_a_folder_but_keep_a_file_in_it() {
+        let f = picked();
+        f.live(".config/ghostty/themes/dawn", "bg = 1");
+        let mut ctx = ctx(&f);
+
+        let planned = ctx
+            .plan_choices(
+                &[(home("~/.config/ghostty/themes/dusk"), profile("base"))],
+                &[],
+                &[],
+                &[home("~/.config/ghostty/themes")],
+            )
+            .unwrap();
+        assert_eq!(planned.view.untracks[0].removed, Vec::<String>::new());
+        ctx.apply_capture(planned.plan).unwrap();
+
+        assert_eq!(last_entry(&f).include, ["config", "themes/dusk"]);
+        let status = f.status();
+        assert!(matches!(
+            status[".config/ghostty/themes/dusk"],
+            State::Clean { .. }
+        ));
+        assert!(!status.contains_key(".config/ghostty/themes/dawn"));
+    }
+
+    #[test]
+    fn choices_refuse_a_pick_inside_a_path_they_stop_tracking() {
+        let f = setup();
+        f.live(".config/app/sub/new.conf", "x");
+        let err = ctx(&f)
+            .plan_choices(
+                &[],
+                &[pick_track("base/.config/app/sub/new.conf")],
+                &[],
+                &[home("~/.config/app/sub")],
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::PickedAndIgnored(_)), "{err:?}");
     }
 
     #[test]
