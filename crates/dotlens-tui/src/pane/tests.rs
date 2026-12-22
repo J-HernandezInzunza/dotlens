@@ -77,6 +77,33 @@ fn prose_wraps_at_spaces_and_keeps_its_indent() {
 }
 
 #[test]
+fn wrapped_prose_keeps_the_lines_style_on_every_line() {
+    use ratatui::style::{Color, Modifier};
+    let muted = Style::new().fg(Color::DarkGray);
+    let line = Line::from(vec![
+        Span::raw("or, if it isn't a secret, "),
+        Span::styled("allow it", Style::new().fg(Color::Blue)),
+        Span::raw(" in dotlens.toml"),
+    ])
+    .style(muted.add_modifier(Modifier::ITALIC));
+
+    let wrapped = super::wrap(line, 20);
+
+    assert!(wrapped.len() > 1);
+    for line in &wrapped {
+        for span in &line.spans {
+            // As it's drawn: the line's style, then the word's own over it.
+            let drawn = line.style.patch(span.style);
+            let word = span.content.trim();
+            let own = ["allow", "it"].contains(&word) && span.style.fg == Some(Color::Blue);
+            let color = if own { Color::Blue } else { Color::DarkGray };
+            assert_eq!(drawn.fg, Some(color), "{word:?} in {line}");
+            assert!(drawn.add_modifier.contains(Modifier::ITALIC), "{word:?}");
+        }
+    }
+}
+
+#[test]
 fn diff_lines_never_wrap() {
     let app = at(fixture::scenario(), Panel::Apply, 0);
     let (_, narrow) = super::lines(&app, 12);
