@@ -83,29 +83,39 @@ pub(crate) fn areas(app: &App, area: Rect) -> Option<Areas> {
     })
 }
 
-/// Each panel's height: what it lists plus borders, with the focused one taking what's spare.
-/// When they don't all fit, the others shrink first, down to just their titled border.
+/// Each panel's height: what it lists plus borders. The last, Tracked, takes the room the others
+/// leave: with nothing to do it's most of the screen, and it never crowds out what needs doing.
+/// When the others don't fit beside it, they share as before, the focused one getting the most.
 fn panel_heights(app: &App, total: u16) -> [u16; Panel::COUNT] {
-    let want = Panel::ALL.map(|p| app.len(p).max(1) as u16 + 2);
+    const LEAST: u16 = 3;
+    let want = Panel::ALL.map(|p| u16::try_from(app.len(p).max(1)).unwrap_or(total) + 2);
+    let last = Panel::COUNT - 1;
     let focus = app.focus.index();
-    let sum: u16 = want.iter().sum();
+    let others: u16 = want[..last].iter().fold(0, |sum, h| sum.saturating_add(*h));
+    // Focused, it asks for more than a glance's worth.
+    let least = if focus == last { total / 2 } else { LEAST };
     let mut heights = want;
-    if sum <= total {
-        heights[focus] += total - sum;
+    if others.saturating_add(least) <= total {
+        heights[last] = total - others;
         return heights;
     }
-    let cap = (total / 6).max(3);
+    let cap = (total / 6).max(LEAST);
     for (i, h) in heights.iter_mut().enumerate() {
         *h = if i == focus { 0 } else { want[i].min(cap) };
     }
     let mut rest = total.saturating_sub(heights.iter().sum());
-    if rest < 3 {
+    if rest < LEAST {
         for (i, h) in heights.iter_mut().enumerate() {
             *h = if i == focus { 0 } else { 2 };
         }
         rest = total.saturating_sub(heights.iter().sum());
     }
-    heights[focus] = rest.max(3);
+    // What the focused one doesn't need goes to the last.
+    heights[focus] = rest.max(LEAST);
+    if focus != last && heights[focus] > want[focus] {
+        heights[last] += heights[focus] - want[focus];
+        heights[focus] = want[focus];
+    }
     heights
 }
 

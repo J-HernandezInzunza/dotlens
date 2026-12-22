@@ -9,13 +9,13 @@ use std::sync::{Arc, mpsc};
 use dotlens_core::{
     BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
     MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan,
-    RestoreView, UndoView,
+    RestoreView, UndoView, view,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::app::{
-    App, Backup, Msg, Notice, NoticeKind, Planned, Reason, Request, Write, WriteKind,
+    App, Backup, Msg, Notice, NoticeKind, Planned, Read, Reason, Request, Write, WriteKind,
 };
 use crate::feedback::error_text;
 use crate::load;
@@ -341,6 +341,16 @@ impl<'a> Engine<'a> {
                     .map_err(|err| self.unlisted(&err)),
                 dir,
             },
+            Request::Read { path, repo_path } => {
+                let captured = view::last_capture(self.ctx, &repo_path)
+                    .map(|last| last.map(|last| (self.readable(last.time), last.machine)))
+                    .map_err(|err| self.say(&err));
+                let preview = self.ctx.preview(&path).map_err(|err| self.say(&err));
+                Msg::Read {
+                    path,
+                    read: Read { captured, preview },
+                }
+            }
             Request::Look(path) => Msg::Looked {
                 inside: self.ctx.inside(&path).map_err(|err| self.say(&err)),
                 path,
@@ -935,6 +945,8 @@ mod new_file_tests;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tracked_tests;
 #[cfg(test)]
 mod tree_tests;
 #[cfg(test)]

@@ -1183,7 +1183,7 @@ impl Context {
     }
 
     /// Files and links committed at `repo_path` or under it in the data repo.
-    fn committed_under(&self, repo_path: &str) -> Result<Vec<String>> {
+    pub(crate) fn committed_under(&self, repo_path: &str) -> Result<Vec<String>> {
         let listed = git::run(
             &self.env,
             &self.repo,

@@ -1,4 +1,4 @@
-//! Draws the `App` into a frame: header, the three panels, the right pane, the notice line and
+//! Draws the `App` into a frame: header, the four panels, the right pane, the notice line and
 //! two rows of key hints. Reads the state; never changes it.
 
 use dotlens_core::view::Upstream;
@@ -202,6 +202,7 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
                 Panel::Capture => "Nothing to capture.",
                 Panel::Apply => "Nothing to apply.",
                 Panel::Conflicts => "No conflicts.",
+                Panel::Tracked => "Nothing tracked yet. Press + to start.",
             };
             Span::styled(empty, fg(p.muted)).render(
                 Rect {
@@ -261,7 +262,15 @@ pub(crate) struct RowText {
     pub note: String,
     /// The note without its detail, for a tight row.
     short: String,
-    note_color: Color,
+    pub note_color: Color,
+}
+
+#[cfg(test)]
+impl RowText {
+    /// The line's name as it's drawn, with its fold arrow.
+    pub(crate) fn name(&self) -> String {
+        format!("{}{}", self.prefix, self.label)
+    }
 }
 
 /// Where the other side's change came from: a machine, or the data repo when it was this
@@ -315,7 +324,7 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
 }
 
 /// A panel's line: a file, or a folder of new ones, with how many of them are chosen.
-fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
+pub(crate) fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
     let p = &app.palette;
     let marked = &app.marked[panel.index()];
     match line {
@@ -330,6 +339,49 @@ fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
             }
             text
         }
+        PanelRow::Folder { path, rows, open } if panel == Panel::Tracked => {
+            let all = rows.len();
+            let synced = rows
+                .iter()
+                .filter(|row| matches!(row.file.state, State::Clean { .. }))
+                .count();
+            let (note, note_color) = if synced == all {
+                (format!("{all} in sync"), p.muted)
+            } else {
+                (format!("{synced} of {all} in sync"), Color::Reset)
+            };
+            RowText {
+                lead: "  ",
+                lead_color: p.mark,
+                prefix: if *open { "▾ " } else { "▸ " },
+                label: format!("{path}/"),
+                short: format!("{synced}/{all}"),
+                note,
+                note_color,
+            }
+        }
+        PanelRow::Recipe { path, name } => RowText {
+            lead: "  ",
+            lead_color: p.mark,
+            prefix: "",
+            label: format!("{path}/"),
+            note: format!("{name} recipe · not tracked"),
+            short: format!("{name} recipe"),
+            note_color: p.recipe,
+        },
+        PanelRow::Elsewhere(elsewhere) => RowText {
+            lead: "  ",
+            lead_color: p.mark,
+            prefix: "",
+            label: format!(
+                "{} in {}",
+                crate::plans::count(elsewhere.files.len(), "file"),
+                elsewhere.profile
+            ),
+            note: "not used here".into(),
+            short: "not used".into(),
+            note_color: p.muted,
+        },
         PanelRow::Folder { path, rows, open } => {
             let all = rows.len();
             let chosen = rows
@@ -355,7 +407,7 @@ fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
 }
 
 /// `path` as it reads under `folder`: from there down.
-fn below(folder: &HomePath, path: &HomePath) -> String {
+pub(crate) fn below(folder: &HomePath, path: &HomePath) -> String {
     let rest = path.relative().strip_prefix(folder.relative());
     rest.map_or(path.relative(), |rest| rest.trim_start_matches('/'))
         .to_string()
@@ -499,7 +551,15 @@ fn notice(app: &App, buf: &mut Buffer, area: Rect) {
 /// the keys line up; a row that doesn't fit drops hints from its end, never cutting a key.
 fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let p = &app.palette;
-    let names = ["Capture", "Apply", "Conflicts", "Diff", "Global", "Tree"];
+    let names = [
+        "Capture",
+        "Apply",
+        "Conflicts",
+        "Tracked",
+        "Diff",
+        "Global",
+        "Tree",
+    ];
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
     let here = if let Some(Dialog::Plan(plan)) = &app.dialog {
         plan.title.as_str()

@@ -60,7 +60,7 @@ pub use track::{
     ChoicesPlan, IgnoreOutcome, RecipeOffer, TrackOutcome, TrackPlan, TrackWarning, UntrackPlan,
 };
 pub use view::{
-    CaptureEntry, CaptureView, Header, LeftOutEntry, MergeEntry, MergeView, Overview, PushView,
-    RestoreEntry, RestoreView, Row, UndoEntry, UndoView, Upstream,
+    CaptureEntry, CaptureView, Elsewhere, Header, Inventory, LastCapture, LeftOutEntry, MergeEntry,
+    MergeView, Overview, PushView, RestoreEntry, RestoreView, Row, UndoEntry, UndoView, Upstream,
 };
 pub use watch::{WatchPlan, WatchRoot};

@@ -27,7 +27,8 @@ fn new_files() -> (World, Context) {
 fn paths(app: &App) -> Vec<String> {
     app.lines(Panel::Capture)
         .iter()
-        .map(|line| line.path().to_string())
+        .filter_map(|line| line.path())
+        .map(|path| path.to_string())
         .collect()
 }
 

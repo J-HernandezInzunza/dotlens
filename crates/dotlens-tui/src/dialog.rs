@@ -326,7 +326,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         (
             "Move",
             vec![
-                ("1–3", "focus a panel"),
+                ("1–4", "focus a panel"),
                 (
                     "tab / shift-tab",
                     "next / previous panel; the diff comes last",
@@ -373,6 +373,13 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                     "merge both: git first; if it can't, your merge tool, after asking",
                 ),
             ],
+        ),
+        (
+            "Tracked",
+            vec![(
+                "enter",
+                "on a file, read it; on a folder, show or hide its files; on a folder with a recipe, see what it takes",
+            )],
         ),
         (
             "Track more (+)",

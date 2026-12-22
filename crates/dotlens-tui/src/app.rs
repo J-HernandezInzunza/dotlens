@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotlens_core::view::Upstream;
+use dotlens_core::view::{Elsewhere, Inventory, Upstream};
 use dotlens_core::{
     Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, Found, HomePath, Inside,
     LeftOutEntry, Listing, Membership, MergeView, Node, NodeKind, NodeStatus, Outcome, Overview,
@@ -46,12 +46,23 @@ enum Hit {
     Pane,
 }
 
+/// What the Tracked panel shows of a file beside its state, read once it's selected.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Read {
+    /// When it was last captured, as read here, and from which machine; `None` for never.
+    pub captured: Result<Option<(String, Option<String>)>, String>,
+    pub preview: Result<Preview, String>,
+}
+
 /// What the engine said, loaded before the screen draws.
 #[derive(Debug, Clone)]
 pub(crate) struct Data {
     pub overview: Overview,
     /// `None` when the branch has no upstream yet.
     pub upstream: Option<Upstream>,
+    /// Every file this machine tracks, in path order.
+    pub tracked: Vec<Row>,
+    pub inventory: Inventory,
     /// Each listed file's diff, or why it couldn't be read.
     pub diffs: BTreeMap<HomePath, Result<FileDiff, String>>,
     /// Each conflict's two sides since the last sync.
@@ -79,10 +90,16 @@ pub(crate) enum Panel {
     Capture,
     Apply,
     Conflicts,
+    Tracked,
 }
 
 impl Panel {
-    pub(crate) const ALL: [Panel; 3] = [Panel::Capture, Panel::Apply, Panel::Conflicts];
+    pub(crate) const ALL: [Panel; 4] = [
+        Panel::Capture,
+        Panel::Apply,
+        Panel::Conflicts,
+        Panel::Tracked,
+    ];
     pub(crate) const COUNT: usize = Panel::ALL.len();
 
     pub(crate) fn title(self) -> &'static str {
@@ -90,6 +107,7 @@ impl Panel {
             Panel::Capture => "Capture",
             Panel::Apply => "Apply",
             Panel::Conflicts => "Conflicts",
+            Panel::Tracked => "Tracked",
         }
     }
 
@@ -106,20 +124,26 @@ pub(crate) enum PanelRow<'a> {
         row: &'a Row,
         inside: Option<&'a HomePath>,
     },
-    /// New files that came with a tracked folder, as one line for the folder they're in.
+    /// Files of one folder as one line: in Capture, new ones that came with a tracked folder; in
+    /// Tracked, a tracked folder's.
     Folder {
         path: &'a HomePath,
         rows: Vec<&'a Row>,
         open: bool,
     },
+    /// An app folder with nothing tracked that dotlens has a recipe for.
+    Recipe { path: &'a HomePath, name: &'a str },
+    /// Files of a profile this machine doesn't use.
+    Elsewhere(&'a Elsewhere),
 }
 
 impl<'a> PanelRow<'a> {
-    /// The file's path, or the folder's.
-    pub(crate) fn path(&self) -> &'a HomePath {
+    /// The file's path, or the folder's; none for another profile's files.
+    pub(crate) fn path(&self) -> Option<&'a HomePath> {
         match self {
-            PanelRow::File { row, .. } => &row.file.path,
-            PanelRow::Folder { path, .. } => path,
+            PanelRow::File { row, .. } => Some(&row.file.path),
+            PanelRow::Folder { path, .. } | PanelRow::Recipe { path, .. } => Some(path),
+            PanelRow::Elsewhere(_) => None,
         }
     }
 
@@ -128,6 +152,7 @@ impl<'a> PanelRow<'a> {
         match self {
             PanelRow::File { row, .. } => vec![row],
             PanelRow::Folder { rows, .. } => rows.clone(),
+            PanelRow::Recipe { .. } | PanelRow::Elsewhere(_) => Vec::new(),
         }
     }
 }
@@ -170,6 +195,11 @@ pub(crate) enum Msg {
     Listed {
         dir: Option<HomePath>,
         listing: Result<Listing, Unlisted>,
+    },
+    /// What the Tracked panel shows of a file.
+    Read {
+        path: HomePath,
+        read: Read,
     },
     /// What a folder holds, for its details.
     Looked {
@@ -333,6 +363,11 @@ pub(crate) enum Request {
     StopSearch,
     /// What a file holds, for the pane and the viewer.
     Preview(HomePath),
+    /// When a tracked file was last captured, and what it holds.
+    Read {
+        path: HomePath,
+        repo_path: String,
+    },
     /// What a folder holds, for its details.
     Look(HomePath),
     /// What saving `choices` does to each of `nodes`.
@@ -394,6 +429,9 @@ pub(crate) struct App {
     pub area: Rect,
     /// Folders open in the panels; they start folded, so a burst of new files is one line.
     pub open: BTreeSet<HomePath>,
+    /// What's been read of tracked files, by path; `None` until the answer comes. Read again
+    /// after a refresh.
+    pub read: BTreeMap<HomePath, Option<Read>>,
     pub notice: Option<Notice>,
     /// A box over the screen; it has the keys while it's open.
     pub dialog: Option<Dialog>,
@@ -424,6 +462,7 @@ impl App {
             diff_scroll: 0,
             area: Rect::new(0, 0, 100, 30),
             open: BTreeSet::new(),
+            read: BTreeMap::new(),
             notice: None,
             dialog: None,
             back: None,
@@ -475,6 +514,9 @@ impl App {
                     tree.insides.insert(path, inside.ok());
                 }
             }
+            Msg::Read { path, read } => {
+                self.read.insert(path, Some(read));
+            }
             Msg::Weighed { choices, outcomes } => self.weighed(&choices, outcomes),
             Msg::Planned(planned) => self.planned(planned),
             Msg::Applied { data, notice } => {
@@ -514,7 +556,25 @@ impl App {
         }
         self.settle();
         self.read_selected();
+        self.read_tracked();
         self.weigh_shown();
+    }
+
+    /// Asks for what the Tracked panel shows of its selected file, unless it's read already.
+    fn read_tracked(&mut self) {
+        if self.focus != Panel::Tracked || self.tree.is_some() {
+            return;
+        }
+        let lines = self.lines(Panel::Tracked);
+        let Some(PanelRow::File { row, .. }) = lines.get(self.selected[Panel::Tracked.index()])
+        else {
+            return;
+        };
+        let (path, repo_path) = (row.file.path.clone(), row.file.repo_path.clone());
+        if !self.read.contains_key(&path) {
+            self.read.insert(path.clone(), None);
+            self.requests.push(Request::Read { path, repo_path });
+        }
     }
 
     /// Asks for what the tree's selected file or folder holds, for the pane, unless it's read
@@ -816,7 +876,9 @@ impl App {
     fn reload(&mut self, data: Data, reason: Reason) {
         let keys = Panel::ALL.map(|panel| self.row_key(panel, self.selected[panel.index()]));
         let before = self.waiting();
+        let empty = Panel::ALL.map(|panel| self.len(panel) == 0);
         self.data = data;
+        self.read.clear();
         if reason == Reason::Refresh {
             self.say_changed(&before);
         }
@@ -857,6 +919,17 @@ impl App {
         if reason == Reason::Write {
             self.off_deletions(self.focus);
             self.diff_scroll = 0;
+        }
+        // Something to do came with what the person just did (a pull): off to it from Tracked,
+        // which only had the keys for want of that. A change on disk never takes them.
+        if reason == Reason::Write
+            && !self.diff
+            && self.focus == Panel::Tracked
+            && let Some(next) = Panel::ALL
+                .into_iter()
+                .find(|p| empty[p.index()] && self.len(*p) > 0)
+        {
+            self.focus_panel(next);
         }
         if !self.diff
             && self.len(self.focus) == 0
@@ -924,10 +997,13 @@ impl App {
     }
 
     /// What a panel's row stands for, to find it again after a reload: a file's or a folder's
-    /// path.
-    fn row_key(&self, panel: Panel, index: usize) -> Option<HomePath> {
+    /// path, or a profile.
+    fn row_key(&self, panel: Panel, index: usize) -> Option<String> {
         let rows = self.lines(panel);
-        rows.get(index).map(|row| row.path().clone())
+        rows.get(index).map(|row| match row {
+            PanelRow::Elsewhere(elsewhere) => elsewhere.profile.to_string(),
+            _ => row.path().map_or(String::new(), |path| path.to_string()),
+        })
     }
 
     /// Moves the panel's selection to the nearest row that isn't a deletion, when it's on one.
@@ -1415,7 +1491,7 @@ impl App {
             KeyCode::Char('R') => self.refresh(),
             KeyCode::Char('d') if ctrl => self.scroll_diff(PAGE as isize),
             KeyCode::Char('u') if ctrl => self.scroll_diff(-(PAGE as isize)),
-            KeyCode::Char(c @ '1'..='3') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
+            KeyCode::Char(c @ '1'..='4') => self.focus_panel(Panel::ALL[c as usize - '1' as usize]),
             KeyCode::Char('0') => self.diff = true,
             KeyCode::Tab => self.cycle(1),
             KeyCode::BackTab => self.cycle(-1),
@@ -1456,9 +1532,22 @@ impl App {
                 self.write(WriteKind::Apply)
             }
             KeyCode::Char('m') if !self.diff && self.focus == Panel::Conflicts => self.merge(),
-            // On a folder, enter shows or hides its files; elsewhere it focuses the diff.
-            KeyCode::Enter if !self.diff && !self.toggle_fold() => self.diff = true,
+            KeyCode::Enter if !self.diff => self.enter(),
             _ => {}
+        }
+    }
+
+    /// On a folder, shows or hides its files; on a recipe's, opens the tree there; elsewhere the
+    /// keys go to the pane.
+    fn enter(&mut self) {
+        let lines = self.lines(self.focus);
+        if let Some(PanelRow::Recipe { path, .. }) = lines.get(self.selected[self.focus.index()]) {
+            let path = (*path).clone();
+            self.tree = Some(Tree::default());
+            self.notice = None;
+            self.show_folder(path.parent(), Some(path));
+        } else if !self.toggle_fold() {
+            self.diff = true;
         }
     }
 
@@ -1545,11 +1634,11 @@ impl App {
             files.map(|row| &row.file.path).collect()
         };
         if chosen.is_empty() {
-            let path = selected.path();
-            let why = if self.marked[i].is_empty() {
-                format!("i ignores new files. {path} is tracked: + stops tracking it.")
-            } else {
-                "i ignores new files, and none is chosen.".to_string()
+            let why = match selected.path().filter(|_| self.marked[i].is_empty()) {
+                Some(path) => {
+                    format!("i ignores new files. {path} is tracked: + stops tracking it.")
+                }
+                None => "i ignores new files, and none is chosen.".to_string(),
             };
             return self.info(&why);
         }
@@ -1836,8 +1925,13 @@ impl App {
                 let again = self.focus == panel && !self.diff;
                 self.focus_panel(panel);
                 if let Some(index) = index {
-                    if again && self.selected[panel.index()] == index {
-                        self.toggle_fold();
+                    let folds = !matches!(
+                        self.lines(panel).get(index),
+                        Some(PanelRow::File { .. } | PanelRow::Elsewhere(_)) | None
+                    );
+                    if again && folds && self.selected[panel.index()] == index {
+                        self.enter();
+                        return;
                     }
                     self.select(panel, index);
                 }
@@ -1975,45 +2069,32 @@ impl App {
             Panel::Capture => &overview.capture,
             Panel::Apply => &overview.restore,
             Panel::Conflicts => &overview.conflicts,
+            Panel::Tracked => &self.data.tracked,
         }
     }
 
-    /// The panel's lines: its files, with two or more new ones that came with a folder as one
-    /// line, their own under it while it's open.
+    /// The panel's lines: its files, with two or more of one folder as one line, their own under
+    /// it while it's open. In Capture those are new files that came with a tracked folder; in
+    /// Tracked, a tracked folder's, and what isn't tracked here comes last.
     pub(crate) fn lines(&self, panel: Panel) -> Vec<PanelRow<'_>> {
-        let rows = self.rows(panel);
-        let mut folders: BTreeMap<&HomePath, Vec<&Row>> = BTreeMap::new();
-        for row in rows {
-            if let Some(folder) = &row.folder {
-                folders.entry(folder).or_default().push(row);
-            }
-        }
-        let mut lines = Vec::new();
-        for row in rows {
-            let folder = row.folder.as_ref();
-            let Some(folder) = folder.filter(|f| folders.get(f).is_none_or(|r| r.len() > 1)) else {
-                lines.push(PanelRow::File { row, inside: None });
-                continue;
-            };
-            // On its first file, for all of them.
-            let Some(together) = folders.remove(folder) else {
-                continue;
-            };
-            let open = self.open.contains(folder);
-            lines.push(PanelRow::Folder {
-                path: folder,
-                rows: together.clone(),
-                open,
-            });
-            if open {
-                let inside = Some(folder);
-                lines.extend(
-                    together
-                        .into_iter()
-                        .map(|row| PanelRow::File { row, inside }),
-                );
-            }
-        }
+        let inventory = &self.data.inventory;
+        let folder_of = |row: &'_ Row| -> Option<&HomePath> {
+            inventory
+                .folders
+                .iter()
+                .find(|folder| folder.contains(&row.file.path))
+        };
+        let mut lines = match panel {
+            Panel::Tracked => grouped(self.rows(panel), &self.open, folder_of),
+            _ => return grouped(self.rows(panel), &self.open, |row| row.folder.as_ref()),
+        };
+        lines.extend(
+            inventory
+                .recipes
+                .iter()
+                .map(|(path, name)| PanelRow::Recipe { path, name }),
+        );
+        lines.extend(inventory.elsewhere.iter().map(PanelRow::Elsewhere));
         lines
     }
 
@@ -2164,6 +2245,8 @@ impl App {
         let enter = match self.lines(self.focus).get(selected) {
             Some(PanelRow::Folder { open: true, .. }) => "hide files",
             Some(PanelRow::Folder { .. }) => "show files",
+            Some(PanelRow::Recipe { .. }) => "see what it takes",
+            _ if self.focus == Panel::Tracked => "view",
             _ => "view diff",
         };
         vec![("enter", enter)]
@@ -2183,7 +2266,7 @@ impl App {
             ];
         }
         let mut hints = vec![
-            ("1-3", "panels"),
+            ("1-4", "panels"),
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
@@ -2229,6 +2312,44 @@ impl App {
             .iter()
             .any(|row| new(row) && self.marked[i].contains(&row.file.path))
     }
+}
+
+/// `rows` as lines, two or more of one folder (by `folder_of`) as one, in place of the first.
+fn grouped<'a>(
+    rows: &'a [Row],
+    opened: &BTreeSet<HomePath>,
+    folder_of: impl Fn(&'a Row) -> Option<&'a HomePath>,
+) -> Vec<PanelRow<'a>> {
+    let mut folders: BTreeMap<&HomePath, Vec<&Row>> = BTreeMap::new();
+    for row in rows {
+        if let Some(folder) = folder_of(row) {
+            folders.entry(folder).or_default().push(row);
+        }
+    }
+    let mut lines = Vec::new();
+    for row in rows {
+        let folder = folder_of(row).filter(|f| folders.get(f).is_none_or(|r| r.len() > 1));
+        let Some(folder) = folder else {
+            lines.push(PanelRow::File { row, inside: None });
+            continue;
+        };
+        // On its first file, for all of them.
+        let Some(together) = folders.remove(folder) else {
+            continue;
+        };
+        let open = opened.contains(folder);
+        lines.push(PanelRow::Folder {
+            path: folder,
+            rows: together.clone(),
+            open,
+        });
+        if open {
+            let inside = Some(folder);
+            let files = together.into_iter();
+            lines.extend(files.map(|row| PanelRow::File { row, inside }));
+        }
+    }
+    lines
 }
 
 /// A new file that only came with its folder: a tool may have written it.
