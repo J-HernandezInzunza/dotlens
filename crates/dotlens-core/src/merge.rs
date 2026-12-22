@@ -356,8 +356,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::compare::State;
-    use crate::context::tests::{Fixture, chmod, file, write};
-    use crate::git::tests::git;
+    use crate::context::tests::{Fixture, chmod, file};
+    use crate::git::tests::{git, write_script};
     use crate::restore::MergeTool;
     use crate::state::Op;
     use crate::{Error, LeftOutReason};
@@ -570,8 +570,7 @@ target = "~/.config/app"
     fn a_rejected_commit_writes_nothing_here() {
         let (f, result) = clean();
         let hooks = f.dir.path().join("hooks");
-        write(&hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n");
-        chmod(&hooks.join("pre-commit"), 0o755);
+        write_script(&hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n");
         git(
             &f.repo,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],

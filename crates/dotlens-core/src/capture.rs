@@ -602,8 +602,8 @@ mod tests {
 
     use super::LeftOutReason as Reason;
     use super::*;
-    use crate::context::tests::{Fixture, chmod, file, write};
-    use crate::git::tests::git;
+    use crate::context::tests::{Fixture, chmod, file};
+    use crate::git::tests::{git, write_script};
     use crate::state::Op;
     use crate::{Base, Error};
 
@@ -1164,8 +1164,7 @@ target = "~/.config/app"
             "#!/bin/sh\ngit diff --cached --name-only > '{}'\n",
             seen.display()
         );
-        write(&hooks.join("pre-commit"), &script);
-        chmod(&hooks.join("pre-commit"), 0o755);
+        write_script(&hooks.join("pre-commit"), &script);
         git(
             &f.repo,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -1215,11 +1214,10 @@ target = "~/.config/app"
             .live(".config/app/a", "new")
             .live(".config/app/b", "added");
         let hooks = f.dir.path().join("hooks");
-        write(
+        write_script(
             &hooks.join("pre-commit"),
             "#!/bin/sh\necho rejected by hook >&2\nexit 1\n",
         );
-        chmod(&hooks.join("pre-commit"), 0o755);
         git(
             &f.repo,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],

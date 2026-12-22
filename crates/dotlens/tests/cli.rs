@@ -5,13 +5,12 @@ mod common;
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use common::{Run, git, run_cli, write};
+use common::{Run, git, run_cli, write, write_script};
 use dotlens_core::{Env, FixedClock};
 use tempfile::TempDir;
 
@@ -946,8 +945,7 @@ fn keeping_mine(fx: &Fixture) -> Env {
 export GIT_CONFIG_PARAMETERS="'merge.tool=mine' 'mergetool.mine.cmd=cp \"\$LOCAL\" \"\$MERGED\"' 'mergetool.mine.trustexitcode=true'"
 exec git "$@"
 "#;
-    fs::write(&git, script).unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&git, script);
     Env {
         git,
         ..fx.env.clone()
