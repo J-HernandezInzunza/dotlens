@@ -156,8 +156,6 @@ pub const TOOL_DENY: &[ToolDeny] = &[
             "/.last-cleanup",
             "/.last-update-result.json",
             "/gh-pr-status-cache.json",
-            // Orca keeps it here, for its own view of Claude.
-            "/orca-agent-view.json",
             "**/*.tmp.*",
             "/settings.json.bak*",
             "**/*.heapsnapshot",

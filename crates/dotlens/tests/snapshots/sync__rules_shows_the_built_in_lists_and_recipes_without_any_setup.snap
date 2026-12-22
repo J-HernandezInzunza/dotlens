@@ -104,7 +104,6 @@ Paths are from the top of the app's folder.
     .last-cleanup
     .last-update-result.json
     gh-pr-status-cache.json
-    orca-agent-view.json
     **/*.tmp.*
     settings.json.bak*
     **/*.heapsnapshot

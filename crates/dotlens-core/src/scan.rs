@@ -551,14 +551,12 @@ mod tests {
             ".claude/daemon-auth-cooldown",
             ".claude/daemon-auth-status.json",
             ".claude/gh-pr-status-cache.json",
-            ".claude/orca-agent-view.json",
             ".claude/remote-settings.json",
             ".claude/remote-settings.json.synced-at",
             // The user's own, by the same names further in or close to them.
             ".claude/.gitignore",
             ".claude/keybindings.json",
             ".claude/skills/s/daemon-auth-notes.md",
-            ".claude/skills/s/orca-agent-view.json",
         ]);
 
         assert_eq!(
@@ -567,7 +565,6 @@ mod tests {
                 ".claude/.gitignore",
                 ".claude/keybindings.json",
                 ".claude/skills/s/daemon-auth-notes.md",
-                ".claude/skills/s/orca-agent-view.json",
             ]
         );
     }
