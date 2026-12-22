@@ -2,14 +2,35 @@
 source: crates/dotlens/tests/sync.rs
 expression: pi
 ---
-The pi recipe, version 1, for ~/.pi/agent
-  Tracks:
-    settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md,
-    APPEND_SYSTEM.md, models.json, mcp.json
-  Offered, not tracked (add one with `dotlens track ~/.pi/agent/<folder>`):
-    prompts/, themes/
-  Ignores:
-    none
-  Always left out of this folder, on top of the lists every folder gets (`dotlens rules`):
-    auth.json, mcp-auth.json, sessions/, trust.json, mcp.log*, tmp/, install/, npm/, bin/, cache/,
-    models-store.json, extensions/**/node_modules/
+The pi recipe, version 1
+
+Tracking ~/.pi/agent takes:
+  settings.json
+  keybindings.json
+  AGENTS.md
+  AGENTS.override.md
+  CLAUDE.md
+  SYSTEM.md
+  APPEND_SYSTEM.md
+  models.json
+  mcp.json
+
+Also recommended, tracked only if you add it:
+  prompts/   dotlens track ~/.pi/agent/prompts
+  themes/    dotlens track ~/.pi/agent/themes
+
+Never tracked:
+  auth.json
+  mcp-auth.json
+  sessions/
+  trust.json
+  mcp.log*
+  tmp/
+  install/
+  npm/
+  bin/
+  cache/
+  models-store.json
+  extensions/**/node_modules/
+
+Secrets, logs and caches are never tracked in any folder: `dotlens rules`.
