@@ -19,7 +19,7 @@ fn starts_on_the_first_panel_with_rows() {
     assert_eq!(app.focus, Panel::Apply);
 
     let app = App::new(fixture::quiet(), Theme::Dark);
-    assert_eq!(app.focus, Panel::Capture);
+    assert_eq!(app.focus, Panel::Tracked, "nothing to do: what there is");
 }
 
 #[test]
@@ -99,6 +99,7 @@ fn new_files_that_came_with_a_folder_are_one_line_until_opened() {
                 PanelRow::Folder { path, rows, open } => {
                     format!("{path}/ {} {open}", rows.len())
                 }
+                other => panic!("not in Capture: {other:?}"),
             })
             .collect()
     };
@@ -271,11 +272,12 @@ fn app() -> App {
 #[test]
 fn number_keys_focus_panels() {
     let mut app = app();
-    for (k, panel) in
-        ['2', '3', '1']
-            .into_iter()
-            .zip([Panel::Apply, Panel::Conflicts, Panel::Capture])
-    {
+    for (k, panel) in ['2', '3', '4', '1'].into_iter().zip([
+        Panel::Apply,
+        Panel::Conflicts,
+        Panel::Tracked,
+        Panel::Capture,
+    ]) {
         press(&mut app, &k.to_string());
         assert_eq!((app.focus, app.diff), (panel, false), "{k}");
     }
@@ -285,7 +287,7 @@ fn number_keys_focus_panels() {
 fn tab_cycles_through_the_panels_and_the_diff() {
     let mut app = app();
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.update(key(KeyCode::Tab));
         seen.push((app.focus, app.diff));
     }
@@ -294,15 +296,16 @@ fn tab_cycles_through_the_panels_and_the_diff() {
         [
             (Panel::Apply, false),
             (Panel::Conflicts, false),
-            (Panel::Conflicts, true),
+            (Panel::Tracked, false),
+            (Panel::Tracked, true),
             (Panel::Capture, false),
         ]
     );
-    // Back from Capture: the pane, still showing Capture's file, then Conflicts.
+    // Back from Capture: the pane, still showing Capture's file, then Tracked.
     app.update(key(KeyCode::BackTab));
     assert_eq!((app.focus, app.diff), (Panel::Capture, true));
     app.update(key(KeyCode::BackTab));
-    assert_eq!((app.focus, app.diff), (Panel::Conflicts, false));
+    assert_eq!((app.focus, app.diff), (Panel::Tracked, false));
 }
 
 #[test]
@@ -400,8 +403,8 @@ fn click(column: u16, row: u16) -> Msg {
 #[test]
 fn a_click_on_a_row_focuses_its_panel_and_selects_it() {
     let mut app = app();
-    // At 100x30 with Capture focused, Apply's rows are lines 20 to 22.
-    app.update(click(5, 21));
+    // At 100x30, Apply's rows are lines 8 to 10.
+    app.update(click(5, 9));
     assert_eq!((app.focus, app.diff), (Panel::Apply, false));
     assert_eq!(app.selected[1], 1);
     // A click on a panel's border focuses it without moving its selection.
@@ -433,7 +436,7 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
     let mut app = app();
     app.update(Msg::Wheel {
         column: 5,
-        row: 21,
+        row: 9,
         down: true,
     });
     assert_eq!(app.selected[1], 1, "Restore's selection moves");
@@ -502,13 +505,13 @@ fn hints_name_only_keys_that_work_here() {
         ]
     );
     let mut quiet = App::new(fixture::quiet(), Theme::Dark);
-    assert!(hints(&quiet).is_empty());
-    quiet.update(key(KeyCode::Tab));
+    assert_eq!(hints(&quiet), [("enter", "view")], "Tracked has the keys");
+    quiet.update(key(KeyCode::Char('1')));
     assert!(hints(&quiet).is_empty());
     assert_eq!(
         app.global_hints(),
         [
-            ("1-3", "panels"),
+            ("1-4", "panels"),
             ("tab", "next"),
             ("?", "keys, setup"),
             ("q", "quit"),
@@ -1070,4 +1073,245 @@ fn the_keys_box_says_what_p_does_when_both_sides_moved_on() {
         text.contains("offers to put this machine's commits after"),
         "{text}"
     );
+}
+
+// Tracked
+
+#[test]
+fn tracked_lists_everything_by_folder_then_what_isnt_tracked_here() {
+    let mut app = app();
+    let lines = |app: &App| -> Vec<String> {
+        app.lines(Panel::Tracked)
+            .iter()
+            .map(|line| match line {
+                PanelRow::File { row, inside } => {
+                    let indent = if inside.is_some() { "  " } else { "" };
+                    format!("{indent}{}", row.file.path)
+                }
+                PanelRow::Folder { path, rows, .. } => format!("{path}/ {}", rows.len()),
+                PanelRow::Recipe { path, name } => format!("{path}/ {name}"),
+                PanelRow::Elsewhere(other) => {
+                    format!("{} in {}", other.files.len(), other.profile)
+                }
+            })
+            .collect()
+    };
+    assert_eq!(
+        lines(&app),
+        [
+            "~/.bashrc",
+            "~/.claude/ 2",
+            "~/.config/gh/config.yml",
+            // One file of its folder: no folder needed.
+            "~/.config/herdr/config.toml",
+            "~/.config/starship.toml",
+            "~/.gitconfig",
+            "~/.npmrc",
+            "~/.zshrc",
+            "~/.pi/agent/ pi",
+            "2 in work",
+        ],
+        "new files that came with a folder aren't tracked yet"
+    );
+    press(&mut app, "4j");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        lines(&app)[1..4],
+        [
+            "~/.claude/ 2",
+            "  ~/.claude/CLAUDE.md",
+            "  ~/.claude/settings.json"
+        ]
+    );
+}
+
+#[test]
+fn a_tracked_file_is_read_once_when_selected_and_again_after_a_refresh() {
+    let mut app = app();
+    let asked = |app: &mut App| -> Vec<String> {
+        app.take_requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Read { path, .. } => Some(path.to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(
+        asked(&mut app).is_empty(),
+        "not while another panel has the keys"
+    );
+    press(&mut app, "4");
+    assert_eq!(asked(&mut app), ["~/.bashrc"]);
+    press(&mut app, "jk");
+    assert!(
+        asked(&mut app).is_empty(),
+        "a folder isn't read, nor a file twice"
+    );
+    let data = Box::new(fixture::scenario());
+    app.update(Msg::Reloaded(data, Reason::Refresh));
+    assert_eq!(asked(&mut app), ["~/.bashrc"]);
+}
+
+#[test]
+fn enter_on_a_folder_with_a_recipe_opens_the_tree_on_it() {
+    let mut app = app();
+    press(&mut app, "4Gk");
+    assert_eq!(hints(&app), [("enter", "see what it takes")]);
+    app.take_requests();
+    app.update(key(KeyCode::Enter));
+    let tree = app.tree.as_ref().unwrap();
+    assert_eq!(tree.zoom, Some(fixture::path("~/.pi")));
+    assert_eq!(tree.reselect, Some(fixture::path("~/.pi/agent")));
+    assert!(
+        app.take_requests()
+            .contains(&Request::List(Some(fixture::path("~/.pi"))))
+    );
+}
+
+/// Each panel's height on a screen this tall.
+fn heights(app: &App, height: u16) -> [u16; Panel::COUNT] {
+    let area = ratatui::layout::Rect::new(0, 0, 100, height);
+    let areas = crate::layout::areas(app, area).unwrap();
+    areas.panels.map(|rect| rect.height)
+}
+
+#[test]
+fn room_to_spare_goes_to_the_panels_with_something_to_do() {
+    // Nothing waiting: two rows each at least, and Tracked no taller than what it lists (three
+    // files, the separator, a recipe and a profile).
+    let quiet = App::new(fixture::quiet(), Theme::Dark);
+    assert_eq!(quiet.focus, Panel::Tracked);
+    assert_eq!(heights(&quiet, 24), [4, 4, 4, 8]);
+    assert_eq!(heights(&quiet, 50), [13, 13, 12, 8]);
+    // Capture 4 lines, Apply 3, Conflicts 1, Tracked 8 files and what's under them.
+    let app = app();
+    assert_eq!(heights(&app, 30), [6, 5, 4, 11]);
+    assert_eq!(heights(&app, 40), [9, 8, 6, 13]);
+    // Where the keys are changes nothing while everything fits.
+    let mut tracked = App::new(fixture::scenario(), Theme::Dark);
+    tracked.focus = Panel::Tracked;
+    assert_eq!(heights(&tracked, 40), heights(&app, 40));
+}
+
+/// The scenario with `n` files tracked, each by itself.
+fn with_tracked(n: usize) -> App {
+    let mut app = app();
+    let row = app.data.tracked[0].clone();
+    app.data.tracked = (0..n)
+        .map(|k| {
+            let mut row = row.clone();
+            row.file.path = fixture::path(&format!("~/.file{k:03}"));
+            row
+        })
+        .collect();
+    app
+}
+
+#[test]
+fn a_long_tracked_list_takes_half_the_screen_and_more_only_with_the_keys_in_it() {
+    let mut app = with_tracked(200);
+    assert_eq!(heights(&app, 54), [10, 8, 7, 25]);
+    app.focus = Panel::Tracked;
+    // The others keep every line they have.
+    assert_eq!(heights(&app, 54), [6, 5, 4, 35]);
+}
+
+#[test]
+fn short_of_room_the_panel_with_the_keys_shows_the_most() {
+    let mut app = app();
+    assert_eq!(heights(&app, 24), [6, 5, 4, 5]);
+    press(&mut app, "4");
+    let tight = heights(&app, 24);
+    assert!(tight[3] >= 9, "{tight:?}");
+    // However little room there is, the panels fit in it.
+    for height in 5..60 {
+        for panel in Panel::ALL {
+            app.focus = panel;
+            let sum: u16 = heights(&app, height).iter().sum();
+            assert!(sum <= height - 4, "{panel:?} at {height}: {sum}");
+            if height >= 24 {
+                assert_eq!(sum, height - 4, "{panel:?} at {height}: all used");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_isnt_tracked_stays_at_the_bottom_of_tracked_while_the_files_scroll() {
+    use crate::layout::Slot;
+    let mut app = with_tracked(200);
+    press(&mut app, "4");
+    let slots = |app: &App| {
+        let height = heights(app, 30)[Panel::Tracked.index()] - 2;
+        crate::layout::slots(app, Panel::Tracked, height)
+    };
+    let shown = slots(&app);
+    let room = shown.len() - 3;
+    assert_eq!(shown[0], Slot::Line(0));
+    assert_eq!(
+        shown[room..],
+        [Slot::Rule, Slot::Line(200), Slot::Line(201)],
+        "under a separator"
+    );
+    // To the last file: the files scroll, the rest stays.
+    press(&mut app, "G");
+    assert_eq!(app.selected[3], 201, "the last line is under the separator");
+    press(&mut app, "kk");
+    assert_eq!(app.selected[3], 199);
+    let shown = slots(&app);
+    assert_eq!(shown[room - 1], Slot::Line(199));
+    assert_eq!(
+        shown[room..],
+        [Slot::Rule, Slot::Line(200), Slot::Line(201)]
+    );
+    // Down into it: the files stay where they were.
+    press(&mut app, "j");
+    assert_eq!(slots(&app)[..room], shown[..room]);
+}
+
+#[test]
+fn a_click_under_the_separator_selects_what_is_there_and_on_it_nothing() {
+    let mut app = app();
+    app.update(Msg::Resize {
+        width: 100,
+        height: 40,
+    });
+    let areas = crate::layout::areas(&app, app.area).unwrap();
+    let bottom = areas.panels[3].bottom() - 1;
+    app.update(click(5, bottom - 2));
+    assert_eq!(
+        (app.focus, app.selected[3]),
+        (Panel::Tracked, 8),
+        "the recipe"
+    );
+    app.update(click(5, bottom - 3));
+    assert_eq!(app.selected[3], 8, "the separator isn't a line");
+}
+
+#[test]
+fn nothing_can_be_chosen_in_tracked() {
+    let mut app = app();
+    press(&mut app, "4 Acai");
+    assert!(app.marked.iter().all(BTreeSet::is_empty));
+    assert!(app.dialog.is_none());
+    assert!(
+        !app.take_requests()
+            .iter()
+            .any(|request| matches!(request, Request::Plan(_)))
+    );
+}
+
+#[test]
+fn work_that_comes_with_a_pull_takes_the_keys_from_tracked_and_a_live_refresh_doesnt() {
+    for (reason, focus) in [
+        (Reason::Write, Panel::Capture),
+        (Reason::Refresh, Panel::Tracked),
+        (Reason::Fetch, Panel::Tracked),
+    ] {
+        let mut app = App::new(fixture::quiet(), Theme::Dark);
+        assert_eq!(app.focus, Panel::Tracked);
+        app.update(Msg::Reloaded(Box::new(fixture::scenario()), reason));
+        assert_eq!(app.focus, focus, "{reason:?}");
+    }
 }

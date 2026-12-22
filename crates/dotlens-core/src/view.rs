@@ -3,15 +3,17 @@
 //! strings; the CLI, the TUI and the desktop app word it themselves.
 //!
 //! Sorting a status into panels reads nothing more. What costs git calls (the commits to push
-//! and pull) is a separate call, made by the frontends that show it, so a command that doesn't
-//! can't fail on it.
+//! and pull, what other profiles hold) is a separate call, made by the frontends that show it,
+//! so a command that doesn't can't fail on it.
 
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::compare::{Action, State};
 use crate::context::{Context, FileStatus, Status};
 use crate::machine::MachineName;
 use crate::paths::{HomePath, ProfileName};
+use crate::recipes::recipes;
 use crate::rules::names_file;
 use crate::{Error, Result, git};
 
@@ -151,6 +153,106 @@ fn named_itself(ctx: &Context, file: &FileStatus) -> bool {
                 || entry.target.contains(&file.path)
                     && names_file(entry, &ctx.env().home, &file.path))
     })
+}
+
+/// What frames a list of everything tracked: which folders are, what else could be, and what the
+/// data repo holds for other machines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Inventory {
+    /// This machine's tracked folders, to list their files together.
+    pub folders: Vec<HomePath>,
+    /// App folders here dotlens has a recipe for, with nothing in them tracked, and the recipe.
+    pub recipes: Vec<(HomePath, String)>,
+    /// Files of the profiles this machine doesn't use.
+    pub elsewhere: Vec<Elsewhere>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Elsewhere {
+    pub profile: ProfileName,
+    pub files: Vec<HomePath>,
+}
+
+pub fn inventory(ctx: &Context) -> Result<Inventory> {
+    let home = &ctx.env().home;
+    let mine = |profile: &ProfileName| ctx.config().profiles.contains(profile);
+    let entries: Vec<&HomePath> = ctx
+        .manifest()
+        .entries
+        .iter()
+        .filter(|entry| mine(&entry.profile))
+        .map(|entry| &entry.target)
+        .collect();
+    let recipes = recipes()
+        .iter()
+        .flat_map(|recipe| {
+            std::iter::once(&recipe.target)
+                .chain(&recipe.target_linux)
+                .filter_map(|target| HomePath::try_from(format!("~/{target}")).ok())
+                .map(|target| (target, recipe.name.clone()))
+        })
+        .filter(|(target, _)| target.under(home).is_dir())
+        .filter(|(target, _)| {
+            !entries
+                .iter()
+                .any(|entry| *entry == target || entry.contains(target) || target.contains(entry))
+        })
+        .collect();
+    let mut elsewhere = Vec::new();
+    for profile in ctx.manifest().profiles.keys().filter(|p| !mine(p)) {
+        let prefix = format!("{profile}/");
+        let files: Vec<HomePath> = ctx
+            .committed_under(&prefix)?
+            .iter()
+            .filter_map(|repo_path| repo_path.strip_prefix(&prefix))
+            .filter_map(|relative| HomePath::try_from(format!("~/{relative}")).ok())
+            .collect();
+        if !files.is_empty() {
+            elsewhere.push(Elsewhere {
+                profile: profile.clone(),
+                files,
+            });
+        }
+    }
+    Ok(Inventory {
+        folders: entries
+            .into_iter()
+            .filter(|target| target.under(home).is_dir())
+            .cloned()
+            .collect(),
+        recipes,
+        elsewhere,
+    })
+}
+
+/// When a file was last captured, and from which machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LastCapture {
+    pub time: Timestamp,
+    /// `None` for a commit dotlens didn't make.
+    pub machine: Option<String>,
+}
+
+/// The last commit that touched the snapshot at `repo_path`; `None` when none has.
+pub fn last_capture(ctx: &Context, repo_path: &str) -> Result<Option<LastCapture>> {
+    // As written, never as a pattern: a path may hold `[` or `*`.
+    let path = format!(":(literal){repo_path}");
+    let format = "--format=%ct%n%(trailers:key=Machine,valueonly)";
+    let said = git::run(ctx.env(), ctx.repo(), &["log", "-1", format, "--", &path])?;
+    let mut lines = said.lines();
+    let Some(seconds) = lines.next() else {
+        return Ok(None);
+    };
+    let time = seconds
+        .parse()
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .ok_or_else(|| Error::GitOutput(said.trim().to_string()))?;
+    let machine = lines.next().map(str::trim).filter(|m| !m.is_empty());
+    Ok(Some(LastCapture {
+        time,
+        machine: machine.map(String::from),
+    }))
 }
 
 /// `None` when the branch has no upstream (never pushed) or the repo isn't on a branch.
@@ -516,6 +618,74 @@ ignore = []
                 new_file("~/.config/app/top.toml", false, None),
             ]
         );
+    }
+
+    #[test]
+    fn the_inventory_names_folders_recipes_not_used_and_other_profiles_files() {
+        let manifest = format!(
+            "{MANIFEST}[profiles.work]\n[profiles.empty]\n\
+             [[entry]]\nprofile = \"work\"\ntarget = \"~/.config/vpn\"\n"
+        );
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".config/app/a", "x")
+            .live(".pi/agent/settings.json", "{}")
+            .live(".claude/settings.json", "{}")
+            .snapshot("work/.config/vpn/one.conf", "1")
+            .snapshot("work/.config/vpn/two.conf", "2");
+        let inventory = |fx: &Fixture| inventory(&Context::load(fx.env.clone()).unwrap()).unwrap();
+
+        let found = inventory(&fx);
+
+        let paths = |list: &[HomePath]| {
+            let paths = list.iter().map(|path| path.to_string());
+            paths.collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&found.folders), ["~/.config/app", "~/.pi/agent"]);
+        let recipes: Vec<(String, &str)> = found
+            .recipes
+            .iter()
+            .map(|(path, name)| (path.to_string(), name.as_str()))
+            .collect();
+        assert_eq!(recipes, [("~/.claude".to_string(), "claude")]);
+        assert_eq!(found.elsewhere.len(), 1, "a profile with no files isn't");
+        assert_eq!(found.elsewhere[0].profile.as_str(), "work");
+        assert_eq!(
+            paths(&found.elsewhere[0].files),
+            ["~/.config/vpn/one.conf", "~/.config/vpn/two.conf"]
+        );
+
+        // A folder in it tracked by itself: something of the app's is.
+        let manifest =
+            format!("{MANIFEST}[[entry]]\nprofile = \"base\"\ntarget = \"~/.claude/skills\"\n");
+        let fx = Fixture::new(&manifest, &["base"]);
+        fx.live(".claude/skills/s.md", "x");
+        assert!(inventory(&fx).recipes.is_empty());
+    }
+
+    #[test]
+    fn the_last_capture_says_when_and_from_which_machine() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/a", "1");
+        let last = |path: &str| {
+            let ctx = Context::load(fx.env.clone()).unwrap();
+            last_capture(&ctx, path).unwrap()
+        };
+        assert_eq!(last("base/.config/app/a"), None);
+
+        let mut ctx = Context::load(fx.env.clone()).unwrap();
+        let pick = crate::Pick {
+            repo_path: "base/.config/app/a".into(),
+            action: Track,
+        };
+        let plan = ctx.plan_capture(&[pick]).unwrap();
+        ctx.apply_capture(plan).unwrap();
+
+        let found = last("base/.config/app/a").unwrap();
+        assert_eq!(found.machine.as_deref(), Some(&*ctx.config().machine));
+        assert_eq!(last("base/.config/app/[a]"), None, "never a pattern");
+        // One git made by hand has no machine.
+        fx.snapshot("base/.config/app/b", "2");
+        assert_eq!(last("base/.config/app/b").unwrap().machine, None);
     }
 
     #[test]

@@ -284,8 +284,16 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
             held.insert(entry.file.path.clone(), entry);
         }
     }
+    let tracked = overview
+        .rows()
+        .into_iter()
+        .filter(|row| !app::came_along(row))
+        .cloned()
+        .collect();
     Ok(Data {
         upstream: view::upstream(ctx)?,
+        tracked,
+        inventory: view::inventory(ctx)?,
         overview,
         diffs,
         conflicts,

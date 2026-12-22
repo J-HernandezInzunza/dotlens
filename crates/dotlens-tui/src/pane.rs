@@ -2,14 +2,16 @@
 //! file is held back, or for a folder, what's in it. Prose wraps to the pane; diffs never do.
 
 use dotlens_core::{
-    BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Row, Side, State, mixed_files,
+    BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Preview, Row, Side, State,
+    mixed_files,
 };
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::{App, Panel, PanelRow, came_along};
+use crate::dialog::not_shown;
 use crate::theme::Palette;
-use crate::ui::{bold, fg, row_text};
+use crate::ui::{below, bold, fg, row_text};
 
 /// One line of the pane or a dialog: prose wraps, a diff line is cut at the edge.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +119,7 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
             Panel::Capture => "Nothing to capture.",
             Panel::Apply => "Nothing to apply.",
             Panel::Conflicts => "No conflicts.",
+            Panel::Tracked => "Nothing tracked yet. Press + to start.",
         };
         (
             " Diff ".to_string(),
@@ -124,7 +127,40 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
         )
     };
     match app.lines(app.focus).get(selected) {
+        Some(PanelRow::File { row, .. }) if app.focus == Panel::Tracked => tracked_pane(app, row),
         Some(PanelRow::File { row, .. }) => file_pane(app, row),
+        Some(PanelRow::Folder { path, rows, .. }) if app.focus == Panel::Tracked => {
+            let lines = rows.iter().map(|row| {
+                let text = row_text(p, row);
+                cut(Line::from(vec![
+                    Span::raw(format!("{} · ", below(path, &row.file.path))),
+                    Span::styled(text.note, fg(text.note_color)),
+                ]))
+            });
+            (format!(" {path}/ · {} files ", rows.len()), lines.collect())
+        }
+        Some(PanelRow::Recipe { path, name }) => (
+            format!(" {path}/ · {name} recipe "),
+            note(
+                p,
+                "dotlens has a recipe for this folder.".into(),
+                p.recipe,
+                "Nothing in it is tracked. Press enter to see what it takes.",
+            )
+            .to_vec(),
+        ),
+        Some(PanelRow::Elsewhere(elsewhere)) => {
+            let profile = &elsewhere.profile;
+            let mut lines = note(
+                p,
+                format!("This machine doesn't use the {profile} profile."),
+                Color::Reset,
+                "The data repo keeps its files for machines that do.",
+            )
+            .to_vec();
+            lines.extend(elsewhere.files.iter().map(|path| cut(path.to_string())));
+            (format!(" {profile} · not used here "), lines)
+        }
         Some(PanelRow::Folder { path, rows, .. }) => {
             let count = rows.len();
             let mut lines = note(
@@ -134,11 +170,11 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
                 "c captures them, i ignores the folder. Choosing all skips them.",
             )
             .to_vec();
-            lines.extend(rows.iter().map(|row| {
-                let file = row.file.path.relative();
-                let below = file.strip_prefix(path.relative()).unwrap_or(file);
-                cut(format!("  {}", below.trim_start_matches('/')))
-            }));
+            lines.extend(
+                rows.iter()
+                    .map(|row| cut(format!("  {}", below(path, &row.file.path)))),
+            );
+
             (format!(" {path}/ · {count} new "), lines)
         }
         None => nothing(),
@@ -153,6 +189,59 @@ fn note(p: &Palette, fact: String, color: Color, then: &str) -> [PaneLine; 3] {
         prose(Line::styled(then.to_string(), fg(p.muted))),
         blank(),
     ]
+}
+
+/// A tracked file: whether it's in sync, when it was last captured and from where, and what it
+/// holds.
+fn tracked_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
+    let p = &app.palette;
+    let text = row_text(p, row);
+    let title = format!(" {} · {} ", row.file.path, text.note);
+    let panel = match row.file.state {
+        State::Clean { .. } => None,
+        State::ChangedHere { .. } | State::DeletedHere | State::Untracked => Some("Capture"),
+        State::ChangedThere { .. } | State::DeletedThere | State::MissingHere => Some("Apply"),
+        State::Conflict { .. } => Some("Conflicts"),
+    };
+    let fact = match panel {
+        None => Line::styled("In sync.", bold().fg(p.fresh)),
+        Some(panel) => Line::styled(
+            format!("Waiting in {panel}, with its diff."),
+            bold().fg(text.note_color),
+        ),
+    };
+    let mut lines = vec![prose(fact)];
+    let Some(Some(read)) = app.read.get(&row.file.path) else {
+        return (title, lines);
+    };
+    let captured = match &read.captured {
+        Ok(Some((when, Some(machine)))) => format!("Last captured {when}, from {machine}."),
+        Ok(Some((when, None))) => format!("Last changed in the data repo {when}, not by dotlens."),
+        Ok(None) => "Not captured yet.".to_string(),
+        Err(err) => format!("Couldn't read its history: {err}"),
+    };
+    lines.push(prose(Line::styled(captured, fg(p.muted))));
+    // Not here, so there's nothing to show.
+    if row.file.live.is_none() {
+        return (title, lines);
+    }
+    lines.push(blank());
+    match &read.preview {
+        Ok(Preview::Text {
+            lines: text,
+            masked,
+        }) => {
+            if *masked > 0 {
+                lines.push(prose(Line::styled(
+                    "Secret-looking values show as ****.",
+                    fg(p.muted),
+                )));
+            }
+            lines.extend(text.iter().map(|line| cut(line.clone())));
+        }
+        other => lines.push(prose(Line::styled(not_shown(other), fg(p.muted)))),
+    }
+    (title, lines)
 }
 
 /// A file row: prose for what the change means where it isn't plain, then its diff.

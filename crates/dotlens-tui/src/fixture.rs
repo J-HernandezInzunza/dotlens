@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use dotlens_core::secrets::Finding;
-use dotlens_core::view::{Header, Upstream};
+use dotlens_core::view::{Elsewhere, Header, Inventory, Upstream};
 use dotlens_core::{
     AllowedSecret, BaseKind, ConflictDiff, FileDiff, FileState, FileStatus, Found, HomePath, Hunk,
     Inside, LeftOutEntry, LeftOutReason, Line, LineKind, Listing, Membership, Mode, Node, NodeKind,
@@ -282,8 +282,27 @@ pub(crate) fn scenario() -> Data {
             file: gh,
         },
     );
+    let tracked = overview
+        .rows()
+        .into_iter()
+        .filter(|row| !crate::app::came_along(row))
+        .cloned()
+        .collect();
+    let inventory = Inventory {
+        folders: vec![path("~/.claude"), path("~/.config/herdr")],
+        recipes: vec![(path("~/.pi/agent"), "pi".into())],
+        elsewhere: vec![Elsewhere {
+            profile: "work".to_string().try_into().unwrap(),
+            files: vec![
+                path("~/.config/vpn/one.conf"),
+                path("~/.config/vpn/two.conf"),
+            ],
+        }],
+    };
     Data {
         overview,
+        tracked,
+        inventory,
         upstream: Some(Upstream {
             ahead: 1,
             behind: 0,
@@ -307,6 +326,7 @@ pub(crate) fn quiet() -> Data {
     data.overview.capture.clear();
     data.overview.restore.clear();
     data.overview.conflicts.clear();
+    data.tracked = data.overview.in_sync.clone();
     data.upstream = None;
     data
 }

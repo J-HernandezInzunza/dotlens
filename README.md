@@ -83,7 +83,7 @@ dotlens apply                # shows what lands here, backs up, writes
 ![Capture a change, push it past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
 
 Run `dotlens` with no arguments, on a machine that's set up, to open it. Three panels hold what
-needs you, and the selected file's diff sits beside them:
+needs you, a fourth everything you track, and the selected file's diff sits beside them:
 
 - **Capture**: changed, deleted or new here. `c` copies it into the data repo; `i` ignores a new
   file. New files that only came with a tracked folder fold into one line, and choosing
@@ -92,6 +92,9 @@ needs you, and the selected file's diff sits beside them:
   keeps this machine's version instead.
 - **Conflicts**: changed on both sides. `c` keeps this machine's version, `a` takes the other
   machine's, `m` merges the two.
+- **Tracked**: every file this machine tracks, by folder, and whether it's in sync. Select one to
+  see when it was last captured, from which machine, and what it holds. App folders dotlens has
+  a recipe for and you don't track yet come last, then what other machines' profiles hold.
 
 `P` pushes, after showing each outgoing commit and the secret scan; `p` pulls. When both machines
 moved on, either one offers to put this machine's commits after the remote's, and changes nothing

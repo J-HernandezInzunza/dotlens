@@ -1,5 +1,7 @@
-//! Draws the `App` into a frame: header, the three panels, the right pane, the notice line and
+//! Draws the `App` into a frame: header, the four panels, the right pane, the notice line and
 //! two rows of key hints. Reads the state; never changes it.
+
+use std::collections::BTreeMap;
 
 use dotlens_core::view::Upstream;
 use dotlens_core::{HomePath, Row, State};
@@ -12,7 +14,7 @@ use ratatui::widgets::{Block, BorderType, Widget};
 
 use crate::app::{App, NoticeKind, Panel, PanelRow, came_along};
 use crate::dialog::{self, Dialog};
-use crate::layout::{self, Areas};
+use crate::layout::{self, Areas, Slot};
 use crate::pane;
 use crate::theme::Palette;
 
@@ -181,9 +183,8 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             panel.index() + 1,
             panel.title()
         );
-        let len = app.len(panel);
         let inner = layout::inner(rect);
-        let visible = inner.height as usize;
+        let (len, visible) = layout::scrolling(app, panel, inner.height);
         let offset = app.offset[panel.index()];
         let selected = app.selected[panel.index()];
         let mut block = framed(p, focused, title, rect.width);
@@ -197,35 +198,46 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             );
         }
         block.render(rect, buf);
-        if len == 0 {
-            let empty = match panel {
-                Panel::Capture => "Nothing to capture.",
-                Panel::Apply => "Nothing to apply.",
-                Panel::Conflicts => "No conflicts.",
-            };
-            Span::styled(empty, fg(p.muted)).render(
-                Rect {
-                    x: inner.x + 1,
-                    width: inner.width.saturating_sub(1),
-                    height: inner.height.min(1),
-                    ..inner
-                },
-                buf,
-            );
-            continue;
-        }
-        let lines: Vec<RowText> = app
-            .lines(panel)
-            .iter()
-            .map(|line| line_text(app, panel, line))
+        let lines = app.lines(panel);
+        let mut rows: Vec<(Slot, Option<Placed>)> = layout::slots(app, panel, inner.height)
+            .into_iter()
+            .map(|slot| match slot {
+                Slot::Line(index) => {
+                    let text = line_text(app, panel, &lines[index]);
+                    (slot, Some(Placed::new(text, inner.width)))
+                }
+                _ => (slot, None),
+            })
             .collect();
-        for (k, line) in lines.iter().skip(offset).take(visible).enumerate() {
+        tell_apart(&mut rows);
+        for (k, (slot, row)) in rows.into_iter().enumerate() {
             let at = Rect {
                 y: inner.y + k as u16,
                 height: 1,
                 ..inner
             };
-            draw_row(p, buf, at, line, offset + k == selected, focused);
+            match (slot, row) {
+                (Slot::Line(index), Some(row)) => {
+                    draw_row(p, buf, at, &row, index == selected, focused);
+                }
+                (Slot::Rule, _) => {
+                    let label = " ─ not tracked here ";
+                    let room = (at.width as usize).saturating_sub(label.chars().count() + 1);
+                    let rule = format!("{label}{}", "─".repeat(room));
+                    buf.set_stringn(at.x, at.y, rule, at.width as usize, fg(p.muted));
+                }
+                (Slot::Nothing, _) => {
+                    let empty = match panel {
+                        Panel::Capture => "Nothing to capture.",
+                        Panel::Apply => "Nothing to apply.",
+                        Panel::Conflicts => "No conflicts.",
+                        Panel::Tracked => "Nothing tracked yet. Press + to start.",
+                    };
+                    let room = at.width.saturating_sub(1) as usize;
+                    buf.set_stringn(at.x + 1, at.y, empty, room, fg(p.muted));
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -261,7 +273,15 @@ pub(crate) struct RowText {
     pub note: String,
     /// The note without its detail, for a tight row.
     short: String,
-    note_color: Color,
+    pub note_color: Color,
+}
+
+#[cfg(test)]
+impl RowText {
+    /// The line's name as it's drawn, with its fold arrow.
+    pub(crate) fn name(&self) -> String {
+        format!("{}{}", self.prefix, self.label)
+    }
 }
 
 /// Where the other side's change came from: a machine, or the data repo when it was this
@@ -278,7 +298,8 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
     let (note, short, note_color) = match row.file.state {
         State::ChangedHere { mode_only } => {
             let note = format!("{}changed here", mode(mode_only));
-            (note.clone(), note, p.capture)
+            // Tight: only this machine's changes say it without a machine.
+            (note, format!("{}changed", mode(mode_only)), p.capture)
         }
         State::DeletedHere => ("deleted here".into(), "deleted".into(), p.gone),
         State::Untracked => ("new".into(), "new".into(), p.fresh),
@@ -315,7 +336,7 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
 }
 
 /// A panel's line: a file, or a folder of new ones, with how many of them are chosen.
-fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
+pub(crate) fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
     let p = &app.palette;
     let marked = &app.marked[panel.index()];
     match line {
@@ -330,6 +351,49 @@ fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
             }
             text
         }
+        PanelRow::Folder { path, rows, open } if panel == Panel::Tracked => {
+            let all = rows.len();
+            let synced = rows
+                .iter()
+                .filter(|row| matches!(row.file.state, State::Clean { .. }))
+                .count();
+            let (note, note_color) = if synced == all {
+                (format!("{all} in sync"), p.muted)
+            } else {
+                (format!("{synced} of {all} in sync"), Color::Reset)
+            };
+            RowText {
+                lead: "  ",
+                lead_color: p.mark,
+                prefix: if *open { "▾ " } else { "▸ " },
+                label: format!("{path}/"),
+                short: format!("{synced} of {all}"),
+                note,
+                note_color,
+            }
+        }
+        PanelRow::Recipe { path, name } => RowText {
+            lead: "  ",
+            lead_color: p.mark,
+            prefix: "",
+            label: format!("{path}/"),
+            note: format!("{name} recipe"),
+            short: format!("{name} recipe"),
+            note_color: p.recipe,
+        },
+        PanelRow::Elsewhere(elsewhere) => RowText {
+            lead: "  ",
+            lead_color: p.mark,
+            prefix: "",
+            label: format!(
+                "{} in {}",
+                crate::plans::count(elsewhere.files.len(), "file"),
+                elsewhere.profile
+            ),
+            note: "not used here".into(),
+            short: "not used".into(),
+            note_color: p.muted,
+        },
         PanelRow::Folder { path, rows, open } => {
             let all = rows.len();
             let chosen = rows
@@ -355,13 +419,77 @@ fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
 }
 
 /// `path` as it reads under `folder`: from there down.
-fn below(folder: &HomePath, path: &HomePath) -> String {
+pub(crate) fn below(folder: &HomePath, path: &HomePath) -> String {
     let rest = path.relative().strip_prefix(folder.relative());
     rest.map_or(path.relative(), |rest| rest.trim_start_matches('/'))
         .to_string()
 }
 
-fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bool, focused: bool) {
+/// A line as it fits its row: the path, cut if it must be, and the note after it.
+struct Placed {
+    row: RowText,
+    label: String,
+    /// Cells for the path.
+    room: usize,
+    /// Where the note starts, from the row's left edge, and the note; `None` without room.
+    note: Option<(u16, String)>,
+}
+
+impl Placed {
+    /// The note sits one cell in from the right edge; the path gets the rest. When the whole
+    /// path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,
+    /// then the note goes and the path takes the line.
+    fn new(row: RowText, width: u16) -> Placed {
+        // Two cells for the row's mark, then its fold arrow or indent.
+        let x = 2 + row.prefix.chars().count() as u16;
+        let label_len = row.label.chars().count();
+        let place = |note: &str| {
+            let note_x = width.saturating_sub(1 + note.chars().count() as u16);
+            (note_x, note_x.saturating_sub(1 + x) as usize)
+        };
+        let (long_x, long_room) = place(&row.note);
+        let (short_x, short_room) = place(&row.short);
+        let (room, note) = if long_room >= label_len {
+            (long_room, Some((long_x, row.note.clone())))
+        } else if short_room >= label_len.min(12) {
+            (short_room, Some((short_x, row.short.clone())))
+        } else {
+            (width.saturating_sub(1 + x) as usize, None)
+        };
+        Placed {
+            label: fit_path(&row.label, room),
+            room,
+            note,
+            row,
+        }
+    }
+}
+
+/// Paths that read the same once cut at a folder show their last cells instead, as far back as
+/// there's room, so the folder that tells them apart shows in part.
+fn tell_apart(rows: &mut [(Slot, Option<Placed>)]) {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for placed in rows.iter().filter_map(|(_, placed)| placed.as_ref()) {
+        *seen.entry(placed.label.clone()).or_default() += 1;
+    }
+    for placed in rows.iter_mut().filter_map(|(_, placed)| placed.as_mut()) {
+        let length = placed.row.label.chars().count();
+        if seen[&placed.label] > 1 && length > placed.room && placed.room > 1 {
+            let tail = placed.row.label.chars().skip(length + 1 - placed.room);
+            placed.label = std::iter::once('…').chain(tail).collect();
+        }
+    }
+}
+
+fn draw_row(
+    p: &Palette,
+    buf: &mut Buffer,
+    at: Rect,
+    placed: &Placed,
+    selected: bool,
+    focused: bool,
+) {
+    let row = &placed.row;
     let highlight = selected && focused;
     let over = |style: Style| {
         if highlight {
@@ -378,37 +506,14 @@ fn draw_row(p: &Palette, buf: &mut Buffer, at: Rect, row: &RowText, selected: bo
     } else {
         Style::new()
     });
-    // Two cells: the row's mark (● + × − ±), then a space. The selected row shows in reverse
-    // video, which needs no color.
+    // Two cells: the row's mark (●), then a space. The selected row shows in reverse video, which
+    // needs no color.
     buf.set_stringn(at.x, at.y, row.lead, 2, over(bold().fg(row.lead_color)));
     buf.set_string(at.x + 2, at.y, row.prefix, label_style);
     let x = at.x + 2 + row.prefix.chars().count() as u16;
-    let label_len = row.label.chars().count();
-    // The note sits one cell in from the right edge; the path gets the rest. When the whole
-    // path doesn't fit, the note drops its detail first, then the path is cut down to 12 cells,
-    // then the note goes and the path takes the line.
-    let place = |note: &str| {
-        let note_x = at.right().saturating_sub(1 + note.chars().count() as u16);
-        (note_x, note_x.saturating_sub(1 + x) as usize)
-    };
-    let (long_x, long_room) = place(&row.note);
-    let (short_x, short_room) = place(&row.short);
-    let chosen = if long_room >= label_len {
-        Some((long_x, long_room, &row.note))
-    } else if short_room >= label_len.min(12) {
-        Some((short_x, short_room, &row.short))
-    } else {
-        None
-    };
-    match chosen {
-        Some((note_x, room, note)) => {
-            buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
-            buf.set_string(note_x, at.y, note, over(fg(row.note_color)));
-        }
-        None => {
-            let room = at.right().saturating_sub(1 + x) as usize;
-            buf.set_string(x, at.y, fit_path(&row.label, room), label_style);
-        }
+    buf.set_string(x, at.y, &placed.label, label_style);
+    if let Some((note_x, note)) = &placed.note {
+        buf.set_string(at.x + note_x, at.y, note, over(fg(row.note_color)));
     }
 }
 
@@ -499,7 +604,15 @@ fn notice(app: &App, buf: &mut Buffer, area: Rect) {
 /// the keys line up; a row that doesn't fit drops hints from its end, never cutting a key.
 fn hints(app: &App, buf: &mut Buffer, rows_at: [Rect; 2]) {
     let p = &app.palette;
-    let names = ["Capture", "Apply", "Conflicts", "Diff", "Global", "Tree"];
+    let names = [
+        "Capture",
+        "Apply",
+        "Conflicts",
+        "Tracked",
+        "Diff",
+        "Global",
+        "Tree",
+    ];
     let pad = names.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
     let here = if let Some(Dialog::Plan(plan)) = &app.dialog {
         plan.title.as_str()
