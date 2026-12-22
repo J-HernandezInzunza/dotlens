@@ -27,7 +27,7 @@ In the data repo's dotlens.toml:
      include = [] # empty: everything in the folder
      ignore = []
     @@ -19,3 +15,9 @@
-     include = ["CLAUDE.md", "settings.json", "keybindings.json", "statusline*.sh"]
+     include = ["CLAUDE.md", "settings.json", "keybindings.json"]
      added = []
      ignore = ["skills/synced/"]
     +

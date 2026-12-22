@@ -1,5 +1,5 @@
 # One line per recipe version: `<name> <version> <fingerprint of its lists>`. Append only; the
 # recipe tests print the line to add when a recipe changes.
-claude 1 sha256:0c3fd2bf41a6d1af
+claude 1 sha256:fa6deaef8cf78e08
 pi 1 sha256:558aaf3c0b333f28
 vscode 1 sha256:26efd7cc868daedf

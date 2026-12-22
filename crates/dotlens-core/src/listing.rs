@@ -1739,7 +1739,7 @@ target = "~/.zshrc"
                 "commands Folder NotTracked recommended",
                 "settings.json File NotTracked recommended",
                 "skills Folder NotTracked",
-                "statusline-dark.sh File NotTracked recommended script",
+                "statusline-dark.sh File NotTracked script",
             ]
         );
         assert_eq!(
