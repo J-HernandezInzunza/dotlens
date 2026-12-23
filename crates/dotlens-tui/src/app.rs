@@ -337,9 +337,8 @@ pub(crate) struct Write {
     pub ignores: Vec<HomePath>,
     /// Entries to stop tracking (choices only).
     pub untracks: Vec<HomePath>,
-    /// Files chosen to track, to ignore, and entries to stop tracking, for the notice (choices
-    /// only).
-    pub chosen: (usize, usize, usize),
+    /// Files chosen to track and to ignore, for the notice (choices only).
+    pub chosen: (usize, usize),
     /// Choices made, for the confirm label (choices only).
     pub count: usize,
 }
@@ -1672,7 +1671,7 @@ impl App {
             wholes: Vec::new(),
             ignores,
             untracks: Vec::new(),
-            chosen: (0, count, 0),
+            chosen: (0, count),
             count,
         }));
     }
@@ -1715,7 +1714,7 @@ impl App {
                 wholes: Vec::new(),
                 ignores: Vec::new(),
                 untracks: Vec::new(),
-                chosen: (0, 0, 0),
+                chosen: (0, 0),
                 count: 0,
             }));
         }
@@ -1743,7 +1742,7 @@ impl App {
             wholes: Vec::new(),
             ignores: Vec::new(),
             untracks: Vec::new(),
-            chosen: (0, 0, 0),
+            chosen: (0, 0),
             count: marks,
         };
         let (mut tracked, mut ignored) = (0, 0);
@@ -1773,7 +1772,7 @@ impl App {
                 }
             }
         }
-        write.chosen = (tracked, ignored, write.untracks.len());
+        write.chosen = (tracked, ignored);
         self.requests.push(Request::Plan(write));
     }
 

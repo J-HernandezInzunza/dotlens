@@ -501,6 +501,13 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
         Line::from(spans)
     };
     let close = || footer(vec![("esc", "close".into(), false)]);
+    let lines = lines(app, place.body.width);
+    let visible = place.body.height as usize;
+    // Which lines show, when they don't all fit.
+    let shown = |scroll: usize| {
+        let (first, last) = (scroll + 1, (scroll + visible).min(lines.len()));
+        (lines.len() > visible).then(|| format!(" {first}–{last} of {} ", lines.len()))
+    };
     let (title, footer, scroll) = match dialog {
         Dialog::Keys { scroll } => (" Keys and setup ".to_string(), close(), *scroll),
         Dialog::Undo { scroll, .. } => (
@@ -535,33 +542,40 @@ pub(crate) fn draw(app: &App, buf: &mut Buffer, screen: Rect) {
         }
         Dialog::Plan(plan) => {
             let footer = match &plan.confirm {
-                Some(confirm) => footer(vec![
-                    ("enter", confirm.label.clone(), confirm.danger),
-                    ("esc", "cancel".into(), false),
-                ]),
+                Some(confirm) => {
+                    let with = |label: String| {
+                        footer(vec![
+                            ("enter", label, confirm.danger),
+                            ("esc", "cancel".into(), false),
+                        ])
+                    };
+                    // The way out always shows, so a label too long for the box is cut.
+                    let beside = shown(plan.scroll).map_or(0, |shown| shown.chars().count());
+                    let room = (place.frame.width as usize).saturating_sub(2 + beside);
+                    let over = with(confirm.label.clone()).width().saturating_sub(room);
+                    let length = confirm.label.chars().count();
+                    with(match over {
+                        0 => confirm.label.clone(),
+                        _ => {
+                            let kept = length.saturating_sub(over + 1);
+                            let kept: String = confirm.label.chars().take(kept).collect();
+                            format!("{kept}…")
+                        }
+                    })
+                }
                 None => close(),
             };
             (format!(" {} ", plan.title), footer, plan.scroll)
         }
     };
-    let lines = lines(app, place.body.width);
     Clear.render(place.frame, buf);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(bold().fg(p.focus))
         .title(Line::styled(title, bold().fg(p.focus)))
         .title_bottom(footer.right_aligned());
-    let visible = place.body.height as usize;
-    if lines.len() > visible {
-        block = block.title_bottom(Line::styled(
-            format!(
-                " {}–{} of {} ",
-                scroll + 1,
-                (scroll + visible).min(lines.len()),
-                lines.len()
-            ),
-            fg(p.focus),
-        ));
+    if let Some(shown) = shown(scroll) {
+        block = block.title_bottom(Line::styled(shown, fg(p.focus)));
     }
     block.render(place.frame, buf);
     for (k, line) in lines.into_iter().skip(scroll).take(visible).enumerate() {
