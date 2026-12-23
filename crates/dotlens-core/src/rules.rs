@@ -419,7 +419,7 @@ impl Rules {
         let Some(relative) = relative_to(&self.target, dir).and_then(Path::to_str) else {
             return false;
         };
-        let below = format!("{relative}/");
+        let below = format!("{}/", literal(relative));
         self.exceptions
             .iter()
             .any(|pattern| match pattern.strip_prefix('/') {
@@ -516,6 +516,25 @@ fn relative_to<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
     path.strip_prefix(root)
         .ok()
         .filter(|relative| !relative.as_os_str().is_empty())
+}
+
+/// `path` as a pattern that means only itself: characters patterns give a meaning are escaped, a
+/// leading `!` or `#` and a trailing space included.
+pub(crate) fn literal(path: &str) -> String {
+    let mut pattern = String::new();
+    for (at, c) in path.char_indices() {
+        let special = match c {
+            '\\' | '*' | '?' | '[' | '{' | '}' => true,
+            '!' | '#' => at == 0,
+            ' ' => at + 1 == path.len(),
+            _ => false,
+        };
+        if special {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
 }
 
 pub(crate) fn anchor(pattern: &str) -> String {
