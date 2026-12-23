@@ -2,8 +2,10 @@
 //! screen.
 
 use dotlens_core::{Context, MergeTool};
+use ratatui::crossterm::event::KeyCode;
 
-use crate::app::{App, NoticeKind, Panel};
+use super::Handover;
+use crate::app::{App, Msg, NoticeKind, Panel};
 use crate::dialog::{self, Dialog};
 use crate::world::{self, World, keys, live, screen, set_live, snapshot};
 
@@ -298,6 +300,22 @@ fn a_capture_that_leaves_everything_out_has_nothing_to_confirm() {
 }
 
 #[test]
+fn a_capture_that_leaves_a_file_out_says_so_once_its_done() {
+    let (_world, mut mini, _laptop) = World::new(&[(".gitconfig", "[user]\n"), (".zshrc", "a\n")]);
+    set_live(&mini, ".zshrc", "b\n");
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    set_live(&mini, ".gitconfig", &format!("token = {token}\n"));
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "Ac⏎");
+
+    assert_eq!(notice(&app), (NoticeKind::Done, "Captured 1 file.".into()));
+    let warning = app.notice.as_ref().unwrap().warning.as_deref();
+    assert_eq!(warning, Some("1 left out (secret)"));
+    assert_eq!(paths(&app, Panel::Capture), ["~/.gitconfig"]);
+}
+
+#[test]
 fn a_failed_apply_says_why_and_shows_the_repo_as_it_is() {
     let (world, mut mini, _laptop) = scenario();
     let repo = mini.repo().to_path_buf();
@@ -441,6 +459,33 @@ fn m_asks_before_opening_the_merge_tool_then_shows_its_result() {
     keys(&mut app, &mut engine, "⏎");
     drop(engine);
     assert_eq!(live(&mini, ".zshrc").as_deref(), Some("resolved\n"));
+}
+
+// A tool drawing over the screen, or a screen left off after it, leaves the terminal unusable.
+#[test]
+fn the_terminal_is_handed_to_the_merge_tool_and_taken_back_even_when_it_gives_up() {
+    let (world, mut mini, _laptop) = conflict("mine\n", "theirs\n");
+    let ran = world.path("tool-ran");
+    let (mut app, mut engine) = screen(&mut mini);
+    engine.tool = MergeTool::Command(format!("touch '{}'; false", ran.display()));
+    keys(&mut app, &mut engine, "m");
+
+    app.update(Msg::Key(KeyCode::Enter.into()));
+    let mut handovers = Vec::new();
+    engine
+        .answer_all(&mut app, |handover| {
+            handovers.push(match handover {
+                Handover::Suspend { banner } => {
+                    assert!(banner.contains("LOCAL = mini"), "{banner}");
+                    ("suspend", ran.exists())
+                }
+                Handover::Resume => ("resume", ran.exists()),
+            });
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(handovers, [("suspend", false), ("resume", true)]);
 }
 
 #[test]
