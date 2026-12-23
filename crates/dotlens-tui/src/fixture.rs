@@ -133,6 +133,7 @@ pub(crate) fn scenario() -> Data {
             row("~/.npmrc", State::DeletedThere, Some("laptop")),
         ],
         conflicts: vec![row("~/.zshrc", conflict, Some("laptop"))],
+        cant_compare: Vec::new(),
         in_sync: [
             "~/.bashrc",
             "~/.claude/CLAUDE.md",

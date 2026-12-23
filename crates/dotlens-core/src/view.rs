@@ -6,6 +6,8 @@
 //! and pull, what other profiles hold) is a separate call, made by the frontends that show it,
 //! so a command that doesn't can't fail on it.
 
+use std::path::PathBuf;
+
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -15,7 +17,7 @@ use crate::machine::MachineName;
 use crate::paths::{HomePath, ProfileName};
 use crate::recipes::recipes;
 use crate::rules::names_file;
-use crate::{Error, Result, git};
+use crate::{Error, Issue, Result, git};
 
 mod plans;
 
@@ -35,6 +37,32 @@ pub struct Overview {
     /// Changed on both sides; the user always chooses.
     pub conflicts: Vec<Row>,
     pub in_sync: Vec<Row>,
+    /// Paths that are in no panel because nothing can be said about them, in path order.
+    pub cant_compare: Vec<CantCompare>,
+}
+
+/// A path status gives no state, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CantCompare {
+    /// To show, `~/` for home. A name that isn't UTF-8 has `?` where it can't be read.
+    pub path: String,
+    pub folder: bool,
+    pub why: WhyNot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WhyNot {
+    /// `reason` is the system's: "permission denied". `in_repo` when it's the data repo's copy.
+    Unreadable {
+        reason: String,
+        in_repo: bool,
+    },
+    /// The data repo has changes to it that aren't committed.
+    Uncommitted,
+    /// A link here, and a folder in the data repo.
+    LinkedFolder,
+    NameNotUtf8,
 }
 
 /// The header's names; the commit counts come from [`upstream`].
@@ -79,6 +107,7 @@ impl Overview {
             restore: Vec::new(),
             conflicts: Vec::new(),
             in_sync: Vec::new(),
+            cant_compare: cant_compare(ctx, &status.issues),
         };
         for file in &status.files {
             let capture = default_capture(ctx, file);
@@ -117,6 +146,42 @@ impl Overview {
         rows.sort_by(|a, b| a.file.path.relative().cmp(b.file.path.relative()));
         rows
     }
+}
+
+/// Each path once, with the first reason found. Sockets and the like aren't here: they're never
+/// config, so there's nothing to say or do.
+fn cant_compare(ctx: &Context, issues: &[Issue]) -> Vec<CantCompare> {
+    let mut listed: Vec<CantCompare> = Vec::new();
+    for issue in issues {
+        let path = issue.path();
+        // Below the repo comes the profile, then the path in home.
+        let in_repo = path.strip_prefix(ctx.repo()).ok();
+        let relative = match in_repo {
+            Some(inside) => inside.components().skip(1).collect::<PathBuf>(),
+            None => path.strip_prefix(&ctx.env().home).unwrap_or(path).into(),
+        };
+        let shown = format!("~/{}", relative.to_string_lossy().replace('\u{fffd}', "?"));
+        let (folder, why) = match issue {
+            Issue::Unreadable { path, source } => {
+                let reason = source.kind().to_string();
+                let in_repo = in_repo.is_some();
+                (path.is_dir(), WhyNot::Unreadable { reason, in_repo })
+            }
+            Issue::UncommittedInRepo(_) => (false, WhyNot::Uncommitted),
+            Issue::LinkedFolder(_) => (true, WhyNot::LinkedFolder),
+            Issue::NonUtf8Name(path) => (path.is_dir(), WhyNot::NameNotUtf8),
+            Issue::NotAFile(_) => continue,
+        };
+        if !listed.iter().any(|other| other.path == shown) {
+            listed.push(CantCompare {
+                path: shown,
+                folder,
+                why,
+            });
+        }
+    }
+    listed.sort_by(|a, b| a.path.cmp(&b.path));
+    listed
 }
 
 /// The first folder below the tracked folder holding `path`; `None` for a file directly in it.
@@ -703,7 +768,57 @@ ignore = []
         fx.snapshot("base/.config/app/incoming", "new\n");
         fx.live(".config/app/themes/dark.toml", "x\n");
         fx.live(".pi/agent/prompts/review.md", "x\n");
+        fx.snapshot_uncommitted("base/.gitconfig", "[user]\n");
 
         insta::assert_json_snapshot!(overview(&fx));
+    }
+
+    #[test]
+    fn what_cant_be_compared_is_listed_once_by_path_with_why() {
+        use crate::Issue;
+        use std::os::unix::ffi::OsStrExt;
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.live(".config/app/private/a", "x");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let (home, repo) = (&fx.env.home, &fx.repo);
+        let denied = |path| Issue::Unreadable {
+            path,
+            source: std::io::Error::from_raw_os_error(13),
+        };
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        let status = Status {
+            issues: vec![
+                Issue::UncommittedInRepo(repo.join("base/.gitconfig")),
+                denied(home.join(".config/app/token")),
+                denied(repo.join("base/.config/app/token")),
+                denied(home.join(".config/app/private")),
+                denied(repo.join("base/.config/app/there")),
+                Issue::LinkedFolder(home.join(".config/app/themes")),
+                Issue::NonUtf8Name(home.join(".config/app").join(odd)),
+                Issue::NotAFile(home.join(".config/app/socket")),
+            ],
+            ..Status::default()
+        };
+
+        let listed = Overview::new(&ctx, &status).cant_compare;
+
+        let unreadable = |in_repo| WhyNot::Unreadable {
+            reason: "permission denied".into(),
+            in_repo,
+        };
+        let expected = [
+            ("~/.config/app/caf?.txt", false, WhyNot::NameNotUtf8),
+            ("~/.config/app/private", true, unreadable(false)),
+            ("~/.config/app/themes", true, WhyNot::LinkedFolder),
+            ("~/.config/app/there", false, unreadable(true)),
+            ("~/.config/app/token", false, unreadable(false)),
+            ("~/.gitconfig", false, WhyNot::Uncommitted),
+        ]
+        .map(|(path, folder, why)| CantCompare {
+            path: path.into(),
+            folder,
+            why,
+        });
+        assert_eq!(listed, expected);
     }
 }

@@ -1090,6 +1090,7 @@ fn tracked_lists_everything_by_folder_then_what_isnt_tracked_here() {
                 }
                 PanelRow::Folder { path, rows, .. } => format!("{path}/ {}", rows.len()),
                 PanelRow::Recipe { path, name } => format!("{path}/ {name}"),
+                PanelRow::CantCompare(cant) => cant.path.clone(),
                 PanelRow::Elsewhere(other) => {
                     format!("{} in {}", other.files.len(), other.profile)
                 }
@@ -1239,7 +1240,7 @@ fn short_of_room_the_panel_with_the_keys_shows_the_most() {
 
 #[test]
 fn what_isnt_tracked_stays_at_the_bottom_of_tracked_while_the_files_scroll() {
-    use crate::layout::Slot;
+    use crate::layout::{Rule, Slot};
     let mut app = with_tracked(200);
     press(&mut app, "4");
     let slots = |app: &App| {
@@ -1251,7 +1252,11 @@ fn what_isnt_tracked_stays_at_the_bottom_of_tracked_while_the_files_scroll() {
     assert_eq!(shown[0], Slot::Line(0));
     assert_eq!(
         shown[room..],
-        [Slot::Rule, Slot::Line(200), Slot::Line(201)],
+        [
+            Slot::Rule(Rule::NotTracked),
+            Slot::Line(200),
+            Slot::Line(201)
+        ],
         "under a separator"
     );
     // To the last file: the files scroll, the rest stays.
@@ -1263,7 +1268,11 @@ fn what_isnt_tracked_stays_at_the_bottom_of_tracked_while_the_files_scroll() {
     assert_eq!(shown[room - 1], Slot::Line(199));
     assert_eq!(
         shown[room..],
-        [Slot::Rule, Slot::Line(200), Slot::Line(201)]
+        [
+            Slot::Rule(Rule::NotTracked),
+            Slot::Line(200),
+            Slot::Line(201)
+        ]
     );
     // Down into it: the files stay where they were.
     press(&mut app, "j");
@@ -1314,4 +1323,88 @@ fn work_that_comes_with_a_pull_takes_the_keys_from_tracked_and_a_live_refresh_do
         app.update(Msg::Reloaded(Box::new(fixture::scenario()), reason));
         assert_eq!(app.focus, focus, "{reason:?}");
     }
+}
+
+fn cant_compare(n: usize) -> Vec<dotlens_core::view::CantCompare> {
+    (0..n)
+        .map(|k| dotlens_core::view::CantCompare {
+            path: format!("~/.closed{k:02}"),
+            folder: false,
+            why: dotlens_core::view::WhyNot::NameNotUtf8,
+        })
+        .collect()
+}
+
+#[test]
+fn what_cant_be_compared_stays_at_the_top_of_tracked_while_the_files_scroll() {
+    use crate::layout::{Rule, Slot};
+    let mut app = with_tracked(200);
+    app.data.overview.cant_compare = cant_compare(2);
+    press(&mut app, "4");
+    let slots = |app: &App| {
+        let height = heights(app, 30)[Panel::Tracked.index()] - 2;
+        crate::layout::slots(app, Panel::Tracked, height)
+    };
+    let top = [
+        Slot::Rule(Rule::CantCompare),
+        Slot::Line(0),
+        Slot::Line(1),
+        Slot::Rule(Rule::Files),
+    ];
+    let shown = slots(&app);
+    assert_eq!(shown[..4], top);
+    assert_eq!(shown[4], Slot::Line(2), "the first file");
+    let bottom = shown.len() - 3;
+    assert_eq!(shown[bottom], Slot::Rule(Rule::NotTracked));
+
+    // To the last file: the files scroll, the rest stays.
+    press(&mut app, "Gkk");
+    assert_eq!(app.selected[3], 201);
+    let shown = slots(&app);
+    assert_eq!(shown[..4], top);
+    assert_eq!(shown[bottom - 1], Slot::Line(201));
+
+    // Up into it: the files stay where they were, and down again shows the first.
+    press(&mut app, "g");
+    assert_eq!(app.selected[3], 0);
+    assert_eq!(slots(&app), shown);
+    press(&mut app, "jj");
+    assert_eq!(slots(&app)[..5], [&top[..], &[Slot::Line(2)]].concat());
+}
+
+#[test]
+fn with_no_room_for_both_they_scroll_as_one_list() {
+    use crate::layout::Slot;
+    let mut app = with_tracked(5);
+    app.data.overview.cant_compare = cant_compare(40);
+    app.update(Msg::Resize {
+        width: 100,
+        height: 24,
+    });
+    press(&mut app, "4");
+    let shown = |app: &App| {
+        let panel = crate::layout::areas(app, app.area).unwrap().panels[3];
+        crate::layout::slots(app, Panel::Tracked, panel.height - 2)
+    };
+    let room = shown(&app).len();
+    assert_eq!(shown(&app), (0..room).map(Slot::Line).collect::<Vec<_>>());
+    press(&mut app, "G");
+    let lines = app.len(Panel::Tracked);
+    let last: Vec<Slot> = (lines - room..lines).map(Slot::Line).collect();
+    assert_eq!(shown(&app), last);
+}
+
+#[test]
+fn a_click_on_what_cant_be_compared_selects_it() {
+    let mut app = app();
+    app.data.overview.cant_compare = cant_compare(2);
+    app.update(Msg::Resize {
+        width: 100,
+        height: 40,
+    });
+    let top = crate::layout::areas(&app, app.area).unwrap().panels[3].y + 1;
+    app.update(click(5, top + 2));
+    assert_eq!((app.focus, app.selected[3]), (Panel::Tracked, 1));
+    app.update(click(5, top + 4));
+    assert_eq!(app.selected[3], 2, "the first file, under the line");
 }

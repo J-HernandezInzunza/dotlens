@@ -994,3 +994,61 @@ fn an_active_search_keeps_its_badge_and_its_words_bright() {
         assert_eq!(cell(x).fg, app.palette.muted);
     }
 }
+
+#[test]
+fn the_header_never_says_all_while_something_cant_be_compared() {
+    let cant = |n: usize| {
+        (0..n)
+            .map(|k| dotlens_core::view::CantCompare {
+                path: format!("~/.closed{k}"),
+                folder: false,
+                why: dotlens_core::view::WhyNot::Uncommitted,
+            })
+            .collect::<Vec<_>>()
+    };
+    let said = |synced: usize, data: crate::app::Data, n: usize| {
+        let mut data = data;
+        data.overview.in_sync.truncate(synced);
+        data.overview.cant_compare = cant(n);
+        header(&App::new(data, Theme::Dark))
+    };
+    for (header, expected) in [
+        (
+            said(3, fixture::quiet(), 2),
+            "· 3 files in sync · 2 can't compare",
+        ),
+        (
+            said(1, fixture::quiet(), 1),
+            "· 1 file in sync · 1 can't compare",
+        ),
+        (
+            said(3, fixture::scenario(), 2),
+            "· 3 of 9 files in sync · 2 can't compare",
+        ),
+        (said(0, fixture::quiet(), 2), "· 2 can't compare"),
+    ] {
+        assert!(header.contains(expected), "{expected}: {header}");
+    }
+    assert!(!said(0, fixture::quiet(), 2).contains("nothing tracked"));
+}
+
+#[test]
+fn what_cant_be_compared_above_the_tracked_files() {
+    use dotlens_core::view::{CantCompare, WhyNot};
+    let mut data = fixture::quiet();
+    data.overview.cant_compare = vec![
+        CantCompare {
+            path: "~/.config/app/themes".into(),
+            folder: true,
+            why: WhyNot::LinkedFolder,
+        },
+        CantCompare {
+            path: "~/.zshrc".into(),
+            folder: false,
+            why: WhyNot::Uncommitted,
+        },
+    ];
+    let mut app = App::new(data, Theme::Dark);
+    app.focus = crate::app::Panel::Tracked;
+    insta::assert_snapshot!(screen(&app, 100, 30).backend());
+}

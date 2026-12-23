@@ -150,5 +150,14 @@ expression: overview(&fx)
       "restore": null,
       "folder": null
     }
+  ],
+  "cant_compare": [
+    {
+      "path": "~/.gitconfig",
+      "folder": false,
+      "why": {
+        "kind": "uncommitted"
+      }
+    }
   ]
 }
