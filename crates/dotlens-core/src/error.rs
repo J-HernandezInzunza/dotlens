@@ -72,6 +72,9 @@ pub enum Error {
     #[error("`{0}` is on a built-in deny list (secrets, caches, state), so it can't be tracked")]
     TargetDenied(HomePath),
 
+    #[error("`{path}` can't be tracked: dotlens keeps its data repo at `{}`", repo.display())]
+    HoldsDataRepo { path: HomePath, repo: PathBuf },
+
     #[error("`{0}` doesn't exist on this machine")]
     TargetMissing(HomePath),
 
