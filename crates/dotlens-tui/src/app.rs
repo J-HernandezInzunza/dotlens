@@ -2438,7 +2438,7 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
         _ if has_tracked && node.rest => vec![TreeChoice::Whole, TreeChoice::StopTracking],
         _ if has_tracked => vec![TreeChoice::StopTracking],
         _ if recipe_applies(node) => vec![TreeChoice::Track, TreeChoice::Whole],
-        Membership::Entry if node.status == NodeStatus::New => {
+        Membership::Entry if node.status == NodeStatus::New || node.rest => {
             vec![TreeChoice::Track, TreeChoice::StopTracking]
         }
         Membership::Entry => vec![TreeChoice::StopTracking],
@@ -2482,7 +2482,10 @@ pub(crate) fn holds_own(tree: &Tree, node: &Node) -> Option<&'static str> {
 
 /// Tracking the folder takes its recipe's list, so taking all of it is another choice.
 fn recipe_applies(node: &Node) -> bool {
-    node.kind == NodeKind::Folder && node.recipe.is_some() && node.entry.is_none()
+    node.kind == NodeKind::Folder
+        && node.recipe.is_some()
+        && node.entry.is_none()
+        && node.membership != Membership::Entry
 }
 
 /// A choice for a row, in words.
