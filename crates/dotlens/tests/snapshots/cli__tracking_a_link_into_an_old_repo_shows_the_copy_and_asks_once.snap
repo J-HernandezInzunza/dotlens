@@ -1,0 +1,29 @@
+---
+source: crates/dotlens/tests/cli.rs
+expression: out
+---
+Tracking ~/.zshrc in base.
+Warning: ~/.zshrc can hold `export *_TOKEN=` lines; move secrets to an untracked `~/.zshrc.local` and source it.
+
+Put a copy in place of this link, after a backup:
+  ~/.zshrc  into ~/old
+  The other repo isn't touched. Changes here won't reach it any more.
+
+Capture into the data repo:
+
+  ~/.zshrc  new
+    @@ -0,0 +1 @@
+    +alias ll=ls
+
+In the data repo's dotlens.toml:
+    @@ -1,3 +1,7 @@
+     version = 1
+     
+     [profiles.base]
+    +
+    +[[entry]]
+    +profile = "base"
+    +target = "~/.zshrc"
+
+Tracked ~/.zshrc and captured 1 file.
+Backup 20251206T054640Z; put the link back with `dotlens undo`.

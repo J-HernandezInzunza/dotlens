@@ -74,7 +74,8 @@ fn outcome(node: &Node, after: Membership, covered: bool) -> Option<Outcome> {
             let folder = node.kind == NodeKind::Folder;
             let nothing_to_add =
                 node.status == NodeStatus::Tracked || (folder && taken_already && !node.rest);
-            let track = !nothing_to_add && node.too_large.is_none() && (!taken_already || covered);
+            let held_back = node.too_large.is_some() || node.leads_into.is_some();
+            let track = !nothing_to_add && !held_back && (!taken_already || covered);
             track.then_some(Outcome::Track)
         }
         // Something in it stays; its own rows say what.

@@ -37,6 +37,9 @@ pub struct Track {
     /// All of a folder: not only its recipe's list, nor only what was picked in it. What the
     /// built-in lists and its `ignore` list leave out stays out.
     pub whole: bool,
+    /// Track a link into another git repo as a link. Otherwise it's refused here:
+    /// [`Context::plan_track_links`] puts a copy in its place.
+    pub keep_links: bool,
 }
 
 impl Track {
@@ -45,6 +48,7 @@ impl Track {
             path,
             profile,
             whole: false,
+            keep_links: false,
         }
     }
 
@@ -114,6 +118,21 @@ impl TrackPlan {
     /// See [`TrackOutcome::available`].
     pub fn available(&self) -> &[HomePath] {
         &self.change.available
+    }
+
+    /// The files captured, as planned.
+    pub(crate) fn capture_items(&self) -> &[CaptureItem] {
+        let plan = self.capture.as_ref().map(|(plan, _)| plan);
+        plan.map_or(&[], |plan| plan.items())
+    }
+
+    /// The plan made in another folder than `home`, as it reads there: an absolute link into home
+    /// doesn't leave it.
+    pub(crate) fn in_home(mut self, home: &Path) -> TrackPlan {
+        self.change.warnings.retain(|warning| {
+            !matches!(warning, TrackWarning::LinkOutsideHome { target, .. } if Path::new(target).starts_with(home))
+        });
+        self
     }
 
     /// The change to `dotlens.toml`: the entry, and `[modes]` lines for captured files.
@@ -301,13 +320,58 @@ impl Context {
         self.plan_track_with(&track, self.config.capture_on_track)
     }
 
+    /// [`Context::plan_track`], with every choice `track` holds.
+    pub fn plan_track_as(&self, track: &Track) -> Result<TrackPlan> {
+        let capture = self.config.capture_on_track;
+        // Nothing else captures such a link, so this has to, in a tracked folder too.
+        if track.keep_links && self.repo_link(&track.path.under(&self.env.home)).is_some() {
+            return self.plan_track_content(track, capture);
+        }
+        self.plan_track_with(track, capture)
+    }
+
+    /// [`Context::plan_track_as`] for a link into another repo, or what's about to take its place.
+    /// In a folder tracked already nothing changes in `dotlens.toml`, so it's captured whatever
+    /// `capture` says.
+    pub(crate) fn plan_track_content(&self, track: &Track, capture: bool) -> Result<TrackPlan> {
+        match self.plan_track_with(track, capture) {
+            Err(Error::AlreadyTracked(_)) => {}
+            planned => return planned,
+        }
+        let entry = self.manifest.entries.iter().find(|entry| {
+            self.config.profiles.contains(&entry.profile)
+                && (entry.target == track.path || entry.target.contains(&track.path))
+        });
+        let entry = entry.ok_or_else(|| Error::NotInTrackedFolder(track.path.clone()))?;
+        let change = ManifestChange {
+            entry: entry.clone(),
+            manifest: self.manifest.clone(),
+            text: self.manifest_text()?,
+            subject: track.subject(&entry.profile),
+            warnings: Vec::new(),
+            added: None,
+            available: Vec::new(),
+        };
+        self.plan_change(change, track, true)
+    }
+
     fn plan_track_with(&self, track: &Track, capture: bool) -> Result<TrackPlan> {
-        let head = self.head()?;
         let text = self.manifest_text()?;
         let change = self.change_for(&text, track, true)?;
+        self.plan_change(change, track, capture)
+    }
+
+    fn plan_change(
+        &self,
+        change: ManifestChange,
+        track: &Track,
+        capture: bool,
+    ) -> Result<TrackPlan> {
+        let head = self.head()?;
+        let text = self.manifest_text()?;
         let same_lists = change.text == text;
         let capture = if capture {
-            let (plan, mut view) = self.capture_after(&change.manifest, &track.path)?;
+            let (plan, mut view) = self.capture_after(&change.manifest, track)?;
             view.manifest = None;
             Some((plan, view))
         } else {
@@ -406,6 +470,7 @@ impl Context {
             subjects: &subjects,
             untracks: untracked,
             ignored,
+            keep_links: tracks.iter().any(|track| track.keep_links),
         };
         let plan = after.plan_capture_on(&status, &all, &[], base)?;
         let view = CaptureView::new(&after, &plan, &status)?;
@@ -562,15 +627,10 @@ impl Context {
     fn capture_after(
         &self,
         manifest: &Manifest,
-        path: &HomePath,
+        track: &Track,
     ) -> Result<(CapturePlan, CaptureView)> {
-        let after = Context {
-            env: self.env.clone(),
-            config: self.config.clone(),
-            manifest: manifest.clone(),
-            repo: self.repo.clone(),
-            state: self.state.clone(),
-        };
+        let path = &track.path;
+        let after = self.with_manifest(manifest.clone());
         let status = after.status()?;
         let picks: Vec<Pick> = status
             .files
@@ -582,7 +642,14 @@ impl Context {
                 action: Action::Track,
             })
             .collect();
-        let plan = after.plan_capture(&picks)?;
+        let base = StartFrom {
+            text: crate::fs_util::read(&Manifest::path(&self.repo))?,
+            subjects: &[],
+            untracks: Vec::new(),
+            ignored: Vec::new(),
+            keep_links: track.keep_links,
+        };
+        let plan = after.plan_capture_on(&status, &picks, &[], base)?;
         let view = CaptureView::new(&after, &plan, &status)?;
         Ok((plan, view))
     }
@@ -658,7 +725,7 @@ impl Context {
 
     /// Refuses the data repo, a folder that holds it, and what's in it: each capture would add a
     /// copy of the repo to the repo. A link to it is only a link.
-    fn refuse_data_repo(&self, target: &HomePath) -> Result<()> {
+    pub(crate) fn refuse_data_repo(&self, target: &HomePath) -> Result<()> {
         let live = target.under(&self.env.home);
         let (Ok(at), Ok(repo)) = (live.canonicalize(), self.repo.canonicalize()) else {
             return Ok(());
@@ -672,6 +739,24 @@ impl Context {
         Ok(())
     }
 
+    /// Refuses a link into another git repo: as a link, it leads nowhere on another machine.
+    fn refuse_repo_link(&self, target: &HomePath) -> Result<()> {
+        match self.repo_link(&target.under(&self.env.home)) {
+            Some((_, repo)) => Err(Error::RepoLink {
+                path: target.clone(),
+                repo,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The paths a track plan's entry takes, new and captured before.
+    pub(crate) fn paths_taken(&self, plan: &TrackPlan) -> Result<Vec<HomePath>> {
+        let status = self.with_manifest(plan.change.manifest.clone()).status()?;
+        let here = status.files.into_iter().filter(|file| file.live.is_some());
+        Ok(here.map(|file| file.path).collect())
+    }
+
     /// The manifest change tracking `target` makes; see [`Context::track`].
     /// `text` is the manifest's text as `self.manifest` stands; the change edits it. Without
     /// `warn` it carries no warnings, and doesn't read files to look for them.
@@ -680,8 +765,12 @@ impl Context {
             path: target,
             profile,
             whole,
+            keep_links,
         } = track;
         self.refuse_data_repo(target)?;
+        if !keep_links {
+            self.refuse_repo_link(target)?;
+        }
         if *whole && let Some(change) = self.widen(text, track, warn)? {
             return Ok(change);
         }
@@ -712,6 +801,8 @@ impl Context {
         };
         let is_dir = metadata.is_dir();
         if let Some(folder) = self.allowlist_folder(target) {
+            // A path in a linked folder is only there through the link.
+            self.refuse_repo_link(&folder)?;
             return self.folder_change(text, &folder, target, is_dir, profile, warn);
         }
         let recipe = recipe_for(target).filter(|_| is_dir);

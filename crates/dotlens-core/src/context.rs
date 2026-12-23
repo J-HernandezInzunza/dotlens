@@ -278,6 +278,20 @@ impl Context {
         Ok(())
     }
 
+    /// This machine's context with `home` in place of the real one, for planning.
+    pub(crate) fn with_home(&self, home: &Path) -> Context {
+        Context {
+            env: Env {
+                home: home.to_path_buf(),
+                ..self.env.clone()
+            },
+            config: self.config.clone(),
+            manifest: self.manifest.clone(),
+            repo: self.repo.clone(),
+            state: self.state.clone(),
+        }
+    }
+
     /// Compares every path under this machine's entries. Reads only; recording a base that
     /// `Clean { record_base }` asks for is left to the next capture or restore.
     pub fn status(&self) -> Result<Status> {

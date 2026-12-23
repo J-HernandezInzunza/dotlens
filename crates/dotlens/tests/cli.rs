@@ -5,6 +5,7 @@ mod common;
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -1200,4 +1201,82 @@ fn track_names_the_backup_copies_and_macos_files_it_starts_tracking() {
     let out = fx.ok(&["track", "~/.dots"]);
 
     insta::assert_snapshot!(out);
+}
+
+/// `~/old` as an old dotfiles repo, with `~/.zshrc` and `~/.config/nvim` links into it.
+fn stowed() -> Fixture {
+    let fx = Fixture::new("version = 1\n\n[profiles.base]\n", &["base"]);
+    fx.live("old/zsh/.zshrc", "alias ll=ls\n")
+        .live("old/nvim/settings.json", "{ \"a\": 1 }\n")
+        .live("old/nvim/lua/settings.json", "{ \"b\": 1 }\n");
+    let home = &fx.env.home;
+    git(&home.join("old"), &["init", "-q"]);
+    git(&home.join("old"), &["add", "-A"]);
+    git(&home.join("old"), &["commit", "-qm", "old"]);
+    symlink("old/zsh/.zshrc", home.join(".zshrc")).unwrap();
+    fs::create_dir_all(home.join(".config")).unwrap();
+    symlink("../old/nvim", home.join(".config/nvim")).unwrap();
+    fx
+}
+
+#[test]
+fn tracking_a_link_into_an_old_repo_shows_the_copy_and_asks_once() {
+    let fx = stowed();
+
+    let declined = fx.answer(&["track", "~/.zshrc"], "n\n");
+    assert!(
+        declined.out.contains("Nothing changed."),
+        "{}",
+        declined.out
+    );
+    assert!(fx.env.home.join(".zshrc").is_symlink());
+
+    let out = fx.ok(&["track", "~/.zshrc", "--yes"]);
+    insta::assert_snapshot!(out);
+    assert!(!fx.env.home.join(".zshrc").is_symlink());
+
+    let undone = fx.ok(&["undo", "--yes"]);
+    assert!(
+        undone.contains("Put back what the track in backup"),
+        "{undone}"
+    );
+    assert!(fx.env.home.join(".zshrc").is_symlink());
+}
+
+#[test]
+fn tracking_a_linked_folder_says_how_much_is_copied() {
+    let fx = stowed();
+    let out = fx.ok(&["track", "~/.config/nvim", "--yes"]);
+    insta::assert_snapshot!(out);
+
+    let undone = fx.ok(&["undo", "--yes"]);
+    assert!(
+        undone.contains("~/.config/nvim  the link; removes the 2 files copied here"),
+        "{undone}"
+    );
+}
+
+#[test]
+fn keep_link_tracks_the_link() {
+    let fx = stowed();
+    fx.ok(&["track", "~/.zshrc", "--keep-link", "--yes"]);
+    assert!(fx.env.home.join(".zshrc").is_symlink());
+    assert!(fx.repo.join("base/.zshrc").is_symlink());
+}
+
+#[test]
+fn capture_leaves_a_new_link_into_another_repo_out_and_says_what_to_do() {
+    let fx = stowed();
+    fx.live(".config/app/a", "x\n");
+    fx.ok(&["track", "~/.config/app", "--yes"]);
+    symlink("../../old/zsh/.zshrc", fx.env.home.join(".config/app/new")).unwrap();
+
+    let out = fx.ok(&["capture", "--yes", "~/.config/app/new"]);
+
+    assert!(
+        out.contains("~/.config/app/new: a link into ~/old, another git repo; `dotlens track ~/.config/app/new` puts a copy in its place"),
+        "{out}"
+    );
+    let out = fx.ok(&["track", "~/.config/app/new", "--yes"]);
+    assert!(out.contains("captured 1 file"), "{out}");
 }

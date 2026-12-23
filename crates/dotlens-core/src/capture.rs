@@ -130,6 +130,11 @@ pub enum LeftOutReason {
         bytes: u64,
         limit: u64,
     },
+    /// A new link into another git repo: tracking it puts a copy in its place; see
+    /// [`Context::plan_track_links`].
+    RepoLink {
+        repo: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +176,7 @@ impl Context {
                 subjects: &[],
                 untracks: Vec::new(),
                 ignored: Vec::new(),
+                keep_links: false,
             },
         )
     }
@@ -219,6 +225,16 @@ impl Context {
             }
 
             let path = file.path.under(&self.env.home);
+            if pick.action == Action::Track
+                && !base.keep_links
+                && let Some((_, repo)) = self.repo_link(&path)
+            {
+                left_out.push(LeftOut {
+                    repo_path: pick.repo_path.clone(),
+                    reason: LeftOutReason::RepoLink { repo },
+                });
+                continue;
+            }
             let mut warnings = Vec::new();
             // Read now rather than trust status, so the scan and the plan see the same bytes.
             // A file over the limit isn't read at all.
@@ -567,6 +583,8 @@ pub(crate) struct StartFrom<'a> {
     pub(crate) untracks: Vec<IgnoreItem>,
     /// Ignores already in `text`, listed first.
     pub(crate) ignored: Vec<IgnoreItem>,
+    /// Capture new links into another repo as links.
+    pub(crate) keep_links: bool,
 }
 
 fn capitalized(text: &str) -> String {

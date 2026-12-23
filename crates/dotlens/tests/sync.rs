@@ -132,6 +132,56 @@ fn init_creates_the_repo_then_asks_about_each_config_it_finds() {
     assert!(!manifest.contains("~/.zshrc"));
 }
 
+/// `~/.zshrc` and `~/.gitconfig` as Stow leaves them: links into `~/old`, a git repo.
+fn stow(machine: &Machine) {
+    machine
+        .live("old/.zshrc", "export A=1\n")
+        .live("old/.gitconfig", "[user]\n");
+    let home = &machine.env.home;
+    git(&home.join("old"), &["init", "-q"]);
+    for name in [".zshrc", ".gitconfig"] {
+        std::os::unix::fs::symlink(format!("old/{name}"), home.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn init_asks_before_a_copy_takes_a_links_place() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    stow(&mini);
+
+    let run = mini.answer(&["init", "--machine", "mini"], "y\nn\n");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    assert!(
+        run.out
+            .contains("Track ~/.zshrc (a link into ~/old; a copy takes its place)? [y/N]"),
+        "{}",
+        run.out
+    );
+    let home = &mini.env.home;
+    assert!(!home.join(".zshrc").is_symlink());
+    assert!(home.join(".gitconfig").is_symlink());
+    assert!(mini.manifest().contains("~/.zshrc"));
+    assert!(!mini.manifest().contains("~/.gitconfig"));
+}
+
+#[test]
+fn init_with_yes_leaves_links_into_another_repo_and_says_so() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    stow(&mini);
+
+    let out = mini.ok(&["init", "--machine", "mini", "--yes"]);
+
+    assert!(
+        out.contains("Not tracking ~/.zshrc: a link into ~/old. `dotlens track ~/.zshrc` puts a copy in its place."),
+        "{out}"
+    );
+    assert!(mini.env.home.join(".zshrc").is_symlink());
+    assert!(!mini.manifest().contains("[[entry]]"));
+}
+
 #[test]
 fn init_without_a_terminal_lists_what_it_found_and_tracks_nothing() {
     let world = World::new();

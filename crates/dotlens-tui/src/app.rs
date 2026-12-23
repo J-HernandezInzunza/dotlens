@@ -2449,10 +2449,17 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
     );
     let comes_along = implied.is_some_and(|(_, choice)| choice.tracks())
         && tree.outcomes.get(path).copied().flatten() == Some(Outcome::Track);
-    if let Some(too_large) = node.too_large {
+    let held_back = match (node.too_large, &node.leads_into) {
+        (Some(too_large), _) => Some(too_large_said(too_large)),
+        (_, Some(repo)) => Some(format!(
+            "{path} is a link into {repo}: dotlens track {path} puts a copy in its place."
+        )),
+        _ => None,
+    };
+    if let Some(why) = held_back {
         return match node.membership {
             Membership::Taken if !kept => Ok(vec![TreeChoice::Ignore]),
-            _ => Err(too_large_said(too_large)),
+            _ => Err(why),
         };
     }
     let has_tracked = matches!(node.status, NodeStatus::Tracked | NodeStatus::HasTracked);

@@ -11,6 +11,7 @@ expression: view
       "path": "~/.config/app/a",
       "repo_path": "base/.config/app/a",
       "deletes": false,
+      "copies": 0,
       "diff": {
         "repo_path": "base/.config/app/a",
         "old": {

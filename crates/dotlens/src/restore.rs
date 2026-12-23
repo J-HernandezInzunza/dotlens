@@ -352,6 +352,7 @@ fn kind(kind: BackupKind) -> &'static str {
     match kind {
         BackupKind::Restore => "apply",
         BackupKind::Merge => "merge",
+        BackupKind::Track => "track",
     }
 }
 
@@ -391,7 +392,12 @@ pub(crate) fn undo(
         view.id
     )?;
     for item in &view.items {
-        let note = if item.deletes {
+        let note = if item.copies > 0 {
+            format!(
+                "the link; removes the {} copied here",
+                count(item.copies, "file")
+            )
+        } else if item.deletes {
             format!("didn't exist before the {what}; removes it")
         } else {
             format!("the version from before the {what}")

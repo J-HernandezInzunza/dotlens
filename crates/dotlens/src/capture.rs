@@ -370,6 +370,10 @@ pub(crate) fn render_left_out(
                     )?;
                 }
             }
+            LeftOutReason::RepoLink { repo } => writeln!(
+                out,
+                "  {path}: a link into {repo}, another git repo; `dotlens track {path}` puts a copy in its place, and captures it"
+            )?,
             LeftOutReason::TooLarge { bytes, limit } => writeln!(
                 out,
                 "  {path}: {} KiB, over the {} KiB limit; raise `max_file_kib` under [limits] in dotlens.toml to capture it",

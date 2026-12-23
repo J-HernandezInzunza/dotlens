@@ -14,6 +14,7 @@ use walkdir::WalkDir;
 
 use crate::context::Context;
 use crate::diff::BINARY_CHECK_BYTES;
+use crate::links::repo_link;
 use crate::manifest::Entry;
 use crate::paths::HomePath;
 use crate::recipes::{recipe_for, recipes};
@@ -59,6 +60,9 @@ pub struct Node {
     pub too_large: Option<TooLarge>,
     /// Where a link points.
     pub link_to: Option<String>,
+    /// The other git repo a link that isn't tracked leads into, `~/` for home: tracking it here is
+    /// refused; see [`Context::plan_track_links`].
+    pub leads_into: Option<String>,
     /// A folder with files left to track. With some tracked: any that tracking all of it would
     /// take, not what the user ignores in it, nor files too large. With none: new files the
     /// lists take already.
@@ -529,6 +533,7 @@ impl Lister {
                 script: false,
                 too_large: None,
                 link_to: None,
+                leads_into: None,
                 rest: false,
             });
         }
@@ -657,6 +662,14 @@ impl Lister {
                 node.link_to = fs::read_link(&live)
                     .ok()
                     .map(|target| target.display().to_string());
+                if node.status != NodeStatus::Tracked {
+                    let into = repo_link(&self.home, &self.repo, &live);
+                    node.leads_into = into.map(|(_, repo)| repo);
+                    // As for a file that's too large.
+                    if node.leads_into.is_some() && node.status == NodeStatus::New {
+                        node.status = NodeStatus::NotTracked;
+                    }
+                }
             }
             NodeKind::Folder => {}
         }
@@ -825,7 +838,9 @@ impl Lister {
                     seen.other = true;
                     let live = path.under(&self.home);
                     let counts = may_have_rest && (tracked || status == NodeStatus::New);
-                    seen.rest |= counts && self.too_large(&live).is_none();
+                    seen.rest |= counts
+                        && self.too_large(&live).is_none()
+                        && repo_link(&self.home, &self.repo, &live).is_none();
                 }
             }
             if settled(seen) {
@@ -860,11 +875,11 @@ impl Lister {
                 NodeStatus::NotTracked => {
                     let holds_new = folder
                         && matches!(node.membership, Membership::Taken | Membership::HoldsTaken);
-                    let too_large = node.too_large.is_some()
+                    let held_back = (node.too_large.is_some() || node.leads_into.is_some())
                         && matches!(node.membership, Membership::Taken | Membership::Entry);
                     if holds_new {
                         self.gather(&node.path, false, inside)?;
-                    } else if node.recommended || too_large || (top && node.script) {
+                    } else if node.recommended || held_back || (top && node.script) {
                         inside.nodes.push(node);
                     }
                 }

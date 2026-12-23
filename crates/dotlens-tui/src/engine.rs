@@ -942,6 +942,7 @@ fn left_out(view: &CaptureView) -> Option<String> {
         .map(|entry| match entry.reason {
             LeftOutReason::Secrets { .. } => "secret",
             LeftOutReason::TooLarge { .. } => "too large",
+            LeftOutReason::RepoLink { .. } => "link into another repo",
         })
         .collect();
     why.sort_unstable();

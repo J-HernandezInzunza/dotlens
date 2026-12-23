@@ -31,7 +31,7 @@ const BATCH: usize = 250;
 
 /// Temp files' names start like this, which the built-in lists leave out (`*.tmp.*`): one a crash
 /// left behind never shows as a new file.
-const TEMP_PREFIX: &str = ".dotlens.tmp.";
+pub(crate) const TEMP_PREFIX: &str = ".dotlens.tmp.";
 
 /// Writes `files`, a batch at a time: each to a temp file in its folder, then one full flush of
 /// the disk, then all of them renamed into place, then their folders flushed. No rename happens

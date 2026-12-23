@@ -4,11 +4,11 @@ use std::path::Path;
 use std::process::Command;
 
 use dotlens_core::{
-    Env, HomePath, MachineName, Manifest, ProfileName, SUGGESTED_FILES, clone_repo, recipes,
-    set_up_machine,
+    Env, HomePath, MachineName, Manifest, ProfileName, RepoLink, SUGGESTED_FILES, Track,
+    clone_repo, recipes, set_up_machine,
 };
 
-use crate::render::rows;
+use crate::render::{count, rows};
 use crate::track::print_tracked;
 use crate::{CliError, Terminal, status};
 
@@ -49,9 +49,27 @@ pub(crate) fn init(
     }
     if term.interactive || yes {
         for (path, label) in &found {
-            let question = format!("Track {path}{}? [y/N]", parenthesized(label));
+            // Without capturing, as every track here.
+            let track = Track::new(path.clone(), profile.clone());
+            let links = ctx.plan_track_links(&track, false)?;
+            let what = links.as_ref().map(|plan| said(plan.links(), path));
+            if let Some(what) = what.as_ref().filter(|_| yes) {
+                // Replacing files wasn't asked for.
+                writeln!(
+                    term.out,
+                    "Not tracking {path}: {what}. `dotlens track {path}` puts a copy in its place."
+                )?;
+                continue;
+            }
+            let label = what.map_or(parenthesized(label), |what| {
+                format!(" ({what}; a copy takes its place)")
+            });
+            let question = format!("Track {path}{label}? [y/N]");
             if yes || term.ask_yes(&question)? {
-                let outcome = ctx.track(path, &profile)?;
+                let outcome = match links {
+                    Some(plan) => ctx.apply_track_links(plan)?.track,
+                    None => ctx.track(path, &profile)?,
+                };
                 let is_dir = path.under(&home).is_dir();
                 print_tracked(
                     term.out,
@@ -173,6 +191,15 @@ fn suggestions(home: &Path) -> Vec<(HomePath, String)> {
                 .map(|path| (path, label))
         })
         .collect()
+}
+
+/// "a link into ~/old-dotfiles", "holds 3 links into ~/old-dotfiles".
+fn said(links: &[RepoLink], path: &HomePath) -> String {
+    let repo = &links[0].repo;
+    match links {
+        [one] if one.path == *path => format!("a link into {repo}"),
+        some => format!("holds {} into {repo}", count(some.len(), "link")),
+    }
 }
 
 fn parenthesized(label: &str) -> String {

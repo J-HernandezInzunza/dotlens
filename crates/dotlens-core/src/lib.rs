@@ -12,6 +12,7 @@ pub mod error;
 mod fs_util;
 pub mod git;
 mod history;
+mod links;
 pub mod listing;
 pub mod machine;
 pub mod manifest;
@@ -42,6 +43,7 @@ pub use diff::{BaseKind, ConflictDiff, Direction, FileDiff, Hunk, Line, LineKind
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};
 pub use git::RepoState;
+pub use links::{LinkOutcome, LinkPlan, RepoLink};
 pub use listing::{
     Found, Inside, Lister, Listing, Membership, Node, NodeKind, NodeStatus, Preview, SEARCH_CAP,
     SearchEnd, Takes, TooLarge,
