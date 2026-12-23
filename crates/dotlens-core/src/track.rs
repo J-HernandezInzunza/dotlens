@@ -3264,6 +3264,57 @@ include = ["settings.json", "old.json"]
         );
     }
 
+    // A link that leaves home or a backup copy goes to every machine, so opting in has to name
+    // the ones it takes, and only those.
+    #[test]
+    fn opting_in_warns_about_links_and_backup_copies_inside_the_path_only() {
+        let f = Fixture::new(&format!("{MANIFEST}ignore = [\"/skills/\"]\n"), &["base"]);
+        for folder in [".config/app", ".config/app/skills/deploy"] {
+            f.live(&format!("{folder}/notes.backup"), "x");
+            symlink("/etc/hosts", f.env.home.join(folder).join("hosts")).unwrap();
+        }
+        let ctx = ctx(&f);
+        let warnings = |path: &HomePath| {
+            let plan = ctx.plan_track(path, &profile("base")).unwrap();
+            plan.warnings().to_vec()
+        };
+        let deploy = home("~/.config/app/skills/deploy");
+        let link = home("~/.config/app/skills/deploy/hosts");
+        let outside = TrackWarning::LinkOutsideHome {
+            path: link.clone(),
+            target: "/etc/hosts".into(),
+        };
+        let copy = home("~/.config/app/skills/deploy/notes.backup");
+
+        assert_eq!(
+            warnings(&deploy),
+            [
+                TrackWarning::HiddenNames {
+                    path: deploy.clone(),
+                    files: vec![(copy, "backup copy")],
+                },
+                outside.clone(),
+            ]
+        );
+        assert_eq!(warnings(&link), [outside]);
+    }
+
+    #[test]
+    fn an_empty_folder_can_be_opted_in() {
+        let f = Fixture::new(
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\ninclude = [\"a\"]\n",
+            &["base"],
+        );
+        f.live(".tool/a", "x");
+        fs::create_dir_all(f.env.home.join(".tool/later/deeper")).unwrap();
+
+        ctx(&f)
+            .track(&home("~/.tool/later"), &profile("base"))
+            .unwrap();
+
+        assert_eq!(entry_of(&f, "~/.tool").include, ["a", "later/"]);
+    }
+
     #[test]
     fn a_newer_recipe_keeps_opt_ins_and_the_users_own_ignores() {
         let f = setup();
