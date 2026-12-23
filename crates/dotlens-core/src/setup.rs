@@ -15,6 +15,10 @@ use crate::{Env, Error, Result, git};
 /// anything; if the commit fails, the new folder is removed again.
 pub fn init(env: Env, repo: &Path, machine: MachineName, profile: ProfileName) -> Result<Context> {
     refuse_if_set_up(&env)?;
+    // Often an old dotfiles repo, at the folder `init` picks by itself.
+    if repo.join(".git").exists() {
+        return Err(Error::RepoAlready(repo.to_path_buf()));
+    }
     refuse_if_not_empty(repo)?;
     let created = create_repo(&env, repo, &machine, &profile);
     if let Err(err) = created {
@@ -220,6 +224,21 @@ mod tests {
 
         assert!(matches!(err, Error::AlreadySetUp(_)), "{err}");
         assert!(!second.exists());
+    }
+
+    #[test]
+    fn init_on_an_old_dotfiles_repo_says_how_to_go_on() {
+        let h = home();
+        let repo = h.env.home.join("dotfiles");
+        crate::git::tests::init_repo(&repo);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+
+        let err = init(h.env.clone(), &repo, name("mini"), profile("base")).unwrap_err();
+
+        assert!(matches!(err, Error::RepoAlready(_)), "{err}");
+        assert!(err.to_string().contains("dotlens init ~/dotlens-data"));
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+        assert!(!MachineConfig::path(&h.env).exists());
     }
 
     #[test]

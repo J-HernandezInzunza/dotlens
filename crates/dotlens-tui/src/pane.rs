@@ -444,6 +444,20 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
             ));
             lines.push(muted("  or stop tracking the file".into()));
         }
+        LeftOutReason::RepoLink { repo } => {
+            lines.push(prose(Line::styled(
+                format!("A link into {repo}, another git repo."),
+                bold().fg(p.gone),
+            )));
+            lines.push(muted(
+                "Capture leaves it out: on another machine it would lead nowhere.".into(),
+            ));
+            lines.push(blank());
+            lines.push(muted(format!(
+                "dotlens track {} replaces the link with a real copy, and captures it.",
+                held.file.path
+            )));
+        }
         LeftOutReason::TooLarge { bytes, limit } => {
             lines.push(prose(Line::styled(
                 format!(

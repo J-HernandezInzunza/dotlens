@@ -52,6 +52,8 @@ pub enum BackupKind {
     #[default]
     Restore,
     Merge,
+    /// Copies put in the place of links into another repo, when tracking them.
+    Track,
 }
 
 /// What undoing a backup puts back, for the frontend to show before applying.
@@ -150,7 +152,19 @@ impl Context {
     fn to_undo<'b>(&self, backup: &'b BackupFile) -> Result<Vec<&'b BackupEntry>> {
         let mut undo = Vec::new();
         let mut changed = Vec::new();
+        // Links that are back already: a path below one leads out of home, to files that were
+        // never this backup's.
+        let back: Vec<&HomePath> = backup
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.before, Some(FileState::Symlink { .. })))
+            .filter(|entry| entry.path.under(&self.env.home).is_symlink())
+            .map(|entry| &entry.path)
+            .collect();
         for entry in &backup.entries {
+            if back.iter().any(|link| link.contains(&entry.path)) {
+                continue;
+            }
             let current = read_live(&entry.path.under(&self.env.home))?.state();
             if current == entry.before {
                 continue;
@@ -294,8 +308,10 @@ pub(crate) fn create(
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))
         .map_err(write_error(&folder))?;
 
+    // Only what was there: below a link, a path in the backup would lead out of it.
     let copies: Vec<Write> = entries
         .iter()
+        .filter(|(_, content)| !matches!(content, Content::Absent))
         .map(|(entry, content)| Write {
             target: folder.join(FILES).join(entry.path.relative()),
             content,

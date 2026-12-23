@@ -1165,3 +1165,74 @@ fn a_save_whose_files_are_all_left_out_says_why_and_has_nothing_to_confirm() {
     drop(tree);
     assert_eq!(world.git_at(mini.repo(), &["rev-parse", "HEAD"]), head);
 }
+
+/// `~/.vimrc` and `~/.fresh/linked`, in a tracked folder, are links into `~/old`, a git repo.
+fn home_with_links_into_a_repo() -> (World, Context) {
+    let (world, mini) = home_with_nothing_captured();
+    let home = mini.env().home.clone();
+    set_live(&mini, "old/vimrc", "set nu\n");
+    world.git_at(&home.join("old"), &["init", "-q"]);
+    std::os::unix::fs::symlink("old/vimrc", home.join(".vimrc")).unwrap();
+    std::os::unix::fs::symlink("../old/vimrc", home.join(".fresh/linked")).unwrap();
+    (world, mini)
+}
+
+#[test]
+fn a_link_into_another_repo_says_how_to_track_it_and_cant_be_chosen() {
+    let (_world, mut mini) = home_with_links_into_a_repo();
+    let mut tree = Tree::open(&mut mini);
+    let row = "link · not tracked";
+    let says = |path: &str| {
+        [
+            "A link into ~/old, another git repo.".to_string(),
+            format!("dotlens track {path} replaces the link with a real copy, and captures it."),
+        ]
+    };
+    assert_eq!(
+        tree.says("~/.vimrc"),
+        (row.to_string(), says("~/.vimrc").to_vec())
+    );
+
+    tree.space("~/.vimrc", 1);
+
+    assert_eq!(tree.says("~/.vimrc").0, row, "not chosen");
+    assert!(tree.app.dialog.is_none());
+    assert_eq!(
+        tree.app.notice.as_ref().unwrap().text,
+        "~/.vimrc is a link into ~/old: dotlens track ~/.vimrc replaces the link with a real copy."
+    );
+
+    // In a tracked folder it can be ignored, and the rest of the folder tracked without it.
+    assert_eq!(tree.says("~/.fresh/linked").0, row);
+    tree.space("~/.fresh", 1);
+    assert_eq!(tree.says("~/.fresh/linked").0, row);
+    assert_eq!(tree.says("~/.fresh/a").0, "→ track");
+}
+
+#[test]
+fn capturing_a_new_link_into_another_repo_says_what_to_do_instead() {
+    let (_world, mut mini) = home_with_links_into_a_repo();
+    let (mut app, mut engine) = crate::world::screen(&mut mini);
+    app.focus = crate::app::Panel::Capture;
+    let lines = app.lines(crate::app::Panel::Capture);
+    let linked = crate::fixture::path("~/.fresh/linked");
+    let at = lines.iter().position(|line| line.path() == Some(&linked));
+    app.selected[0] = at.unwrap();
+
+    crate::world::keys(&mut app, &mut engine, "c");
+
+    let Some(crate::dialog::Dialog::Plan(plan)) = &app.dialog else {
+        panic!("the plan: {:?}", app.notice);
+    };
+    assert!(plan.confirm.is_none());
+    let text: String = crate::dialog::lines(&app, 200)
+        .iter()
+        .map(|line| line.to_string() + "\n")
+        .collect();
+    for said in [
+        "~/.fresh/linked: a link into ",
+        "dotlens track ~/.fresh/linked replaces the link with a real copy, and captures it.",
+    ] {
+        assert!(text.contains(said), "{text}");
+    }
+}

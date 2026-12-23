@@ -761,6 +761,7 @@ fn items(app: &App, folder: &Node, inside: Option<&Inside>) -> Vec<Item> {
             || node.status != NodeStatus::NotTracked
             || node.recommended
             || node.too_large.is_some()
+            || node.leads_into.is_some()
     };
     items.extend(rest().filter(worth_naming).map(|node| {
         let outcome = chosen(app, node).map(|chosen| chosen.outcome());
@@ -845,6 +846,16 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
         (None, NodeStatus::New) => ("New: not captured yet.".into(), about(node)),
         (None, NodeStatus::Ignored) => (format!("You ignore this {what}, on every machine."), None),
         (None, NodeStatus::LeftOut { .. }) => ("dotlens never tracks this.".into(), None),
+        (None, NodeStatus::NotTracked) if node.leads_into.is_some() => {
+            let repo = node.leads_into.as_deref().unwrap_or_default();
+            let path = &node.path;
+            (
+                format!("A link into {repo}, another git repo."),
+                Some(format!(
+                    "dotlens track {path} replaces the link with a real copy, and captures it."
+                )),
+            )
+        }
         (None, NodeStatus::NotTracked) => match (node.too_large, takes) {
             (Some(too_large), _) => (too_large_said(too_large), None),
             (None, Some(takes)) if node.recipe.is_some() && !takes.nodes.is_empty() => {

@@ -80,6 +80,9 @@ pub enum Command {
         /// tracked
         #[arg(long)]
         all: bool,
+        /// Track a link into another git repo as a link, instead of replacing it with a real copy
+        #[arg(long)]
+        keep_link: bool,
         /// Track, capture what tracking adds, or accept a newer recipe, without asking
         #[arg(long, short)]
         yes: bool,
@@ -343,10 +346,16 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
             path,
             profile,
             all,
+            keep_link,
             yes,
         } => {
             let target = args::home_path(&path, &ctx.env().home, cwd)?;
-            track::track(&mut ctx, term, &target, profile, all, yes)
+            let how = track::How {
+                profile,
+                all,
+                keep_link,
+            };
+            track::track(&mut ctx, term, &target, how, yes)
         }
         Command::Ignore { paths } => {
             let paths = args::home_paths(&paths, &ctx.env().home, cwd)?;

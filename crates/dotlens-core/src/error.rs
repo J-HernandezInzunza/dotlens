@@ -101,6 +101,14 @@ pub enum Error {
     #[error("`{}` changed since dotlens read it; try again", .0.display())]
     ManifestChanged(PathBuf),
 
+    #[error(
+        "`{path}` is a link into `{repo}`, another git repo; `dotlens track {path}` replaces the link with a real copy"
+    )]
+    RepoLink { path: HomePath, repo: String },
+
+    #[error("can't copy `{}`: it isn't a file, a folder or a link, or its name isn't UTF-8", .0.display())]
+    NotCopied(PathBuf),
+
     #[error("can't write `{}` while `{}` is there", path.display(), by.display())]
     InTheWay { path: PathBuf, by: PathBuf },
 
@@ -169,6 +177,9 @@ pub enum Error {
 
     #[error("`{}` already exists and isn't empty; choose another folder", .0.display())]
     FolderNotEmpty(PathBuf),
+
+    #[error("`{}` is a git repo already, and dotlens starts one of its own. Keep yours, and name a new folder: `dotlens init ~/dotlens-data`. Then track your files where they are in home; \"Already have a dotfiles repo?\" in the README says how", .0.display())]
+    RepoAlready(PathBuf),
 
     #[error("`{0}` has no dotlens.toml at its root, so it isn't a dotlens data repo")]
     NotADataRepo(String),

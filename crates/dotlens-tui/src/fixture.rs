@@ -361,6 +361,7 @@ fn node(
         script: false,
         too_large: None,
         link_to: None,
+        leads_into: None,
         rest,
     }
 }

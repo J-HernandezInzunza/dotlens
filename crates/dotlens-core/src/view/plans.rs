@@ -110,6 +110,8 @@ pub struct UndoEntry {
     pub repo_path: String,
     /// The restore created the file; undoing removes it.
     pub deletes: bool,
+    /// For a link to a folder, whose copy is here now: how many files of the copy go.
+    pub copies: usize,
     /// From what's here to what goes back.
     pub diff: FileDiff,
     /// The data repo's version moved since: putting this back makes this machine differ from it.
@@ -231,7 +233,7 @@ fn left_out_entry(status: &Status, left_out: &LeftOut) -> Result<LeftOutEntry> {
                 fingerprint: finding.fingerprint.clone(),
             })
             .collect(),
-        LeftOutReason::TooLarge { .. } => Vec::new(),
+        LeftOutReason::TooLarge { .. } | LeftOutReason::RepoLink { .. } => Vec::new(),
     };
     Ok(LeftOutEntry {
         file: planned(status, &left_out.repo_path)?.clone(),
@@ -279,14 +281,22 @@ fn fs_read(path: &std::path::Path) -> Result<Vec<u8>> {
 
 impl UndoView {
     pub fn new(ctx: &Context, plan: &UndoPlan) -> Result<UndoView> {
+        // A folder's copies are counted on the link that takes their place.
+        let paths: Vec<&HomePath> = plan.items.iter().map(|item| &item.entry.path).collect();
+        let below = |path: &HomePath| paths.iter().filter(|p| path.contains(p)).count();
+        let copied = |path: &HomePath| {
+            plan.kind == BackupKind::Track && paths.iter().any(|link| link.contains(path))
+        };
         let items = plan
             .items
             .iter()
+            .filter(|item| !copied(&item.entry.path))
             .map(|item| -> Result<UndoEntry> {
                 Ok(UndoEntry {
                     path: item.entry.path.clone(),
                     repo_path: item.entry.repo_path.clone(),
                     deletes: item.entry.before.is_none(),
+                    copies: below(&item.entry.path),
                     diff: ctx.diff_undo(plan, item)?,
                     since: item.since.clone(),
                 })

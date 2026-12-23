@@ -1,21 +1,35 @@
 //! `dotlens track` and `dotlens ignore`.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
-use dotlens_core::{Context, Entry, HomePath, ProfileName, TrackWarning};
+use dotlens_core::{
+    Context, Entry, HomePath, LinkPlan, ProfileName, RepoLink, Track, TrackPlan, TrackWarning,
+};
 
 use crate::capture::{render_items, render_left_out};
 use crate::render::{self, count};
 use crate::{CliError, Terminal};
 
+/// How to track a path, as the command line says.
+pub(crate) struct How {
+    pub(crate) profile: Option<String>,
+    pub(crate) all: bool,
+    pub(crate) keep_link: bool,
+}
+
 pub(crate) fn track(
     ctx: &mut Context,
     term: &mut Terminal,
     target: &HomePath,
-    profile: Option<String>,
-    all: bool,
+    how: How,
     yes: bool,
 ) -> Result<(), CliError> {
+    let How {
+        profile,
+        all,
+        keep_link,
+    } = how;
     let tracked =
         ctx.manifest().entries.iter().find(|entry| {
             &entry.target == target && ctx.config().profiles.contains(&entry.profile)
@@ -84,11 +98,16 @@ pub(crate) fn track(
         },
     };
 
-    let plan = if all {
-        ctx.plan_track_whole(target, &profile)?
-    } else {
-        ctx.plan_track(target, &profile)?
+    let track = Track {
+        whole: all,
+        keep_links: keep_link,
+        ..Track::new(target.clone(), profile.clone())
     };
+    let capture = ctx.config().capture_on_track;
+    if let Some(plan) = ctx.plan_track_links(&track, capture)? {
+        return track_links(ctx, term, target, plan, yes);
+    }
+    let plan = ctx.plan_track_as(&track)?;
     let is_dir = target.under(&ctx.env().home).is_dir();
     print_tracked(
         term.out,
@@ -133,6 +152,117 @@ pub(crate) fn track(
         )?,
     }
     Ok(())
+}
+
+/// Tracks a link into another git repo, or a folder with some in it: copies take their place.
+fn track_links(
+    ctx: &mut Context,
+    term: &mut Terminal,
+    target: &HomePath,
+    plan: LinkPlan,
+    yes: bool,
+) -> Result<(), CliError> {
+    let is_dir = target.under(&ctx.env().home).is_dir();
+    print_plan(term.out, target, plan.track(), is_dir)?;
+    writeln!(term.out)?;
+    print_links(term.out, plan.links())?;
+    let mut files = 0;
+    if let Some(view) = plan.track().capture() {
+        files = view.items.len();
+        if files > 0 {
+            writeln!(term.out)?;
+        }
+        render_items(term.out, view)?;
+        render::manifest(term.out, plan.track().manifest())?;
+        render_left_out(term.out, "Left out:", &view.left_out)?;
+    }
+    writeln!(term.out)?;
+    let links = plan.links().len();
+    let copies = if links == 1 {
+        "a real copy"
+    } else {
+        "real copies"
+    };
+    let replace = format!("Replace {} with {copies}", count(links, "link"));
+    let question = match files {
+        0 => format!("{replace} and track {target}?"),
+        files => format!(
+            "{replace}, track {target} and capture {}?",
+            count(files, "file")
+        ),
+    };
+    if !term.confirm(&question, yes)? {
+        writeln!(term.out, "Nothing changed.")?;
+        return Ok(());
+    }
+    let outcome = ctx.apply_track_links(plan)?;
+    match outcome.track.captured.len() {
+        0 => writeln!(term.out, "Tracked {target}.")?,
+        files => writeln!(
+            term.out,
+            "Tracked {target} and captured {}.",
+            count(files, "file")
+        )?,
+    }
+    writeln!(
+        term.out,
+        "Backup {}; put {} back with `dotlens undo`.",
+        outcome.backup,
+        if links == 1 { "the link" } else { "the links" }
+    )?;
+    Ok(())
+}
+
+/// The links real copies replace, here in home, and what that means for the repos they lead into.
+fn print_links(out: &mut dyn Write, links: &[RepoLink]) -> Result<(), CliError> {
+    let what = match links {
+        [_] => "this link in your home with a real copy",
+        _ => "these links in your home with real copies",
+    };
+    writeln!(out, "Replace {what}, after a backup:")?;
+    let rows: Vec<(String, String)> = links
+        .iter()
+        .map(|link| {
+            let mut leads_to = format!("currently links to {}", link.shown);
+            if link.folder {
+                let size = link.bytes.div_ceil(1024);
+                leads_to += &format!(" ({}, {size} KiB)", count(link.files, "file"));
+            }
+            let slash = if link.folder { "/" } else { "" };
+            (format!("{}{slash}", link.path), leads_to)
+        })
+        .collect();
+    render::rows(out, &rows)?;
+    let repos: BTreeSet<&str> = links.iter().map(|link| link.repo.as_str()).collect();
+    let repos: Vec<&str> = repos.into_iter().collect();
+    let edited = match links {
+        [link] => link.path.to_string(),
+        _ => "these files".to_string(),
+    };
+    let repos = repos.join(" or ");
+    writeln!(
+        out,
+        "  Nothing changes in {repos}, and later edits to {edited} won't show up in it."
+    )?;
+    Ok(())
+}
+
+/// [`print_tracked`], from the plan.
+fn print_plan(
+    out: &mut dyn Write,
+    target: &HomePath,
+    plan: &TrackPlan,
+    is_dir: bool,
+) -> Result<(), CliError> {
+    print_tracked(
+        out,
+        target,
+        &plan.entry().profile,
+        plan.entry(),
+        plan.warnings(),
+        plan.available(),
+        is_dir,
+    )
 }
 
 /// What tracking `target` pinned, and its warnings.

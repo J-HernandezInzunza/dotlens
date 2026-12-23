@@ -466,6 +466,19 @@ fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry], repo: &str) -> 
                     }
                 }
             }
+            LeftOutReason::RepoLink { repo } => {
+                lines.push(prose(Line::from(vec![
+                    Span::styled(format!("  {path}"), bold()),
+                    Span::styled(
+                        format!(": a link into {repo}, another git repo."),
+                        fg(p.muted),
+                    ),
+                ])));
+                lines.push(prose(Line::styled(
+                    format!("    dotlens track {path} replaces the link with a real copy, and captures it."),
+                    fg(p.muted),
+                )));
+            }
             LeftOutReason::TooLarge { bytes, limit } => lines.push(prose(Line::from(vec![
                 Span::styled(format!("  {path}"), bold()),
                 Span::styled(
@@ -667,6 +680,7 @@ pub(crate) fn kind_word(kind: BackupKind) -> &'static str {
     match kind {
         BackupKind::Restore => "apply",
         BackupKind::Merge => "merge",
+        BackupKind::Track => "track",
     }
 }
 
@@ -689,7 +703,12 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
         ]);
     }
     for entry in &view.items {
-        let note = if entry.deletes {
+        let note = if entry.copies > 0 {
+            format!(
+                "puts the link back; removes the real copy ({})",
+                count(entry.copies, "file")
+            )
+        } else if entry.deletes {
             format!("didn't exist before the {what}; removes it")
         } else {
             format!("the version from before the {what}")
@@ -726,6 +745,7 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
     let deletes = view.items.iter().filter(|entry| entry.deletes).count();
     Plan {
         title: match view.kind {
+            BackupKind::Track => "Undo a track".into(),
             BackupKind::Restore => "Undo an apply".into(),
             BackupKind::Merge => "Undo a merge".into(),
         },
