@@ -4,7 +4,6 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -38,7 +37,7 @@ impl World {
     pub(crate) fn tracking(files: &[(&str, &str)], tracked: &[&str]) -> (World, Context, Context) {
         let dir = TempDir::new().unwrap();
         let git = dir.path().join("isolated-git");
-        fs::write(
+        write_script(
             &git,
             "#!/bin/sh\n\
              export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n\
@@ -46,9 +45,7 @@ impl World {
              export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com\n\
              export GIT_AUTHOR_DATE=@1765000000\n\
              exec git \"$@\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let hub = dir.path().join("hub.git");
         let world = World { dir, git, hub };
         world.git_in(
@@ -141,6 +138,24 @@ fn profile() -> ProfileName {
 
 pub(crate) fn home_path(relative: &str) -> HomePath {
     HomePath::try_from(format!("~/{relative}")).unwrap()
+}
+
+/// Writes a script that can be run at once, from a process of its own: a file open for writing
+/// can't be run on Linux ("Text file busy"), and a process another test starts at that moment
+/// would hold this one's open files for a while.
+fn write_script(path: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
 }
 
 pub(crate) fn write(path: &Path, contents: &str) {

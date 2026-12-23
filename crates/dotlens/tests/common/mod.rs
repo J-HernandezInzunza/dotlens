@@ -42,6 +42,24 @@ pub fn write(path: &Path, contents: &str) {
     fs::write(path, contents).unwrap();
 }
 
+/// Writes a script that can be run at once, from a process of its own: a file open for writing
+/// can't be run on Linux ("Text file busy"), and a process another test starts at that moment
+/// would hold this one's open files for a while.
+pub fn write_script(path: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
+}
+
 /// Runs git for test setup, isolated from the user's config.
 pub fn git(repo: &Path, args: &[&str]) -> String {
     git_with(Path::new("git"), repo, args)
@@ -66,7 +84,6 @@ pub fn git_with(git: &Path, repo: &Path, args: &[&str]) -> String {
 /// A `git` for `Env::git` that ignores the user's config, commits as a test identity, and pins
 /// commit dates so commit ids are the same in every run.
 pub fn isolated_git(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("isolated-git");
     let script = "#!/bin/sh\n\
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n\
@@ -74,7 +91,6 @@ pub fn isolated_git(dir: &Path) -> PathBuf {
         export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com\n\
         export GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z\n\
         exec git \"$@\"\n";
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&path, script);
     path
 }

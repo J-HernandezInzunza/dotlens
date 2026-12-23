@@ -266,24 +266,58 @@ pub(crate) mod tests {
         git(repo, &["rev-parse", "HEAD"]).trim().to_string()
     }
 
+    /// Writes a script that can be run at once, from a process of its own: a file open for writing
+    /// can't be run on Linux ("Text file busy"), and a process another test starts at that moment
+    /// would hold this one's open files for a while.
+    pub(crate) fn write_script(path: &Path, text: &str) {
+        use std::io::Write;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = writer.stdin.take().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(writer.wait().unwrap().success());
+    }
+
     /// A `git` for `Env::git` that ignores the user's global and system config and commits as
     /// a test identity, for repos the engine creates itself (init, clone).
     pub(crate) fn isolated_git(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("isolated-git");
         let script = "#!/bin/sh\n\
             export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n\
             export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com\n\
             export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com\n\
             exec git \"$@\"\n";
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, script);
         path
     }
 
     fn env_in(dir: &Path) -> Env {
         let home = dir.join("home");
         Env::from_vars(|name| (name == "HOME").then(|| OsString::from(&home))).unwrap()
+    }
+
+    #[test]
+    fn a_script_runs_while_other_tests_start_processes() {
+        let dir = TempDir::new().unwrap();
+        std::thread::scope(|scope| {
+            for worker in 0..8 {
+                let dir = dir.path();
+                scope.spawn(move || {
+                    for round in 0..40 {
+                        let script = dir.join(format!("{worker}-{round}"));
+                        write_script(&script, "#!/bin/sh\nexit 0\n");
+                        let ran = Command::new(&script).status();
+                        assert!(ran.as_ref().is_ok_and(|s| s.success()), "{ran:?}");
+                    }
+                });
+            }
+        });
     }
 
     #[test]
