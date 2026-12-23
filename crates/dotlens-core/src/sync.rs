@@ -589,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_names_its_line_in_the_file_not_in_the_change() {
+        let (fx, _hub) = with_hub();
+        let lines = |last: &str| format!("{}{last}\n", "a=1\n".repeat(20));
+        commit_file(&fx.repo, "base/.zshrc", &lines("b=1"), "Capture");
+        pushed(&fx);
+        let first = format!("export GITHUB_TOKEN={}\n", token());
+        let both = format!("{first}{}", lines(&format!("NPM_TOKEN={}", token())));
+        commit_file(&fx.repo, "base/.zshrc", &both, "Hand edit");
+
+        let plan = Context::load(fx.env.clone()).unwrap().plan_push().unwrap();
+
+        let found: Vec<usize> = plan.findings().iter().map(|f| f.finding.line).collect();
+        assert_eq!(found, [1, 22]);
+    }
+
+    #[test]
     fn a_secret_added_then_removed_still_blocks_because_history_keeps_it() {
         let (fx, _hub) = with_hub();
         commit_file(&fx.repo, "base/.zshrc", &format!("t={}\n", token()), "oops");
@@ -663,6 +679,28 @@ mod tests {
         let ctx = Context::load(fx.env.clone()).unwrap();
 
         assert!(matches!(ctx.plan_push(), Err(Error::NoRemote(_))));
+    }
+
+    #[test]
+    fn a_first_push_goes_to_origin_the_only_remote_or_asks_which() {
+        let (fx, hub) = with_hub();
+        let hub = hub.to_str().unwrap();
+        let remote = || {
+            let plan = Context::load(fx.env.clone()).unwrap().plan_push();
+            plan.map(|plan| plan.remote().to_string())
+        };
+        git(&fx.repo, &["remote", "add", "backup", hub]);
+        assert_eq!(remote().unwrap(), "origin");
+
+        git(&fx.repo, &["remote", "rename", "origin", "work"]);
+        let err = remote().unwrap_err();
+        assert!(
+            matches!(&err, Error::ChooseRemote(names) if names == &["backup", "work"]),
+            "{err:?}"
+        );
+
+        git(&fx.repo, &["remote", "remove", "backup"]);
+        assert_eq!(remote().unwrap(), "work");
     }
 
     /// A second machine's clone of the hub, committing and pushing by hand.
