@@ -1866,6 +1866,29 @@ target = "~/.config/app"
     }
 
     #[test]
+    fn choosing_a_tracked_folder_whose_new_files_are_all_left_out_commits_nothing() {
+        let entry = home("~/.config/app");
+        for track in [
+            Track::new(entry.clone(), profile("base")),
+            Track::whole(entry.clone(), profile("base")),
+        ] {
+            let f = Fixture::new(MANIFEST, &["base"]);
+            let secret = format!("token = ghp_{}\n", "a1B2".repeat(9));
+            f.live(".config/app/a", &secret);
+            let head = git(&f.repo, &["rev-parse", "HEAD"]);
+            let mut ctx = ctx(&f);
+
+            let choices = ctx.plan_choices(&[track], &[], &[], &[]).unwrap();
+            assert_eq!(choices.view.left_out.len(), 1);
+            assert_eq!(choices.view.manifest, None);
+            let outcome = ctx.apply_capture(choices.plan).unwrap();
+
+            assert_eq!(outcome.commit, None);
+            assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), head);
+        }
+    }
+
+    #[test]
     fn ignoring_a_link_to_a_folder_leaves_it_out_and_its_old_files_leave_the_repo() {
         let f = Fixture::new(MANIFEST, &["base"]);
         f.live("stow/themes/dark", "x").live(".config/app/ok", "x");
