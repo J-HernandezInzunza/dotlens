@@ -148,7 +148,7 @@ impl Context {
     /// `file`'s live copy and its snapshot, the snapshot with the mode the repo stores.
     fn read_sides(&self, file: &FileStatus) -> Result<(Content, Content)> {
         let live = read_live(&file.path.under(&self.env.home))?;
-        let mut snapshot = read_live(&self.repo.join(&file.repo_path))?;
+        let mut snapshot = self.read_snapshot(&file.repo_path)?;
         if let (Content::File(_, mode), Some(FileState::File { mode: stored, .. })) =
             (&mut snapshot, &file.snapshot)
         {
@@ -161,7 +161,7 @@ impl Context {
     /// and the data repo's version to the result (what the other machines get).
     pub fn diff_merge(&self, item: &MergeItem) -> Result<(FileDiff, FileDiff)> {
         let live = read_live(&item.path.under(&self.env.home))?;
-        let mut snapshot = read_live(&self.repo.join(&item.repo_path))?;
+        let mut snapshot = self.read_snapshot(&item.repo_path)?;
         if let (Content::File(_, mode), FileState::File { mode: stored, .. }) =
             (&mut snapshot, &item.snapshot)
         {

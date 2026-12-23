@@ -95,6 +95,9 @@ pub enum Error {
     #[error("`{path}` is inside `{entry}`, which stays tracked; ignore it to leave it out")]
     InsideEntry { path: HomePath, entry: HomePath },
 
+    #[error("can't write `{}` while `{}` is there", path.display(), by.display())]
+    InTheWay { path: PathBuf, by: PathBuf },
+
     #[error("`{0}` is a link here; dotlens doesn't write inside a linked folder")]
     LinkedFolder(HomePath),
 

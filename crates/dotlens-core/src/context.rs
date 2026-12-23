@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::compare::{FileState, State, classify};
+use crate::compare::{Base, FileState, State, classify};
+use crate::content::{Content, check_room, read_live};
 use crate::git::RepoState;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
@@ -179,24 +180,48 @@ impl Context {
         txn.state.save(&self.env, &txn.lock)
     }
 
+    /// What the data repo folder has at `repo_path`; nothing below a folder that's a link there.
+    pub(crate) fn read_snapshot(&self, repo_path: &str) -> Result<Content> {
+        let linked = Path::new(repo_path)
+            .ancestors()
+            .skip(1)
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .any(|folder| self.repo.join(folder).is_symlink());
+        if linked {
+            return Ok(Content::Absent);
+        }
+        read_live(&self.repo.join(repo_path))
+    }
+
     pub(crate) fn head(&self) -> Result<String> {
         git::head(&self.env, &self.repo)
     }
 
-    /// Refuses if a folder dotlens tracks is a link here, at or above one of `paths`: writing
-    /// there would change the files where the link goes.
-    pub(crate) fn check_no_links<'a>(
+    /// Refuses, before anything is written here, paths that have no room: below a tracked folder
+    /// that's a link here, where writing would change the files the link goes to, or where
+    /// something these changes don't delete already is. Each path comes with whether it's deleted.
+    pub(crate) fn check_place<'a>(
         &self,
-        paths: impl IntoIterator<Item = &'a HomePath>,
+        paths: impl Iterator<Item = (&'a HomePath, bool)>,
     ) -> Result<()> {
-        for path in paths {
-            let entry = self.entry_containing(path);
-            let link = entry.and_then(|entry| link_above(&self.env.home, &entry.target, path));
-            if let Some(link) = link {
-                return Err(Error::LinkedFolder(link));
+        let mut deletes = HashSet::new();
+        let mut writes = Vec::new();
+        let mut linked = Vec::new();
+        for (path, deleted) in paths {
+            if deleted {
+                deletes.insert(Path::new(path.relative()));
+            } else {
+                writes.push(path.relative());
             }
+            let entry = self.entry_containing(path);
+            linked.extend(entry.and_then(|entry| link_above(&self.env.home, &entry.target, path)));
         }
-        Ok(())
+        // A link deleted by these changes goes before anything is written below it.
+        let mut linked = linked.into_iter();
+        if let Some(link) = linked.find(|link| !deletes.contains(Path::new(link.relative()))) {
+            return Err(Error::LinkedFolder(link));
+        }
+        check_room(&self.env.home, &writes, &deletes, true)
     }
 
     /// Refuses while the repo is mid-merge, mid-rebase or detached, or if any of `paths` has
@@ -254,7 +279,14 @@ impl Context {
                 {
                     continue;
                 }
-                if let Some(link) = link_above(&self.env.home, &entry.target, &item.path) {
+                let link = link_above(&self.env.home, &entry.target, &item.path);
+                // A link both sides had, replaced there: it goes first.
+                let replaced = |link: &HomePath| {
+                    let synced = self.state.base(&repo_path(entry, link));
+                    let here = live.items.iter().find(|here| here.path == *link);
+                    here.is_some_and(|here| synced == Base::Present(&FileState::from(&here.kind)))
+                };
+                if let Some(link) = link.filter(|link| !replaced(link)) {
                     status
                         .issues
                         .push(Issue::LinkedFolder(link.under(&self.env.home)));
