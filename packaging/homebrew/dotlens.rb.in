@@ -1,6 +1,6 @@
 # Written by dotlens's release workflow from packaging/homebrew/dotlens.rb.in; edit it there.
 class Dotlens < Formula
-  desc "See your dotfiles before you sync them"
+  desc "Sync your dotfiles across machines, and see every change first"
   homepage "https://github.com/J-HernandezInzunza/dotlens"
   version "@VERSION@"
   license "MIT"
