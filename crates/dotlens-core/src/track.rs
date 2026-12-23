@@ -22,7 +22,7 @@ use crate::manifest::{
 use crate::paths::Mode;
 use crate::paths::{HomePath, ProfileName};
 use crate::recipes::{Recipe, mixed_files, recipe_for, recipes};
-use crate::rules::{HiddenNames, Rules};
+use crate::rules::{HiddenNames, Rules, literal};
 use crate::scan::{ItemKind, scan, takes_any};
 use crate::scripts::is_script;
 use crate::state::Op;
@@ -874,7 +874,7 @@ impl Context {
         let home = &self.env.home;
         let live = path.under(home);
         let inside = &path.relative()[folder.relative().len() + 1..];
-        let pattern = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let pattern = format!("{}{}", literal(inside), if is_dir { "/" } else { "" });
         let recipe = recipe_for(folder);
         let mut entry = Entry {
             profile: profile.clone(),
@@ -978,7 +978,7 @@ impl Context {
         }
 
         let inside = &path.relative()[entry.target.relative().len() + 1..];
-        let pattern = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let pattern = format!("{}{}", literal(inside), if is_dir { "/" } else { "" });
         let rules = Rules::for_entry(&entry, home, true)?;
         let included = rules.includes_path(&live, is_dir) || entry.added.contains(&pattern);
         // Judged by what a scan tracks under the path: a pattern like `skills/**` leaves every
@@ -988,9 +988,10 @@ impl Context {
         }
 
         let mut updated = entry.clone();
+        let name = literal(inside);
         updated
             .ignore
-            .retain(|p| *p != format!("/{inside}") && *p != format!("/{inside}/"));
+            .retain(|p| *p != format!("/{name}") && *p != format!("/{name}/"));
         // Inside an ignored folder: an exception after the ignore brings the path back, since
         // the last matching pattern wins.
         if Rules::for_entry(&updated, home, true)?.ignored_by_entry(&live, is_dir) {
@@ -1158,7 +1159,7 @@ impl Context {
             .clone();
         let inside = &path.relative()[entry.target.relative().len() + 1..];
         let is_dir = fs::symlink_metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
-        let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
+        let opted_in = format!("{}{}", literal(inside), if is_dir { "/" } else { "" });
         let snapshot = format!("{}/{}", entry.profile, path.relative());
         let removed = self.committed_under(&snapshot)?;
         let manifest_path = Manifest::path(&self.repo);
@@ -1787,6 +1788,81 @@ target = "~/.config/app"
             })
             .collect();
         assert_eq!(outside, [".config/links/abs", ".config/links/rel"]);
+    }
+
+    /// Names a pattern would read as something else, and files such a pattern would take too.
+    const ODD_NAMES: [&str; 11] = [
+        "a[b]", "a*b", "a?b", "a{b,c}", "a{b", "a\\b", "!a", "#a", "a ", "[!x]", "**",
+    ];
+    const PLAIN_NAMES: [&str; 5] = ["ab", "ac", "axb", "a", "b"];
+
+    fn put_odd_and_plain(f: &Fixture, folder: &str) -> Vec<String> {
+        let mut paths: Vec<String> = ODD_NAMES
+            .iter()
+            .chain(&PLAIN_NAMES)
+            .map(|name| format!("{folder}/{name}"))
+            .collect();
+        for path in &paths {
+            f.live(path, "x");
+        }
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn ignoring_a_name_that_reads_as_a_pattern_leaves_out_that_file_only() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let all = put_odd_and_plain(&f, ".config/app");
+        for name in ODD_NAMES {
+            let path = format!(".config/app/{name}");
+            ctx(&f).ignore(&home(&format!("~/{path}"))).unwrap();
+
+            let left: Vec<String> = f.status().into_keys().collect();
+            let expected: Vec<String> = all.iter().filter(|p| **p != path).cloned().collect();
+            assert_eq!(left, expected, "{name}");
+
+            // Tracking it again takes the pattern back.
+            ctx(&f)
+                .track(&home(&format!("~/{path}")), &profile("base"))
+                .unwrap();
+            assert!(entry_of(&f, "~/.config/app").ignore.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn picking_a_name_that_reads_as_a_pattern_takes_that_file_only() {
+        for name in ODD_NAMES {
+            let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+            put_odd_and_plain(&f, ".tool");
+            let path = home(&format!("~/.tool/{name}"));
+
+            ctx(&f).track(&path, &profile("base")).unwrap();
+
+            let taken: Vec<String> = f.status().into_keys().collect();
+            assert_eq!(taken, [path.relative()], "{name}");
+
+            ctx(&f).ignore(&path).unwrap();
+            assert!(ctx(&f).manifest.entries.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_exception_works_in_an_ignored_folder_whose_name_reads_as_a_pattern() {
+        for name in ["d[x]", "d*", "d{x}"] {
+            let f = Fixture::new(MANIFEST, &["base"]);
+            f.live(&format!(".config/app/{name}/in"), "x")
+                .live(&format!(".config/app/{name}/out"), "x");
+            let folder = format!("~/.config/app/{name}");
+            ctx(&f).ignore(&home(&folder)).unwrap();
+            assert!(f.status().is_empty(), "{name}");
+
+            ctx(&f)
+                .track(&home(&format!("{folder}/in")), &profile("base"))
+                .unwrap();
+
+            let taken: Vec<String> = f.status().into_keys().collect();
+            assert_eq!(taken, [format!(".config/app/{name}/in")], "{name}");
+        }
     }
 
     #[test]
