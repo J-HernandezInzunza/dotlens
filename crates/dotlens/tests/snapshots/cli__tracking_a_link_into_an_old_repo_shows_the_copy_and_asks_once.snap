@@ -6,8 +6,8 @@ Tracking ~/.zshrc in base.
 Warning: ~/.zshrc can hold `export *_TOKEN=` lines; move secrets to an untracked `~/.zshrc.local` and source it.
 
 Replace this link in your home with a real copy, after a backup:
-  ~/.zshrc  now a link to ~/old/zsh/.zshrc
-  Nothing changes in ~/old. Your edits here won't reach it any more.
+  ~/.zshrc  currently links to ~/old/zsh/.zshrc
+  Nothing changes in ~/old, and later edits to ~/.zshrc won't show up in it.
 
 Capture into the data repo:
 

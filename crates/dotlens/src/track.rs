@@ -223,7 +223,7 @@ fn print_links(out: &mut dyn Write, links: &[RepoLink]) -> Result<(), CliError> 
     let rows: Vec<(String, String)> = links
         .iter()
         .map(|link| {
-            let mut leads_to = format!("now a link to {}", link.shown);
+            let mut leads_to = format!("currently links to {}", link.shown);
             if link.folder {
                 let size = link.bytes.div_ceil(1024);
                 leads_to += &format!(" ({}, {size} KiB)", count(link.files, "file"));
@@ -235,10 +235,14 @@ fn print_links(out: &mut dyn Write, links: &[RepoLink]) -> Result<(), CliError> 
     render::rows(out, &rows)?;
     let repos: BTreeSet<&str> = links.iter().map(|link| link.repo.as_str()).collect();
     let repos: Vec<&str> = repos.into_iter().collect();
+    let edited = match links {
+        [link] => link.path.to_string(),
+        _ => "these files".to_string(),
+    };
+    let repos = repos.join(" or ");
     writeln!(
         out,
-        "  Nothing changes in {}. Your edits here won't reach it any more.",
-        repos.join(" or ")
+        "  Nothing changes in {repos}, and later edits to {edited} won't show up in it."
     )?;
     Ok(())
 }

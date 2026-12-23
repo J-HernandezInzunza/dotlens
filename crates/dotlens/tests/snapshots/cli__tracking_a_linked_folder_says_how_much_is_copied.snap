@@ -6,8 +6,8 @@ Tracking ~/.config/nvim in base.
   Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
 
 Replace this link in your home with a real copy, after a backup:
-  ~/.config/nvim/  now a link to ~/old/nvim (2 files, 1 KiB)
-  Nothing changes in ~/old. Your edits here won't reach it any more.
+  ~/.config/nvim/  currently links to ~/old/nvim (2 files, 1 KiB)
+  Nothing changes in ~/old, and later edits to ~/.config/nvim won't show up in it.
 
 Capture into the data repo:
 
