@@ -389,7 +389,7 @@ mod tests {
     use crate::Base;
     use crate::compare::State;
     use crate::context::tests::{Fixture, chmod, file};
-    use crate::git::tests::git;
+    use crate::git::tests::{git, write_script};
 
     const MANIFEST: &str = r#"version = 1
 
@@ -621,6 +621,71 @@ target = "~/.config/app"
             matches!(err, Error::RepoBusy(crate::RepoState::Merging)),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn a_write_or_a_deletion_the_folder_refuses_is_an_error_and_isnt_recorded() {
+        for (name, action) in [("changed", Action::Restore), ("gone", Action::DeleteHere)] {
+            let f = setup();
+            commit_snapshot(&f, "changed", "new");
+            f.base("base/.config/app/changed", Some("old"))
+                .live(".config/app/changed", "old");
+            f.base("base/.config/app/gone", Some("old"))
+                .live(".config/app/gone", "old");
+            let before = f.status();
+            let folder = f.env.home.join(".config/app");
+            let mut ctx = ctx(&f);
+            let plan = ctx.plan_restore(&[pick(name, action)]).unwrap();
+
+            chmod(&folder, 0o555);
+            let refused = ctx.apply_restore(plan);
+            chmod(&folder, 0o755);
+
+            assert!(matches!(refused, Err(Error::Write { .. })), "{refused:?}");
+            assert_eq!(live(&f, name).as_deref(), Some("old"));
+            assert_eq!(f.status(), before);
+            restore(&f, &[pick(name, action)]);
+            let expected = (action == Action::Restore).then_some("new");
+            assert_eq!(live(&f, name).as_deref(), expected);
+        }
+    }
+
+    // A folder that can't be opened says nothing about what's in it.
+    #[test]
+    fn a_file_that_cant_be_reached_since_the_plan_isnt_a_missing_one() {
+        let f = setup();
+        commit_snapshot(&f, "sub/new", "theirs");
+        f.live(".config/app/sub/mine", "mine");
+        let mut ctx = ctx(&f);
+        let plan = ctx
+            .plan_restore(&[pick("sub/new", Action::Restore)])
+            .unwrap();
+        let folder = f.env.home.join(".config/app/sub");
+
+        chmod(&folder, 0o000);
+        let refused = ctx.apply_restore(plan);
+        chmod(&folder, 0o755);
+
+        assert!(matches!(refused, Err(Error::Read { .. })), "{refused:?}");
+        assert!(ctx.backups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_refuses_when_a_merge_started_in_the_repo_since_the_plan() {
+        let f = setup();
+        commit_snapshot(&f, "a", "new");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_restore(&[pick("a", Action::Restore)]).unwrap();
+        let merge_head = f.repo.join(".git/MERGE_HEAD");
+        fs::write(merge_head, "0000000000000000000000000000000000000000\n").unwrap();
+
+        let err = ctx.apply_restore(plan).unwrap_err();
+
+        assert!(
+            matches!(err, Error::RepoBusy(crate::RepoState::Merging)),
+            "{err:?}"
+        );
+        assert_eq!(live(&f, "a"), None);
     }
 
     #[test]
@@ -916,21 +981,33 @@ target = "~/.config/app"
         record_base_at_commit(&f, "a", "base\n");
         f.live(".config/app/a", "mine\n");
         commit_snapshot(&f, "a", "theirs\n");
-        // A configured tool that would leave a trace if it ran.
+        // A configured tool that would leave a trace if it ran. The merge runs in a repo of its
+        // own, so the setting has to be the user's, not the data repo's.
         let trace = f.dir.path().join("tool-ran");
-        git(&f.repo, &["config", "merge.tool", "trace"]);
-        git(
-            &f.repo,
-            &[
-                "config",
-                "mergetool.trace.cmd",
-                &format!("touch {}", trace.display()),
-            ],
+        let user_config = f.dir.path().join("gitconfig");
+        let tool = format!(
+            "[merge]\n\ttool = trace\n[mergetool \"trace\"]\n\tcmd = \"touch '{}'; false\"\n\ttrustExitCode = true\n",
+            trace.display()
         );
+        fs::write(&user_config, tool).unwrap();
+        let wrapper = f.dir.path().join("configured-git");
+        let script = format!(
+            "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n",
+            user_config.display()
+        );
+        write_script(&wrapper, &script);
+        let env = crate::Env {
+            git: wrapper,
+            ..f.env.clone()
+        };
+        let ctx = Context::load(env).unwrap();
+        ctx.merge("base/.config/app/a", &MergeTool::Configured)
+            .unwrap();
+        assert!(trace.exists(), "the tool runs when it's asked for");
+        fs::remove_file(&trace).unwrap();
 
         assert_eq!(
-            ctx(&f)
-                .merge("base/.config/app/a", &MergeTool::GitOnly)
+            ctx.merge("base/.config/app/a", &MergeTool::GitOnly)
                 .unwrap(),
             None
         );

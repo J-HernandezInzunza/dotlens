@@ -747,6 +747,24 @@ mod tests {
         );
     }
 
+    // A target read as missing would be offered as deleted.
+    #[test]
+    fn a_target_in_a_folder_that_cant_be_opened_is_an_issue_not_missing() {
+        let home = Home::new();
+        home.put(".config/app/settings.json", "{}");
+        let folder = home.path().join(".config/app");
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let scan = home.scan(&entry("~/.config/app/settings.json"));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            matches!(&scan.issues[..], [Issue::Unreadable { path, .. }] if *path == folder.join("settings.json")),
+            "{:?}",
+            scan.issues
+        );
+    }
+
     #[test]
     fn non_utf8_relative_paths_are_rejected() {
         let home = Path::new("/h");

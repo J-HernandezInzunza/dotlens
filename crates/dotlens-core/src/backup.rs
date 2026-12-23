@@ -405,12 +405,13 @@ pub(crate) fn backups_dir(env: &Env) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::time::{Duration, SystemTime};
 
     use super::*;
     use crate::capture::Pick;
     use crate::compare::Action;
-    use crate::context::tests::{Fixture, file};
+    use crate::context::tests::{Fixture, chmod, file};
     use crate::git::tests::git;
     use crate::merge::tests::{A, both_changed, merged};
 
@@ -568,6 +569,101 @@ target = "~/.config/app"
         assert_eq!(plan.kind, BackupKind::Restore);
         assert!(plan.items.iter().all(|item| item.since.is_none()));
         assert_eq!(ctx(&f).backups().unwrap()[0].kind, BackupKind::Restore);
+    }
+
+    /// `a` and `b` changed there; both restored here.
+    fn two_restored() -> (Fixture, String) {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let mut picks = Vec::new();
+        for name in ["a", "b"] {
+            let repo_path = format!("base/.config/app/{name}");
+            f.snapshot(&repo_path, "theirs")
+                .base(&repo_path, Some("mine"))
+                .live(&format!(".config/app/{name}"), "mine");
+            picks.push(Pick {
+                repo_path,
+                action: Action::Restore,
+            });
+        }
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_restore(&picks).unwrap();
+        let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
+        (f, id)
+    }
+
+    #[test]
+    fn an_undo_with_a_damaged_or_missing_copy_writes_nothing() {
+        for damage in ["damaged", "missing"] {
+            let (f, id) = two_restored();
+            let copy = backups_dir(&f.env).join(&id).join("files/.config/app/b");
+            match damage {
+                "damaged" => fs::write(&copy, "half a co").unwrap(),
+                _ => fs::remove_file(&copy).unwrap(),
+            }
+
+            let err = ctx(&f).undo_restore(&id).unwrap_err();
+
+            assert!(
+                matches!(&err, Error::BackupCorrupt(path) if *path == copy),
+                "{damage}: {err:?}"
+            );
+            for name in [".config/app/a", ".config/app/b"] {
+                let live = f.read_live(name);
+                assert_eq!(live.as_deref(), Some("theirs"), "{damage}: {name}");
+            }
+        }
+    }
+
+    // The copies hold config as it was, which may be private; the mode that goes back is the
+    // one recorded, not the copy's.
+    #[test]
+    fn copies_are_private_and_undo_puts_the_old_mode_back() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.snapshot(A, "theirs").live(".config/app/a", "mine");
+        let live = f.env.home.join(".config/app/a");
+        chmod(&live, 0o755);
+        let mut ctx = ctx(&f);
+        let pick = Pick {
+            repo_path: A.into(),
+            action: Action::TakeSnapshot,
+        };
+        let plan = ctx.plan_restore(&[pick]).unwrap();
+        let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&live), 0o644);
+
+        let root = backups_dir(&f.env);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join(&id)), 0o700);
+        let copy = root.join(&id).join("files/.config/app/a");
+        assert_eq!(mode(&copy), 0o600);
+
+        ctx.undo_restore(&id).unwrap();
+
+        assert_eq!(f.read_live(".config/app/a").as_deref(), Some("mine"));
+        assert_eq!(mode(&live), 0o755);
+    }
+
+    #[test]
+    fn undo_puts_a_replaced_link_back_as_a_link() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.snapshot(A, "theirs").live("shared/a", "shared");
+        let live = f.env.home.join(".config/app/a");
+        fs::create_dir_all(live.parent().unwrap()).unwrap();
+        symlink("../../shared/a", &live).unwrap();
+        let mut ctx = ctx(&f);
+        let pick = Pick {
+            repo_path: A.into(),
+            action: Action::TakeSnapshot,
+        };
+        let plan = ctx.plan_restore(&[pick]).unwrap();
+        let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
+        assert!(!live.is_symlink());
+        assert_eq!(f.read_live("shared/a").as_deref(), Some("shared"));
+
+        ctx.undo_restore(&id).unwrap();
+
+        assert_eq!(fs::read_link(&live).unwrap(), Path::new("../../shared/a"));
     }
 
     #[test]

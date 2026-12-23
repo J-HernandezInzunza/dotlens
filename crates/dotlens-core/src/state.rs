@@ -563,6 +563,19 @@ mod tests {
         assert!(matches!(err, Error::ParseState { .. }), "{err:?}");
     }
 
+    // Starting empty would turn every change into a first-sync conflict, and the next save
+    // would drop every base.
+    #[test]
+    fn a_state_file_that_cant_be_read_is_an_error_not_a_first_load() {
+        let f = fixture();
+        let path = SyncState::path(&f.env, ROOT).unwrap();
+        fs::create_dir_all(&path).unwrap();
+
+        let err = SyncState::load(&f.env, repo(ROOT), "m").unwrap_err();
+
+        assert!(matches!(err, Error::Read { .. }), "{err:?}");
+    }
+
     #[test]
     fn a_file_record_without_a_mode_is_corrupt() {
         let f = fixture();

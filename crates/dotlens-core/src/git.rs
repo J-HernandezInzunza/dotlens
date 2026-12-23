@@ -362,14 +362,12 @@ pub(crate) mod tests {
 
     /// A `git` for `Env::git` that adds each call's arguments to `log`, one line per call.
     pub(crate) fn logging_git(dir: &Path, log: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("logging-git");
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n",
             log.display()
         );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, &script);
         path
     }
 

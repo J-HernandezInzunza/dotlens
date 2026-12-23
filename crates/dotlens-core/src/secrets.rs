@@ -339,6 +339,8 @@ mod tests {
             r#""apiKey": "<your-api-key-here>""#,
             "auth = true",
             r#""token": """#,
+            r#""token": "short""#,
+            r#""token": "1234567890""#,
             "credential.helper = osxkeychain",
             "url = https://github.com/owner/repo.git",
         ] {
@@ -498,16 +500,16 @@ mod tests {
     fn masking_hides_the_body_of_a_private_key_block() {
         let body = token("", 64);
         let text = format!(
-            "before\n-----BEGIN {k}PRIVATE KEY-----\n{body}\n-----END {k}PRIVATE KEY-----\nafter",
+            "before\n-----BEGIN {k}PRIVATE KEY-----\n{body}\n{body}\n{body}\n-----END {k}PRIVATE KEY-----\nafter",
             k = "OPENSSH "
         );
 
         let masked = mask_lines(&text);
 
-        assert_eq!(masked.len(), 5);
+        assert_eq!(masked.len(), 7);
         assert_eq!(masked[0], "before");
-        assert_eq!(masked[2], "****");
-        assert_eq!(masked[4], "after");
+        assert_eq!(masked[2..5], ["****"; 3]);
+        assert_eq!(masked[6], "after");
         assert!(masked.iter().all(|line| !line.contains(&body)));
     }
 }

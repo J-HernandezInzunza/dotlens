@@ -173,6 +173,8 @@ impl Context {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::Env;
     use crate::context::tests::Fixture;
@@ -297,6 +299,27 @@ target = "~/.config/app"
             ]
         );
         assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Git keeps only the exec bit; the repo folder looks the same here as in a fresh clone.
+    #[test]
+    fn the_repo_copy_gets_the_mode_git_keeps() {
+        let f = setup();
+        let with_mode = |bits| Content::File("x".into(), Mode::from_bits(bits));
+
+        commit(
+            &f,
+            &[
+                ("base/private", &with_mode(0o600)),
+                ("base/tool", &with_mode(0o700)),
+            ],
+        )
+        .unwrap();
+
+        for (path, mode) in [("base/private", 0o644), ("base/tool", 0o755)] {
+            let metadata = fs::metadata(f.repo.join(path)).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, mode, "{path}");
+        }
     }
 
     // macOS apps often write é as two characters; git on a Mac stores it as one.

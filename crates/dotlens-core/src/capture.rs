@@ -1097,6 +1097,40 @@ target = "~/.config/app"
         assert_eq!(repo_file(&f, "a").as_deref(), Some("hand edit in the repo"));
     }
 
+    // A capture that edits `dotlens.toml` writes the whole file.
+    #[test]
+    fn apply_refuses_to_overwrite_a_hand_edit_of_the_manifest_only_when_it_changes_it() {
+        let f = setup();
+        f.live(".config/app/plain", "one")
+            .live(".config/app/private", "two");
+        chmod(&f.env.home.join(".config/app/private"), 0o600);
+        let edited = format!("{MANIFEST}\n# Not committed yet.\n");
+        let edit = || f.snapshot_uncommitted("dotlens.toml", &edited);
+
+        let mut ctx = ctx(&f);
+        let with_a_mode = ctx.plan_capture(&[pick("private", Action::Track)]).unwrap();
+        let with_an_ignore = ctx
+            .plan_capture_and_ignore(
+                &[],
+                &[HomePath::try_from("~/.config/app/plain".to_string()).unwrap()],
+            )
+            .unwrap();
+        let without = ctx.plan_capture(&[pick("plain", Action::Track)]).unwrap();
+        edit();
+        for plan in [with_a_mode, with_an_ignore] {
+            let err = ctx.apply_capture(plan).unwrap_err();
+            assert!(
+                matches!(&err, Error::RepoDirty(paths) if paths == &["dotlens.toml"]),
+                "{err:?}"
+            );
+        }
+
+        ctx.apply_capture(without).unwrap();
+
+        let manifest = fs::read_to_string(f.repo.join("dotlens.toml")).unwrap();
+        assert_eq!(manifest, edited);
+    }
+
     #[test]
     fn capture_refuses_while_the_repo_is_mid_merge_or_detached() {
         let f = setup();
@@ -1320,6 +1354,31 @@ target = "~/.config/app"
     }
 
     #[test]
+    fn a_file_of_exactly_the_limit_is_captured() {
+        let manifest = format!("{MANIFEST}\n[limits]\nmax_file_kib = 1\n");
+        let f = Fixture::new(&manifest, &["base"]);
+        f.live(".config/app/at", &"x".repeat(1024))
+            .live(".config/app/over", &"x".repeat(1025));
+
+        let plan = ctx(&f)
+            .plan_capture(&[pick("at", Action::Track), pick("over", Action::Track)])
+            .unwrap();
+
+        let taken: Vec<_> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
+        assert_eq!(taken, ["base/.config/app/at"]);
+        assert_eq!(
+            plan.left_out,
+            [LeftOut {
+                repo_path: "base/.config/app/over".into(),
+                reason: Reason::TooLarge {
+                    bytes: 1025,
+                    limit: 1024
+                },
+            }]
+        );
+    }
+
+    #[test]
     fn the_manifest_can_raise_the_limit() {
         let f = Fixture::new(
             &format!("{MANIFEST}\n[limits]\nmax_file_kib = 4096\n"),
@@ -1375,6 +1434,22 @@ target = "~/.config/app"
         let record = &ctx(&f).state.entries["base/.config/app/same"];
         assert_eq!(record.op, Op::Adopt);
         assert_eq!(state_of(&f, "same"), State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn a_base_another_run_recorded_since_the_plan_stays() {
+        let f = setup();
+        commit_snapshot(&f, "same", "S");
+        f.live(".config/app/same", "S");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_capture(&[]).unwrap();
+        assert_eq!(plan.adopt().len(), 1);
+        f.base("base/.config/app/same", Some("S"));
+
+        ctx.apply_capture(plan).unwrap();
+
+        let record = &self::ctx(&f).state.entries["base/.config/app/same"];
+        assert_eq!(record.op, Op::Capture);
     }
 
     #[test]
