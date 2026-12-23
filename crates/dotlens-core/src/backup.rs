@@ -2,6 +2,7 @@
 //! folder `<state dir>/backups/<id>/` holding copies of the files it replaced and a
 //! `backup.json` written last, so a backup with that file is complete.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -14,6 +15,7 @@ use crate::compare::FileState;
 use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
 use crate::diff::{FileDiff, diff_contents};
+use crate::history::{Touch, last_touches};
 use crate::paths::{HomePath, Mode};
 use crate::state::Record;
 use crate::{Env, Error, Result, fs_util, git};
@@ -101,17 +103,18 @@ impl Context {
     pub fn plan_undo(&self, id: &str) -> Result<UndoPlan> {
         let folder = backups_dir(&self.env).join(id);
         let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
-        let mut items = Vec::new();
-        for entry in self.to_undo(&backup)? {
-            let since = match &backup.head {
-                Some(head) => self.since(head, &entry.repo_path)?,
-                None => None,
-            };
-            items.push(UndoItem {
-                entry: entry.clone(),
-                since,
-            });
-        }
+        let entries = self.to_undo(&backup)?;
+        let paths: Vec<&str> = entries.iter().map(|e| e.repo_path.as_str()).collect();
+        let since = match &backup.head {
+            Some(head) => self.since(head, &paths)?,
+            None => vec![None; entries.len()],
+        };
+        let items = entries
+            .into_iter()
+            .cloned()
+            .zip(since)
+            .map(|(entry, since)| UndoItem { entry, since })
+            .collect();
         Ok(UndoPlan {
             id: id.to_string(),
             kind: backup.kind,
@@ -164,44 +167,31 @@ impl Context {
         Ok(undo)
     }
 
-    /// The newest commit touching `repo_path` after `head`. `None` when there's none, or when
+    /// The newest commit touching each of `paths` after `head`. `None` when there's none, or when
     /// git no longer has `head` (history rewritten since).
-    fn since(&self, head: &str, repo_path: &str) -> Result<Option<Since>> {
+    fn since(&self, head: &str, paths: &[&str]) -> Result<Vec<Option<Since>>> {
         let exists = format!("{head}^{{commit}}");
         match git::run(&self.env, &self.repo, &["cat-file", "-e", &exists]) {
             Ok(_) => {}
-            Err(Error::Git { .. }) => return Ok(None),
+            Err(Error::Git { .. }) => return Ok(vec![None; paths.len()]),
             Err(err) => return Err(err),
         }
-        let range = format!("{head}..HEAD");
-        let commit = git::run(
-            &self.env,
-            &self.repo,
-            &["rev-list", "-1", &range, "--", repo_path],
-        )?
-        .trim()
-        .to_string();
-        if commit.is_empty() {
-            return Ok(None);
-        }
-        let format = "--format=%(trailers:key=Machine,valueonly)";
-        let machine = git::run(&self.env, &self.repo, &["log", "-1", format, &commit])?;
-        let machine = machine.trim();
-        // Fails with no upstream, or when the commit isn't on it.
-        let pushed = match git::run(
-            &self.env,
-            &self.repo,
-            &["merge-base", "--is-ancestor", &commit, "@{u}"],
-        ) {
-            Ok(_) => true,
-            Err(Error::Git { .. }) => false,
+        let touches = last_touches(&self.env, &self.repo, paths, Some(head))?;
+        // Fails with no upstream: nothing is pushed then.
+        let to_push = match git::run(&self.env, &self.repo, &["rev-list", "@{u}..HEAD"]) {
+            Ok(commits) => Some(commits),
+            Err(Error::Git { .. }) => None,
             Err(err) => return Err(err),
         };
-        Ok(Some(Since {
-            commit,
-            machine: (!machine.is_empty()).then(|| machine.to_string()),
-            pushed,
-        }))
+        let to_push: Option<HashSet<&str>> = to_push.as_ref().map(|c| c.lines().collect());
+        let since = |touch: Touch| Since {
+            pushed: to_push
+                .as_ref()
+                .is_some_and(|commits| !commits.contains(touch.commit.as_str())),
+            commit: touch.commit,
+            machine: touch.machine,
+        };
+        Ok(touches.into_iter().map(|touch| touch.map(since)).collect())
     }
 
     /// Puts back what restore `id` replaced, and the sync-state records from before it. Paths

@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::compare::{Base, FileState, State, classify};
 use crate::content::{Content, check_room, read_live};
 use crate::git::RepoState;
+use crate::history::last_touches;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
@@ -366,16 +367,6 @@ impl Context {
                     snapshot.as_ref(),
                     self.state.base(&repo_path),
                 );
-                let changed_by = match state {
-                    State::ChangedThere { .. }
-                    | State::DeletedThere
-                    | State::MissingHere
-                    | State::Conflict {
-                        first_sync: false, ..
-                    } => git::last_machine(&self.env, &self.repo, &repo_path)?
-                        .filter(|machine| machine.as_str() != &*self.config.machine),
-                    _ => None,
-                };
                 status.files.push(FileStatus {
                     profile: entry.profile.clone(),
                     path,
@@ -383,14 +374,40 @@ impl Context {
                     live,
                     snapshot,
                     state,
-                    changed_by,
+                    changed_by: None,
                 });
             }
         }
+        self.name_machines(&mut status.files)?;
         status
             .files
             .sort_by(|a, b| a.path.relative().cmp(b.path.relative()));
         Ok(status)
+    }
+
+    /// Fills in `changed_by`, for every file at once.
+    fn name_machines(&self, files: &mut [FileStatus]) -> Result<()> {
+        let there = |state: &State| {
+            matches!(
+                state,
+                State::ChangedThere { .. }
+                    | State::DeletedThere
+                    | State::MissingHere
+                    | State::Conflict {
+                        first_sync: false,
+                        ..
+                    }
+            )
+        };
+        let mut files: Vec<_> = files.iter_mut().filter(|f| there(&f.state)).collect();
+        let paths: Vec<&str> = files.iter().map(|file| file.repo_path.as_str()).collect();
+        let touches = last_touches(&self.env, &self.repo, &paths, None)?;
+        for (file, touch) in files.iter_mut().zip(touches) {
+            file.changed_by = touch
+                .and_then(|touch| touch.machine)
+                .filter(|machine| machine.as_str() != &*self.config.machine);
+        }
+        Ok(())
     }
 
     /// A snapshot file's mode is the `[modes]` exception, or what git keeps: 0755 with the exec
@@ -960,5 +977,31 @@ target = "~/.gitconfig"
         for path in ["base/.config/app/sub/a", "base/.config/app/b"] {
             assert!(matches!(ctx.state.base(path), Base::Present(_)), "{path}");
         }
+    }
+
+    // A refresh runs this on every change; a process per file made it take seconds.
+    #[test]
+    fn naming_machines_takes_the_same_git_calls_for_any_number_of_files() {
+        let calls = |count: usize| {
+            let f = Fixture::new(MANIFEST, &["base"]);
+            for k in 0..count {
+                let repo_path = format!("base/.config/app/named-{k}");
+                f.snapshot_uncommitted(&repo_path, "new");
+            }
+            git(&f.repo, &["add", "-A"]);
+            git(&f.repo, &["commit", "-qm", "Capture\n\nMachine: laptop"]);
+            let log = f.dir.path().join("calls.txt");
+            let env = Env {
+                git: crate::git::tests::logging_git(f.dir.path(), &log),
+                ..f.env.clone()
+            };
+            let status = Context::load(env).unwrap().status().unwrap();
+            assert_eq!(status.files.len(), count);
+            let laptop = |file: &FileStatus| file.changed_by.as_deref() == Some("laptop");
+            assert!(status.files.iter().all(laptop));
+            fs::read_to_string(log).unwrap().lines().count()
+        };
+
+        assert_eq!(calls(2), calls(20));
     }
 }

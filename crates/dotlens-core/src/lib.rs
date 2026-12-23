@@ -11,6 +11,7 @@ pub mod env;
 pub mod error;
 mod fs_util;
 pub mod git;
+mod history;
 pub mod listing;
 pub mod machine;
 pub mod manifest;
