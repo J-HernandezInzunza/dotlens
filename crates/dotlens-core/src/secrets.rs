@@ -19,7 +19,7 @@ pub struct Finding {
     /// `sha256:<hex>` of the trimmed line, so an allowed finding blocks again when the line
     /// changes.
     pub fingerprint: String,
-    /// The line with the secret replaced by `****`, for showing the user.
+    /// The line with every secret replaced by `****`, for showing the user.
     pub masked: String,
 }
 
@@ -38,14 +38,14 @@ pub fn scan_text(text: &str) -> Vec<Finding> {
     text.lines()
         .enumerate()
         .filter_map(|(index, line)| {
-            let (rule, secret) = find_in_line(line)?;
+            let (rule, _) = find_in_line(line)?;
             let digest = Sha256::digest(line.trim().as_bytes());
             let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
             Some(Finding {
                 rule,
                 line: index + 1,
                 fingerprint: format!("sha256:{hex}"),
-                masked: format!("{}****{}", &line[..secret.start], &line[secret.end..]),
+                masked: mask_line(line),
             })
         })
         .collect()
@@ -445,6 +445,16 @@ mod tests {
             "{}",
             findings[0].masked
         );
+    }
+
+    #[test]
+    fn a_finding_masks_every_secret_on_its_line() {
+        let line = r#"{"apiKey": "abcdefgh12345", "token": "zyxwvuts98765"}"#;
+
+        let findings = scan_text(line);
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].masked, r#"{"apiKey": "****", "token": "****"}"#);
     }
 
     #[test]
