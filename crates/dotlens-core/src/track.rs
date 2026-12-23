@@ -656,6 +656,22 @@ impl Context {
         })
     }
 
+    /// Refuses the data repo, a folder that holds it, and what's in it: each capture would add a
+    /// copy of the repo to the repo. A link to it is only a link.
+    fn refuse_data_repo(&self, target: &HomePath) -> Result<()> {
+        let live = target.under(&self.env.home);
+        let (Ok(at), Ok(repo)) = (live.canonicalize(), self.repo.canonicalize()) else {
+            return Ok(());
+        };
+        if !live.is_symlink() && (repo.starts_with(&at) || at.starts_with(&repo)) {
+            return Err(Error::HoldsDataRepo {
+                path: target.clone(),
+                repo: self.repo.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// The manifest change tracking `target` makes; see [`Context::track`].
     /// `text` is the manifest's text as `self.manifest` stands; the change edits it. Without
     /// `warn` it carries no warnings, and doesn't read files to look for them.
@@ -665,6 +681,7 @@ impl Context {
             profile,
             whole,
         } = track;
+        self.refuse_data_repo(target)?;
         if *whole && let Some(change) = self.widen(text, track, warn)? {
             return Ok(change);
         }
@@ -3796,5 +3813,69 @@ ignore = ["cache/", "/scratch.json", "!/cache/keep.json"]
         open.refresh().unwrap();
         open.ignore(&y).unwrap();
         assert_eq!(entry_of(&f, "~/.config/app").ignore, ["/x", "/y"]);
+    }
+
+    /// A fixture whose data repo is at `~/code/dotfiles`.
+    fn with_the_repo_in_home() -> Fixture {
+        let mut f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        let inside = f.env.home.join("code/dotfiles");
+        fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        fs::rename(&f.repo, &inside).unwrap();
+        let mut config = crate::MachineConfig::load(&f.env).unwrap();
+        config.repo = crate::RepoPath::try_from("~/code/dotfiles".to_string()).unwrap();
+        config.save(&f.env).unwrap();
+        f.repo = inside;
+        f
+    }
+
+    // Each capture would add a copy of the repo to the repo.
+    #[test]
+    fn the_data_repo_a_folder_that_holds_it_and_a_file_in_it_cant_be_tracked() {
+        let f = with_the_repo_in_home();
+        f.live("code/other/a", "x").live("code/dotfiles-old/a", "x");
+        let ctx = ctx(&f);
+        for path in ["~/code/dotfiles", "~/code", "~/code/dotfiles/dotlens.toml"] {
+            for track in [
+                Track::new(home(path), profile("base")),
+                Track::whole(home(path), profile("base")),
+            ] {
+                let refused = ctx.plan_choices(&[track], &[], &[], &[]).map(|_| ());
+                assert!(
+                    matches!(&refused, Err(Error::HoldsDataRepo { path: named, .. }) if *named == home(path)),
+                    "{path}: {refused:?}"
+                );
+            }
+        }
+        for path in ["~/code/other", "~/code/dotfiles-old"] {
+            assert!(
+                ctx.plan_track(&home(path), &profile("base")).is_ok(),
+                "{path}"
+            );
+        }
+    }
+
+    // A link is tracked as a link: what it goes to isn't copied.
+    #[test]
+    fn a_link_to_the_data_repo_can_be_tracked() {
+        let f = with_the_repo_in_home();
+        symlink("code/dotfiles", f.env.home.join(".dots")).unwrap();
+
+        let outcome = ctx(&f).track(&home("~/.dots"), &profile("base")).unwrap();
+
+        assert_eq!(outcome.entry.target, home("~/.dots"));
+        assert_eq!(f.status().len(), 1);
+    }
+
+    #[test]
+    fn a_data_repo_reached_through_a_link_is_still_recognized() {
+        let f = with_the_repo_in_home();
+        symlink("code", f.env.home.join("link")).unwrap();
+        let mut config = crate::MachineConfig::load(&f.env).unwrap();
+        config.repo = crate::RepoPath::try_from("~/link/dotfiles".to_string()).unwrap();
+        config.save(&f.env).unwrap();
+
+        let refused = ctx(&f).plan_track(&home("~/code"), &profile("base"));
+
+        assert!(matches!(refused, Err(Error::HoldsDataRepo { .. })));
     }
 }
