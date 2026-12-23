@@ -99,9 +99,40 @@ pub(crate) fn head(env: &Env, repo: &Path) -> Result<String> {
 /// Which of `paths` have uncommitted changes, untracked files included. Asks about the whole
 /// repo: `git status` takes paths only as arguments, which have a size limit.
 pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
+    let paths = stored_names(env, repo, paths)?;
     let mut dirty = uncommitted(env, repo, &[])?;
-    dirty.retain(|path| paths.contains(&path.as_str()));
+    dirty.retain(|path| paths.contains(path));
     Ok(dirty)
+}
+
+/// The most names one git call takes as arguments: macOS allows 1 MB for all of them, and a path
+/// is at most 1 KB.
+const NAMES_PER_CALL: usize = 500;
+
+/// `paths` as git stores them, in the same order. On macOS git spells accents its own way in
+/// arguments (`core.precomposeunicode`) but takes stdin as it comes, so names bound for stdin
+/// go through here first. `check-attr` only repeats them; its answer isn't used.
+pub(crate) fn stored_names(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+    if !cfg!(target_os = "macos") {
+        return Ok(names);
+    }
+    let mut accented: Vec<&mut String> = names.iter_mut().filter(|n| !n.is_ascii()).collect();
+    for chunk in accented.chunks_mut(NAMES_PER_CALL) {
+        let mut args = vec!["check-attr", "-z", "text", "--"];
+        args.extend(chunk.iter().map(|name| name.as_str()));
+        // Each answer is `path NUL attribute NUL value NUL`.
+        let output = run(env, repo, &args)?;
+        let stored: Vec<String> = output.split('\0').step_by(3).map(String::from).collect();
+        // The last NUL leaves an empty piece at the end.
+        if stored.len() != chunk.len() + 1 {
+            return Err(Error::GitOutput(output));
+        }
+        for (name, stored) in chunk.iter_mut().zip(stored) {
+            **name = stored;
+        }
+    }
+    Ok(names)
 }
 
 /// Every path at or under `pathspecs` (all, when empty) with uncommitted changes, untracked files
@@ -397,6 +428,60 @@ pub(crate) mod tests {
 
         assert_eq!(dirty_paths(&env, &repo, &["old"]).unwrap(), ["old"]);
         assert_eq!(dirty_paths(&env, &repo, &["new"]).unwrap(), ["new"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dirty_paths_sees_a_name_whose_accents_git_spells_otherwise() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        std::fs::write(repo.join("cafe\u{301}"), "x").unwrap();
+        let env = env_in(dir.path());
+
+        assert_eq!(
+            dirty_paths(&env, &repo, &["cafe\u{301}"]).unwrap(),
+            ["caf\u{e9}"]
+        );
+    }
+
+    // Git composes an accent, but leaves alone a character Unicode would replace by another
+    // (U+FA19, in Japanese names). More names than one call takes, and odd ones among them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stored_names_are_the_ones_git_add_stores() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let env = env_in(dir.path());
+        let mut names: Vec<String> = (0..NAMES_PER_CALL + 10)
+            .map(|i| format!("{i} e\u{301}"))
+            .collect();
+        names.extend(
+            [
+                "\u{fa19}",
+                "-e\u{301}",
+                "two\nlines e\u{301}",
+                "[e\u{301}]",
+                "plain",
+            ]
+            .map(String::from),
+        );
+        for name in &names {
+            std::fs::write(repo.join(name), "x").unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        let listed = git(&repo, &["ls-files", "-z"]);
+        let mut added: Vec<&str> = listed.split_terminator('\0').collect();
+
+        let paths: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut stored = stored_names(&env, &repo, &paths).unwrap();
+
+        assert_eq!(stored[0], "0 \u{e9}");
+        assert_eq!(stored.last().unwrap(), "plain");
+        added.sort();
+        stored.sort();
+        assert_eq!(stored, added);
     }
 
     // Git answers while it still reads, so both pipes have to move at once.
