@@ -624,6 +624,58 @@ target = "~/.config/app"
         assert_eq!(state_of(&f), State::ChangedHere { mode_only: false });
     }
 
+    // Its base stays the old snapshot, so the merge isn't mistaken for shared.
+    #[test]
+    fn a_result_left_out_of_a_commit_with_others_still_waits_in_capture() {
+        let (f, result) = clean();
+        const B: &str = "base/.config/app/b";
+        f.live(".config/app/b", "mine\n").snapshot(B, "theirs\n");
+        let secret = Merged {
+            repo_path: B.into(),
+            live: file("mine\n", 0o644),
+            snapshot: file("theirs\n", 0o644),
+            content: format!("TOKEN=ghp_{}\n", "a1B2".repeat(9)).into_bytes(),
+        };
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result, secret]).unwrap();
+
+        let outcome = ctx.apply_merge(plan).unwrap();
+
+        assert!(outcome.commit.is_some());
+        assert_eq!(fs::read_to_string(f.repo.join(B)).unwrap(), "theirs\n");
+        let status = f.status();
+        assert_eq!(status[".config/app/a"], State::Clean { record_base: false });
+        assert_eq!(
+            status[".config/app/b"],
+            State::ChangedHere { mode_only: false }
+        );
+    }
+
+    #[test]
+    fn a_result_over_the_size_limit_is_written_here_and_waits_in_capture() {
+        let big = "x".repeat(2 * 1024 * 1024);
+        let f = both_changed("base\n", "mine\n", "theirs\n");
+        let result = Merged {
+            content: format!("{big}\n").into_bytes(),
+            ..merged(&f, r#"cat "$LOCAL" > "$MERGED""#)
+        };
+        let before = head(&f);
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result]).unwrap();
+        assert!(matches!(
+            plan.left_out(),
+            [LeftOut {
+                reason: LeftOutReason::TooLarge { .. },
+                ..
+            }]
+        ));
+
+        ctx.apply_merge(plan).unwrap();
+
+        assert_eq!(head(&f), before);
+        assert_eq!(state_of(&f), State::ChangedHere { mode_only: false });
+    }
+
     #[test]
     fn only_a_file_changed_on_both_sides_merges() {
         let (f, result) = clean();
