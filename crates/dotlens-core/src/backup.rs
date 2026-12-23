@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::compare::FileState;
-use crate::content::{Content, read_live, write_content};
+use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
 use crate::diff::{FileDiff, diff_contents};
 use crate::paths::{HomePath, Mode};
@@ -210,9 +210,7 @@ impl Context {
         let mut txn = self.begin(None)?;
         let folder = backups_dir(&self.env).join(id);
         let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
-        let mut undo = self.to_undo(&backup)?;
-        // Deletions first, as an apply does.
-        undo.sort_by_key(|entry| entry.before.is_some());
+        let undo = self.to_undo(&backup)?;
         self.check_place(
             undo.iter()
                 .map(|entry| (&entry.path, entry.before.is_none())),
@@ -249,13 +247,19 @@ impl Context {
         // it already put back, so their records have to be there.
         self.save(&txn)?;
 
-        let written = undo.iter().zip(&copies).try_for_each(|(entry, content)| {
-            let mode = match &entry.before {
-                Some(FileState::File { mode, .. }) => Some(*mode),
-                _ => None,
-            };
-            write_content(&entry.path.under(&self.env.home), content, mode)
-        });
+        let writes: Vec<Write> = undo
+            .iter()
+            .zip(&copies)
+            .map(|(entry, content)| Write {
+                target: entry.path.under(&self.env.home),
+                content,
+                mode: match &entry.before {
+                    Some(FileState::File { mode, .. }) => Some(*mode),
+                    _ => None,
+                },
+            })
+            .collect();
+        let written = write_contents(&writes, &mut || Ok(()));
         drop(txn);
         self.refresh()?;
         written?;
@@ -300,14 +304,15 @@ pub(crate) fn create(
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))
         .map_err(write_error(&folder))?;
 
-    for (entry, content) in entries {
-        let copy = folder.join(FILES).join(entry.path.relative());
-        let private = match content {
-            Content::File(..) => Some(Mode::from_bits(0o600)),
-            _ => None,
-        };
-        write_content(&copy, content, private)?;
-    }
+    let copies: Vec<Write> = entries
+        .iter()
+        .map(|(entry, content)| Write {
+            target: folder.join(FILES).join(entry.path.relative()),
+            content,
+            mode: Some(Mode::from_bits(0o600)),
+        })
+        .collect();
+    write_contents(&copies, &mut || Ok(()))?;
     let file = BackupFile {
         version: BACKUP_VERSION,
         root_commit: root_commit.to_string(),
@@ -724,39 +729,37 @@ target = "~/.config/app"
         assert!(left.contains(&"partial".to_string()));
     }
 
-    // Without its record, a file put back reads as changed here, and the next capture would write
-    // it over the other machine's version.
+    // Without its record, a file the undo already took away reads as deleted here, and the next
+    // capture would delete it on every machine.
     #[test]
     fn an_undo_that_fails_partway_can_run_again_and_puts_every_record_back() {
         use crate::State;
         let f = Fixture::new(MANIFEST, &["base"]);
-        let mut picks = Vec::new();
-        for name in ["a", "sub/b"] {
-            let repo_path = format!("base/.config/app/{name}");
-            f.snapshot(&repo_path, "theirs")
-                .base(&repo_path, Some("mine"))
-                .live(&format!(".config/app/{name}"), "mine");
-            picks.push(Pick {
-                repo_path,
-                action: Action::Restore,
-            });
-        }
+        const B: &str = "base/.config/app/sub/b";
+        // `a` is new there; `sub/b` changed there.
+        f.snapshot(A, "theirs")
+            .snapshot(B, "theirs")
+            .base(B, Some("mine"))
+            .live(".config/app/sub/b", "mine");
         let before = f.status();
-        let there = State::ChangedThere { mode_only: false };
-        assert_eq!(before[".config/app/a"], there);
+        assert_eq!(before[".config/app/a"], State::MissingHere);
+        let picks = [A, B].map(|repo_path| Pick {
+            repo_path: repo_path.into(),
+            action: Action::Restore,
+        });
         let mut ctx = ctx(&f);
         let plan = ctx.plan_restore(&picks).unwrap();
         let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
         let folder = f.env.home.join(".config/app/sub");
 
-        let set_mode = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits));
-        set_mode(0o555).unwrap();
+        // Deletions go first, so `a` is gone when `sub/b` fails.
+        chmod(&folder, 0o555);
         let failed = ctx.undo_restore(&id);
-        set_mode(0o755).unwrap();
+        chmod(&folder, 0o755);
 
         assert!(matches!(failed, Err(Error::Write { .. })), "{failed:?}");
-        assert_eq!(f.read_live(".config/app/a").as_deref(), Some("mine"));
-        assert_eq!(f.status()[".config/app/a"], there);
+        assert_eq!(f.read_live(".config/app/a"), None);
+        assert_eq!(f.read_live(".config/app/sub/b").as_deref(), Some("theirs"));
         let seen: Vec<State> = ctx
             .status()
             .unwrap()
@@ -764,7 +767,10 @@ target = "~/.config/app"
             .iter()
             .map(|f| f.state)
             .collect();
-        assert_eq!(seen, [there, State::Clean { record_base: true }]);
+        assert_eq!(
+            seen,
+            [State::MissingHere, State::Clean { record_base: true }]
+        );
 
         ctx.undo_restore(&id).unwrap();
 
