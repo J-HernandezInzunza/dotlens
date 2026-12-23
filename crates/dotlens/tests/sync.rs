@@ -154,8 +154,9 @@ fn init_asks_before_a_copy_takes_a_links_place() {
 
     assert_eq!(run.err, None, "{}", run.out);
     assert!(
-        run.out
-            .contains("Track ~/.zshrc (a link into ~/old; a copy takes its place)? [y/N]"),
+        run.out.contains(
+            "Track ~/.zshrc (a link into ~/old; replaces the link with a real copy)? [y/N]"
+        ),
         "{}",
         run.out
     );
@@ -175,7 +176,7 @@ fn init_with_yes_leaves_links_into_another_repo_and_says_so() {
     let out = mini.ok(&["init", "--machine", "mini", "--yes"]);
 
     assert!(
-        out.contains("Not tracking ~/.zshrc: a link into ~/old. `dotlens track ~/.zshrc` puts a copy in its place."),
+        out.contains("Not tracking ~/.zshrc: a link into ~/old. `dotlens track ~/.zshrc` replaces the link with a real copy."),
         "{out}"
     );
     assert!(mini.env.home.join(".zshrc").is_symlink());

@@ -454,7 +454,7 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
             ));
             lines.push(blank());
             lines.push(muted(format!(
-                "dotlens track {} puts a copy in its place, and captures it.",
+                "dotlens track {} replaces the link with a real copy, and captures it.",
                 held.file.path
             )));
         }

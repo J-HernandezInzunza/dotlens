@@ -1,5 +1,6 @@
 //! `dotlens track` and `dotlens ignore`.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use dotlens_core::{
@@ -177,7 +178,12 @@ fn track_links(
     }
     writeln!(term.out)?;
     let links = plan.links().len();
-    let replace = format!("Put {} in place of {}", copies(links), count(links, "link"));
+    let copies = if links == 1 {
+        "a real copy"
+    } else {
+        "real copies"
+    };
+    let replace = format!("Replace {} with {copies}", count(links, "link"));
     let question = match files {
         0 => format!("{replace} and track {target}?"),
         files => format!(
@@ -207,43 +213,32 @@ fn track_links(
     Ok(())
 }
 
-fn copies(links: usize) -> &'static str {
-    if links == 1 { "a copy" } else { "copies" }
-}
-
-/// The links copies take the place of, and what that means for the repo they lead into.
+/// The links real copies replace, here in home, and what that means for the repos they lead into.
 fn print_links(out: &mut dyn Write, links: &[RepoLink]) -> Result<(), CliError> {
-    writeln!(
-        out,
-        "Put {} in place of {}, after a backup:",
-        copies(links.len()),
-        if links.len() == 1 {
-            "this link"
-        } else {
-            "these links"
-        }
-    )?;
+    let what = match links {
+        [_] => "this link in your home with a real copy",
+        _ => "these links in your home with real copies",
+    };
+    writeln!(out, "Replace {what}, after a backup:")?;
     let rows: Vec<(String, String)> = links
         .iter()
         .map(|link| {
-            let what = if link.folder {
+            let mut leads_to = format!("now a link to {}", link.shown);
+            if link.folder {
                 let size = link.bytes.div_ceil(1024);
-                format!(
-                    "into {}: {}, {size} KiB",
-                    link.repo,
-                    count(link.files, "file")
-                )
-            } else {
-                format!("into {}", link.repo)
-            };
+                leads_to += &format!(" ({}, {size} KiB)", count(link.files, "file"));
+            }
             let slash = if link.folder { "/" } else { "" };
-            (format!("{}{slash}", link.path), what)
+            (format!("{}{slash}", link.path), leads_to)
         })
         .collect();
     render::rows(out, &rows)?;
+    let repos: BTreeSet<&str> = links.iter().map(|link| link.repo.as_str()).collect();
+    let repos: Vec<&str> = repos.into_iter().collect();
     writeln!(
         out,
-        "  The other repo isn't touched. Changes here won't reach it any more."
+        "  Nothing changes in {}. Your edits here won't reach it any more.",
+        repos.join(" or ")
     )?;
     Ok(())
 }

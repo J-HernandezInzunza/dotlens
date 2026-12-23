@@ -372,7 +372,7 @@ pub(crate) fn render_left_out(
             }
             LeftOutReason::RepoLink { repo } => writeln!(
                 out,
-                "  {path}: a link into {repo}, another git repo; `dotlens track {path}` puts a copy in its place, and captures it"
+                "  {path}: a link into {repo}, another git repo; `dotlens track {path}` replaces the link with a real copy, and captures it"
             )?,
             LeftOutReason::TooLarge { bytes, limit } => writeln!(
                 out,

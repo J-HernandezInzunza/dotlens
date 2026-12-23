@@ -38,7 +38,7 @@ pub struct Track {
     /// built-in lists and its `ignore` list leave out stays out.
     pub whole: bool,
     /// Track a link into another git repo as a link. Otherwise it's refused here:
-    /// [`Context::plan_track_links`] puts a copy in its place.
+    /// [`Context::plan_track_links`] replaces it with a real copy.
     pub keep_links: bool,
 }
 

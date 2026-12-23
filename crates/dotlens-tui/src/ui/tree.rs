@@ -852,7 +852,7 @@ pub(crate) fn details(app: &App, width: u16) -> (String, Vec<Line<'static>>) {
             (
                 format!("A link into {repo}, another git repo."),
                 Some(format!(
-                    "dotlens track {path} puts a copy in its place, and captures it."
+                    "dotlens track {path} replaces the link with a real copy, and captures it."
                 )),
             )
         }

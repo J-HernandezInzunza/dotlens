@@ -394,7 +394,7 @@ pub(crate) fn undo(
     for item in &view.items {
         let note = if item.copies > 0 {
             format!(
-                "the link; removes the {} copied here",
+                "puts the link back; removes the real copy ({})",
                 count(item.copies, "file")
             )
         } else if item.deletes {

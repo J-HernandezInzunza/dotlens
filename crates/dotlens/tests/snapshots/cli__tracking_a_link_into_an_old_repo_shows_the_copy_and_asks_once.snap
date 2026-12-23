@@ -5,9 +5,9 @@ expression: out
 Tracking ~/.zshrc in base.
 Warning: ~/.zshrc can hold `export *_TOKEN=` lines; move secrets to an untracked `~/.zshrc.local` and source it.
 
-Put a copy in place of this link, after a backup:
-  ~/.zshrc  into ~/old
-  The other repo isn't touched. Changes here won't reach it any more.
+Replace this link in your home with a real copy, after a backup:
+  ~/.zshrc  now a link to ~/old/zsh/.zshrc
+  Nothing changes in ~/old. Your edits here won't reach it any more.
 
 Capture into the data repo:
 

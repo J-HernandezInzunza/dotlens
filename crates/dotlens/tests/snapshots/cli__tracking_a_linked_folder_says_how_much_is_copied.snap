@@ -5,9 +5,9 @@ expression: out
 Tracking ~/.config/nvim in base.
   Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
 
-Put a copy in place of this link, after a backup:
-  ~/.config/nvim/  into ~/old: 2 files, 1 KiB
-  The other repo isn't touched. Changes here won't reach it any more.
+Replace this link in your home with a real copy, after a backup:
+  ~/.config/nvim/  now a link to ~/old/nvim (2 files, 1 KiB)
+  Nothing changes in ~/old. Your edits here won't reach it any more.
 
 Capture into the data repo:
 

@@ -1185,7 +1185,7 @@ fn a_link_into_another_repo_says_how_to_track_it_and_cant_be_chosen() {
     let says = |path: &str| {
         [
             "A link into ~/old, another git repo.".to_string(),
-            format!("dotlens track {path} puts a copy in its place, and captures it."),
+            format!("dotlens track {path} replaces the link with a real copy, and captures it."),
         ]
     };
     assert_eq!(
@@ -1199,7 +1199,7 @@ fn a_link_into_another_repo_says_how_to_track_it_and_cant_be_chosen() {
     assert!(tree.app.dialog.is_none());
     assert_eq!(
         tree.app.notice.as_ref().unwrap().text,
-        "~/.vimrc is a link into ~/old: dotlens track ~/.vimrc puts a copy in its place."
+        "~/.vimrc is a link into ~/old: dotlens track ~/.vimrc replaces the link with a real copy."
     );
 
     // In a tracked folder it can be ignored, and the rest of the folder tracked without it.
@@ -1231,7 +1231,7 @@ fn capturing_a_new_link_into_another_repo_says_what_to_do_instead() {
         .collect();
     for said in [
         "~/.fresh/linked: a link into ",
-        "dotlens track ~/.fresh/linked puts a copy in its place, and captures it.",
+        "dotlens track ~/.fresh/linked replaces the link with a real copy, and captures it.",
     ] {
         assert!(text.contains(said), "{text}");
     }

@@ -80,7 +80,7 @@ pub enum Command {
         /// tracked
         #[arg(long)]
         all: bool,
-        /// Track a link into another git repo as a link, instead of putting a copy in its place
+        /// Track a link into another git repo as a link, instead of replacing it with a real copy
         #[arg(long)]
         keep_link: bool,
         /// Track, capture what tracking adds, or accept a newer recipe, without asking

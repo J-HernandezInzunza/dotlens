@@ -2452,7 +2452,7 @@ pub(crate) fn tree_options(tree: &Tree, node: &Node) -> Result<Vec<TreeChoice>, 
     let held_back = match (node.too_large, &node.leads_into) {
         (Some(too_large), _) => Some(too_large_said(too_large)),
         (_, Some(repo)) => Some(format!(
-            "{path} is a link into {repo}: dotlens track {path} puts a copy in its place."
+            "{path} is a link into {repo}: dotlens track {path} replaces the link with a real copy."
         )),
         _ => None,
     };

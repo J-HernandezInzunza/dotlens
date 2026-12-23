@@ -130,7 +130,7 @@ pub enum LeftOutReason {
         bytes: u64,
         limit: u64,
     },
-    /// A new link into another git repo: tracking it puts a copy in its place; see
+    /// A new link into another git repo: tracking it replaces it with a real copy; see
     /// [`Context::plan_track_links`].
     RepoLink {
         repo: String,

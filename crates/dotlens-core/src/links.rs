@@ -27,7 +27,9 @@ pub struct RepoLink {
     pub path: HomePath,
     /// The file or folder it leads to, every link on the way resolved.
     pub to: PathBuf,
-    /// The repo that holds it, to show: `~/` for home.
+    /// The same, to show: `~/` for home.
+    pub shown: String,
+    /// The repo that holds it, to show.
     pub repo: String,
     pub folder: bool,
     /// What the copy holds: 1 for a file, everything in a folder.
@@ -218,6 +220,7 @@ impl Context {
             let (files, bytes) = size(&to);
             links.push(RepoLink {
                 path,
+                shown: shown(home, &to),
                 to,
                 repo,
                 folder,
@@ -264,11 +267,17 @@ pub(crate) fn repo_link(home: &Path, data_repo: &Path, path: &Path) -> Option<(P
     if home.starts_with(repo) || data.as_deref() == Some(repo) {
         return None;
     }
-    let shown = match repo.strip_prefix(&home) {
+    let repo = shown(&home, repo);
+    Some((to, repo))
+}
+
+/// `path`, every link on it resolved, with `~/` for home.
+fn shown(home: &Path, path: &Path) -> String {
+    let home = home.canonicalize().unwrap_or(home.to_path_buf());
+    match path.strip_prefix(home) {
         Ok(inside) => format!("~/{}", inside.display()),
-        Err(_) => repo.display().to_string(),
-    };
-    Some((to, shown))
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// A copy ready to take a link's place.
@@ -551,6 +560,7 @@ mod tests {
             [RepoLink {
                 path: home("~/.zshrc"),
                 to: old.join("zsh/.zshrc"),
+                shown: "~/old/zsh/.zshrc".into(),
                 repo: "~/old".into(),
                 folder: false,
                 files: 1,

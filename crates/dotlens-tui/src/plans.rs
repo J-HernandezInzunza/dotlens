@@ -475,7 +475,7 @@ fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry], repo: &str) -> 
                     ),
                 ])));
                 lines.push(prose(Line::styled(
-                    format!("    dotlens track {path} puts a copy in its place, and captures it."),
+                    format!("    dotlens track {path} replaces the link with a real copy, and captures it."),
                     fg(p.muted),
                 )));
             }
@@ -705,7 +705,7 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
     for entry in &view.items {
         let note = if entry.copies > 0 {
             format!(
-                "the link; removes the {} copied here",
+                "puts the link back; removes the real copy ({})",
                 count(entry.copies, "file")
             )
         } else if entry.deletes {

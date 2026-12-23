@@ -102,7 +102,7 @@ pub enum Error {
     ManifestChanged(PathBuf),
 
     #[error(
-        "`{path}` is a link into `{repo}`, another git repo; `dotlens track {path}` puts a copy in its place"
+        "`{path}` is a link into `{repo}`, another git repo; `dotlens track {path}` replaces the link with a real copy"
     )]
     RepoLink { path: HomePath, repo: String },
 

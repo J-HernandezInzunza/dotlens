@@ -57,12 +57,12 @@ pub(crate) fn init(
                 // Replacing files wasn't asked for.
                 writeln!(
                     term.out,
-                    "Not tracking {path}: {what}. `dotlens track {path}` puts a copy in its place."
+                    "Not tracking {path}: {what}. `dotlens track {path}` replaces the link with a real copy."
                 )?;
                 continue;
             }
             let label = what.map_or(parenthesized(label), |what| {
-                format!(" ({what}; a copy takes its place)")
+                format!(" ({what}; replaces the link with a real copy)")
             });
             let question = format!("Track {path}{label}? [y/N]");
             if yes || term.ask_yes(&question)? {

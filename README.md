@@ -89,7 +89,7 @@ folder, whatever put them there, and keeps its copies in a repo of its own.
 
 | You use | What to do |
 | --- | --- |
-| GNU Stow, or a script that makes links | The files in your home are links into the old repo. `dotlens track` puts a real copy in the link's place, after a backup: `dotlens undo` puts the link back. Then stop running Stow for those files |
+| GNU Stow, or a script that makes links | Your home has links; the real files are in the old repo. `dotlens track` replaces the link in your home with a real copy of the file, after a backup, and saves its own copy in your dotlens repo. Nothing changes in the old repo, and `dotlens undo` puts the link back. Then stop running Stow for those files |
 | chezmoi | Track the files, then `chezmoi forget ~/.zshrc`. dotlens has no templates or encryption: it syncs each file as it is on this machine |
 | yadm, or a bare repo with home as its work tree | Track the files, then `yadm rm --cached ~/.zshrc` |
 | A repo and a copy script | Track the files, then take them out of the script |
@@ -135,7 +135,7 @@ Everything the view does is also a command, for scripts and for a quick look:
 | `dotlens capture [paths]` | Copy this machine's changes into the data repo and commit them |
 | `dotlens apply [paths]` | Write the data repo's changes onto this machine, after a backup |
 | `dotlens push` / `pull` | Share commits with the remote. Push scans every outgoing commit; pull fast-forwards, and `pull --rebase` puts this machine's commits after the remote's when both moved on |
-| `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only). `--all` takes all of a folder: more than its recipe's files, or the rest of one that's partly tracked. A link into another git repo is replaced with a copy; `--keep-link` tracks the link |
+| `dotlens track <path>` | Start tracking a file or folder, or one more path inside a tracked one, and capture it in the same commit (`capture_on_track = false` in the machine config tracks only). `--all` takes all of a folder: more than its recipe's files, or the rest of one that's partly tracked. A link into another git repo is replaced with a real copy of what it leads to; `--keep-link` tracks the link |
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
 | `dotlens untrack <path>` | Stop tracking a whole file or folder: its copies leave the repo, the files here stay |
 | `dotlens undo` | Put back what the last apply or merge replaced, or the links the last `track` did (`--list` shows the backups) |

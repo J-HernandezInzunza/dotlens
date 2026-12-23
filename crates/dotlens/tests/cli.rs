@@ -1251,7 +1251,7 @@ fn tracking_a_linked_folder_says_how_much_is_copied() {
 
     let undone = fx.ok(&["undo", "--yes"]);
     assert!(
-        undone.contains("~/.config/nvim  the link; removes the 2 files copied here"),
+        undone.contains("~/.config/nvim  puts the link back; removes the real copy (2 files)"),
         "{undone}"
     );
 }
@@ -1274,7 +1274,7 @@ fn capture_leaves_a_new_link_into_another_repo_out_and_says_what_to_do() {
     let out = fx.ok(&["capture", "--yes", "~/.config/app/new"]);
 
     assert!(
-        out.contains("~/.config/app/new: a link into ~/old, another git repo; `dotlens track ~/.config/app/new` puts a copy in its place"),
+        out.contains("~/.config/app/new: a link into ~/old, another git repo; `dotlens track ~/.config/app/new` replaces the link with a real copy"),
         "{out}"
     );
     let out = fx.ok(&["track", "~/.config/app/new", "--yes"]);
