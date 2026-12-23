@@ -156,14 +156,6 @@ pub(crate) fn uncommitted(env: &Env, repo: &Path, pathspecs: &[&str]) -> Result<
         .collect())
 }
 
-/// The `Machine:` trailer of the last commit that touched `path`, if it has one.
-pub(crate) fn last_machine(env: &Env, repo: &Path, path: &str) -> Result<Option<String>> {
-    let format = "--format=%(trailers:key=Machine,valueonly)";
-    let machine = run(env, repo, &["log", "-1", format, "--", path])?;
-    let machine = machine.trim();
-    Ok((!machine.is_empty()).then(|| machine.to_string()))
-}
-
 pub fn repo_state(env: &Env, repo: &Path) -> Result<RepoState> {
     let markers = [
         ("MERGE_HEAD", RepoState::Merging),
@@ -534,36 +526,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn last_machine_reads_the_trailer_of_the_last_commit_touching_a_path() {
-        let dir = TempDir::new().unwrap();
-        let repo = dir.path().join("repo");
-        init_repo(&repo);
-        std::fs::write(repo.join("a"), "1").unwrap();
-        git(&repo, &["add", "a"]);
-        git(
-            &repo,
-            &["commit", "-q", "-m", "Capture a\n\nMachine: work-mac"],
-        );
-        git(
-            &repo,
-            &[
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "Other\n\nMachine: home-mac",
-            ],
-        );
-        let env = env_in(dir.path());
-
-        assert_eq!(
-            last_machine(&env, &repo, "a").unwrap().as_deref(),
-            Some("work-mac")
-        );
-        assert_eq!(last_machine(&env, &repo, "missing").unwrap(), None);
-    }
-
-    #[test]
     fn repo_state_names_merges_rebases_and_detached_heads() {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
@@ -747,8 +709,9 @@ pub(crate) mod tests {
         );
         assert!(git(&repo, &["log", "-1"]).contains("checked by gpg"));
 
-        let machine = last_machine(&env_in(dir.path()), &repo, "a").unwrap();
+        let format = "--format=%(trailers:key=Machine,valueonly)";
+        let machine = run(&env_in(dir.path()), &repo, &["log", "-1", format]).unwrap();
 
-        assert_eq!(machine.as_deref(), Some("laptop"));
+        assert_eq!(machine.trim(), "laptop");
     }
 }
