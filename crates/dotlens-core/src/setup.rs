@@ -123,13 +123,12 @@ fn refuse_if_not_empty(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use tempfile::TempDir;
 
     use super::*;
-    use crate::git::tests::{git, isolated_git};
+    use crate::git::tests::{git, isolated_git, write_script};
 
     struct Home {
         dir: TempDir,
@@ -228,8 +227,7 @@ mod tests {
             "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = commit ] && {{ echo rejected >&2; exit 1; }}; done\nexec {} \"$@\"\n",
             h.env.git.display()
         );
-        fs::write(&failing, script).unwrap();
-        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&failing, &script);
         let env = Env {
             git: failing,
             ..h.env.clone()
