@@ -158,7 +158,7 @@ impl Context {
         let mut moved = Vec::new();
         for item in &plan.items {
             let live = read_live(&item.path.under(&self.env.home))?;
-            let snapshot = read_live(&self.repo.join(&item.repo_path))?;
+            let snapshot = self.read_snapshot(&item.repo_path)?;
             let snapshot_state = snapshot
                 .state()
                 .map(|state| self.stored_state(&item.repo_path, state));
@@ -179,7 +179,11 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
-        self.check_no_links(plan.items.iter().map(|item| &item.path))?;
+        self.check_place(
+            plan.items
+                .iter()
+                .map(|item| (&item.path, item.write.is_none())),
+        )?;
         let paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
         if !paths.is_empty() {
             self.check_repo_ready(&paths)?;
@@ -210,7 +214,10 @@ impl Context {
                 &entries,
             )?);
             fault(Stage::AfterBackup)?;
-            for (index, (item, content)) in plan.items.iter().zip(&writes).enumerate() {
+            // Deletions first: a folder's files go before a file takes its place.
+            let mut order: Vec<_> = plan.items.iter().zip(&writes).collect();
+            order.sort_by_key(|(item, _)| item.write.is_some());
+            for (index, (item, content)) in order.into_iter().enumerate() {
                 write_content(&item.path.under(&self.env.home), content, None)?;
                 fault(Stage::AfterWrite(index))?;
             }
@@ -275,7 +282,7 @@ impl Context {
         }
         let (Content::File(live, _), Content::File(snapshot, _)) = (
             read_live(&file.path.under(&self.env.home))?,
-            read_live(&self.repo.join(repo_path))?,
+            self.read_snapshot(repo_path)?,
         ) else {
             return Err(Error::ChangedSincePlan(vec![repo_path.to_string()]));
         };
@@ -1157,5 +1164,199 @@ target = "~/.config/app"
         );
         let lock = crate::StateLock::acquire(&f.env, &ctx.state.repo.root_commit).unwrap();
         ctx.state.save(&f.env, &lock).unwrap();
+    }
+
+    /// Something at `tool`, as one side has it.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Shape {
+        File,
+        Folder,
+        Link,
+    }
+
+    const SHAPES: [Shape; 3] = [Shape::File, Shape::Folder, Shape::Link];
+
+    /// Every change from one shape to another.
+    fn changes_of_shape() -> impl Iterator<Item = (Shape, Shape)> {
+        SHAPES
+            .into_iter()
+            .flat_map(|old| SHAPES.into_iter().map(move |new| (old, new)))
+            .filter(|(old, new)| old != new)
+    }
+
+    fn put_tool(app: &Path, shape: Shape) {
+        let tool = app.join("tool");
+        if tool.is_dir() && !tool.is_symlink() {
+            fs::remove_dir_all(&tool).unwrap();
+        } else {
+            fs::remove_file(&tool).ok();
+        }
+        fs::create_dir_all(app).unwrap();
+        match shape {
+            Shape::File => fs::write(&tool, "a file").unwrap(),
+            Shape::Link => symlink("elsewhere", &tool).unwrap(),
+            Shape::Folder => {
+                fs::create_dir_all(tool.join("deep")).unwrap();
+                fs::write(tool.join("a"), "a").unwrap();
+                fs::write(tool.join("deep/b"), "b").unwrap();
+            }
+        }
+    }
+
+    fn has_tool(app: &Path, shape: Shape) -> bool {
+        let tool = app.join("tool");
+        match shape {
+            Shape::File => fs::read_to_string(&tool).is_ok_and(|text| text == "a file"),
+            Shape::Link => fs::read_link(&tool).is_ok_and(|to| to == Path::new("elsewhere")),
+            Shape::Folder => {
+                !tool.is_symlink()
+                    && fs::read_to_string(tool.join("a")).is_ok_and(|text| text == "a")
+                    && fs::read_to_string(tool.join("deep/b")).is_ok_and(|text| text == "b")
+            }
+        }
+    }
+
+    /// A fixture whose `tool` is synced as `shape`, with the folder of each side.
+    fn synced_tool(shape: Shape) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
+        let f = setup();
+        let here = f.env.home.join(".config/app");
+        let there = f.repo.join("base/.config/app");
+        put_tool(&here, shape);
+        capture_all(&f);
+        assert!(has_tool(&there, shape));
+        (f, here, there)
+    }
+
+    /// Captures everything waiting here: changes, deletions and new files.
+    fn capture_all(f: &Fixture) {
+        let mut ctx = ctx(f);
+        let status = ctx.status().unwrap();
+        assert!(status.issues.is_empty(), "{:?}", status.issues);
+        let picks: Vec<Pick> = status
+            .files
+            .iter()
+            .filter(|file| !matches!(file.state, State::Clean { .. }))
+            .map(|file| Pick {
+                repo_path: file.repo_path.clone(),
+                action: file.state.actions()[0],
+            })
+            .collect();
+        let plan = ctx.plan_capture(&picks).unwrap();
+        ctx.apply_capture(plan).unwrap();
+    }
+
+    fn all_clean(f: &Fixture) -> bool {
+        let status = f.status();
+        !status.is_empty()
+            && status
+                .values()
+                .all(|state| *state == State::Clean { record_base: false })
+    }
+
+    #[test]
+    fn a_path_that_became_something_else_here_is_captured() {
+        for (old, new) in changes_of_shape() {
+            // A folder that's a link here is reported instead.
+            if (old, new) == (Shape::Folder, Shape::Link) {
+                continue;
+            }
+            let (f, here, there) = synced_tool(old);
+            put_tool(&here, new);
+
+            capture_all(&f);
+
+            assert!(has_tool(&there, new), "{old:?} to {new:?}");
+            assert!(all_clean(&f), "{old:?} to {new:?}: {:?}", f.status());
+            assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+        }
+    }
+
+    #[test]
+    fn a_path_that_became_something_else_there_is_applied_and_undone() {
+        for (old, new) in changes_of_shape() {
+            let (f, here, there) = synced_tool(old);
+            put_tool(&there, new);
+            git(&f.repo, &["add", "-A"]);
+            git(&f.repo, &["commit", "-qm", "changed there"]);
+            let status = ctx(&f).status().unwrap();
+            assert!(status.issues.is_empty(), "{:?}", status.issues);
+            let picks: Vec<Pick> = status
+                .files
+                .iter()
+                .map(|file| Pick {
+                    repo_path: file.repo_path.clone(),
+                    action: file.state.actions()[0],
+                })
+                .collect();
+
+            let outcome = restore(&f, &picks);
+
+            assert!(has_tool(&here, new), "{old:?} to {new:?}");
+            assert!(all_clean(&f), "{old:?} to {new:?}: {:?}", f.status());
+
+            ctx(&f).undo_restore(&outcome.backup.unwrap()).unwrap();
+
+            assert!(has_tool(&here, old), "{new:?} back to {old:?}");
+            assert_eq!(f.status().len(), picks.len());
+        }
+    }
+
+    // An emptied folder stays behind in the repo folder: git doesn't keep it, nor does a clone.
+    #[test]
+    fn a_file_takes_the_place_of_a_folder_captured_as_deleted_before() {
+        let (f, here, there) = synced_tool(Shape::Folder);
+        fs::remove_dir_all(here.join("tool")).unwrap();
+        capture_all(&f);
+
+        put_tool(&here, Shape::File);
+        capture_all(&f);
+
+        assert!(has_tool(&there, Shape::File));
+    }
+
+    #[test]
+    fn a_file_dotlens_doesnt_track_stops_the_apply_before_anything_changes() {
+        let (f, here, there) = synced_tool(Shape::Folder);
+        fs::write(here.join("tool/mine"), "not shared").unwrap();
+        put_tool(&there, Shape::File);
+        commit_snapshot(&f, "other", "new");
+        let before = f.status();
+        let picks: Vec<Pick> = ["tool", "tool/a", "tool/deep/b", "other"]
+            .map(|name| {
+                let state = before[&format!(".config/app/{name}")];
+                pick(name, state.actions()[0])
+            })
+            .to_vec();
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_restore(&picks).unwrap();
+
+        let err = ctx.apply_restore(plan).unwrap_err();
+
+        let said = err.to_string();
+        assert!(said.contains("app/tool/mine"), "{said}");
+        assert!(ctx.backups().unwrap().is_empty());
+        assert_eq!(f.status(), before);
+        assert!(has_tool(&here, Shape::Folder));
+        assert_eq!(live(&f, "other"), None);
+    }
+
+    // Writing it alone would land where the link goes.
+    #[test]
+    fn a_file_below_a_link_replaced_there_needs_the_link_deleted_with_it() {
+        let (f, here, there) = synced_tool(Shape::Link);
+        fs::create_dir_all(here.join("elsewhere")).unwrap();
+        put_tool(&there, Shape::Folder);
+        git(&f.repo, &["add", "-A"]);
+        git(&f.repo, &["commit", "-qm", "changed there"]);
+        let mut ctx = ctx(&f);
+        let plan = ctx
+            .plan_restore(&[pick("tool/a", Action::Restore)])
+            .unwrap();
+
+        let err = ctx.apply_restore(plan).unwrap_err();
+
+        assert!(matches!(err, Error::LinkedFolder(_)), "{err:?}");
+        assert!(has_tool(&here, Shape::Link));
+        assert!(!here.join("elsewhere/a").exists());
     }
 }

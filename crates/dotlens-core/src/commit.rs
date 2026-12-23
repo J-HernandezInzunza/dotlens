@@ -2,13 +2,11 @@
 //! `git commit` with it (the user's hooks and signing apply), and only then write the repo
 //! folder. Before the commit nothing outside the temporary index has changed.
 
-use std::collections::HashSet;
 use std::fs;
-use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::content::{Content, write_content};
+use crate::content::{Content, check_room, write_content};
 use crate::context::Context;
 use crate::manifest::Manifest;
 use crate::{Error, Result, fs_util, git};
@@ -36,7 +34,17 @@ impl Context {
         message: &str,
         fault: &dyn Fn(CommitStage) -> Result<()>,
     ) -> Result<String> {
-        self.check_room(changes)?;
+        // Deletions first, so a file can take the place of a folder whose files all go, or the
+        // reverse. Git would drop what's in the way from the commit without a word, and writing
+        // the repo folder would then fail, so that's refused.
+        let (deleted, written): (Vec<_>, Vec<_>) = changes
+            .iter()
+            .partition(|(_, change)| matches!(change, Change::Snapshot(Content::Absent)));
+        let writes: Vec<&str> = written.iter().map(|(path, _)| *path).collect();
+        let deletes = deleted.iter().map(|(path, _)| Path::new(*path)).collect();
+        check_room(&self.repo, &writes, &deletes, false)?;
+        let changes: Vec<&(&str, Change)> = deleted.into_iter().chain(written).collect();
+
         let scratch = tempfile::TempDir::new().map_err(|source| Error::Write {
             path: std::env::temp_dir(),
             source,
@@ -49,7 +57,7 @@ impl Context {
         let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
         let names = git::stored_names(&self.env, &self.repo, &paths)?;
         git(&["read-tree", "HEAD"], &[])?;
-        let entries = self.store_blobs(changes, &names, scratch.path())?;
+        let entries = self.store_blobs(&changes, &names, scratch.path())?;
         git(
             &["update-index", "-z", "--index-info"],
             entries.concat().as_bytes(),
@@ -89,41 +97,11 @@ impl Context {
         Ok(commit)
     }
 
-    /// Refuses a file or link whose place in the repo folder is taken: by a folder, or by a file
-    /// above it that isn't deleted first. Git would drop what's there from the commit without a
-    /// word, and writing the repo folder would then fail.
-    fn check_room(&self, changes: &[(&str, Change)]) -> Result<()> {
-        let mut deleted = HashSet::new();
-        for (path, change) in changes {
-            let path = Path::new(path);
-            if matches!(change, Change::Snapshot(Content::Absent)) {
-                deleted.insert(path);
-                continue;
-            }
-            for place in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-                let full = self.repo.join(place);
-                let Ok(found) = fs::symlink_metadata(&full) else {
-                    continue;
-                };
-                let taken = match (place == path, found.is_dir()) {
-                    (true, true) => ErrorKind::IsADirectory,
-                    (false, false) if !deleted.contains(place) => ErrorKind::NotADirectory,
-                    _ => continue,
-                };
-                return Err(Error::Write {
-                    path: full,
-                    source: taken.into(),
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Stores every new content as a blob, through files in `scratch`, and returns each change's
     /// line for `update-index --index-info`, under its name in `names`. Mode 0 removes a path.
     fn store_blobs(
         &self,
-        changes: &[(&str, Change)],
+        changes: &[&(&str, Change)],
         names: &[String],
         scratch: &Path,
     ) -> Result<Vec<String>> {
@@ -381,7 +359,8 @@ target = "~/.config/app"
     #[test]
     fn a_file_where_the_repo_has_a_folder_is_refused_before_the_commit() {
         let f = setup();
-        f.snapshot("base/tool/inside", "x");
+        f.snapshot("base/tool/inside", "x")
+            .snapshot("base/tool/kept", "x");
 
         refuses(&f, &[("base/tool", &file("now a file"))]);
         refuses(

@@ -210,8 +210,13 @@ impl Context {
         let mut txn = self.begin(None)?;
         let folder = backups_dir(&self.env).join(id);
         let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
-        let undo = self.to_undo(&backup)?;
-        self.check_no_links(undo.iter().map(|entry| &entry.path))?;
+        let mut undo = self.to_undo(&backup)?;
+        // Deletions first, as an apply does.
+        undo.sort_by_key(|entry| entry.before.is_some());
+        self.check_place(
+            undo.iter()
+                .map(|entry| (&entry.path, entry.before.is_none())),
+        )?;
 
         // Check every copy before writing any of them.
         let mut copies = Vec::new();

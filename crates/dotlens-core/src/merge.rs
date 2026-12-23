@@ -186,7 +186,8 @@ impl Context {
         let mut moved = Vec::new();
         for item in &plan.items {
             let live = read_live(&item.path.under(&self.env.home))?;
-            let snapshot = read_live(&self.repo.join(&item.repo_path))?
+            let snapshot = self
+                .read_snapshot(&item.repo_path)?
                 .state()
                 .map(|state| self.stored_state(&item.repo_path, state));
             if live.state().as_ref() != Some(&item.live)
@@ -199,7 +200,7 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
-        self.check_no_links(plan.items.iter().map(|item| &item.path))?;
+        self.check_place(plan.items.iter().map(|item| (&item.path, false)))?;
         let captured = plan.captured();
         let mut paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
         if captured.iter().any(|item| item.mode_edit.is_some()) {
