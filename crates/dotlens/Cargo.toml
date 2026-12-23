@@ -1,6 +1,6 @@
 [package]
 name = "dotlens"
-description = "See your dotfiles before you sync them"
+description = "Sync your dotfiles across machines, and see every change first"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

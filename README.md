@@ -1,49 +1,68 @@
 # dotlens
 
-See your dotfiles before you sync them.
+Your dotfiles, in plain sight.
 
 [![CI](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml/badge.svg)](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/sponsor-%E2%99%A5-ea4aaa)](https://github.com/sponsors/J-HernandezInzunza)
 
-dotlens keeps config files in sync across your machines through a git repo you own. It copies
-files, it doesn't link them, and it shows you every change as a diff before it writes anything,
-on this machine or in the repo.
+dotlens keeps your config files in sync across your machines, and shows you what's going on: what
+you track, what changed and on which machine, and exactly what's about to be written. It leaves out
+caches and known secret files, and backs up whatever it replaces on your machine. Your files stay
+ordinary files, under their own names, in a git repo you own. There's no template language to learn
+and no symlinks to manage.
 
 ![A change to ~/.gitconfig captured and pushed on mini, then pulled and applied on laptop](assets/intro.gif)
 
-```
-$ dotlens status
-Data repo ~/dotfiles · machine mini · profiles base
+- **It offers what's worth sharing.** Setup suggests the config it recognizes, such as your shell,
+  git, VS Code and Claude Code settings. For those apps it takes the settings and leaves the caches
+  and history. Anything else you pick from a view of your home folder.
+- **One screen shows everything.** Run `dotlens` to see what's waiting on this machine, what's
+  coming from the others, and the diff of each file.
+- **It knows which machine changed what.** Each one remembers what it last synced, so a file is
+  "changed here", "changed on laptop" or changed on both, not just "different".
+- **Nothing is written unseen.** Every write shows its plan and asks once. What an apply replaces
+  is backed up first, and `dotlens undo` puts it back.
+- **Secrets are held back.** Capture and push scan for keys and tokens and stop on a finding.
+  Known secret files (`auth.json`, private keys) are always left out. No scan catches everything,
+  so keep the repo private.
+- **Plain files, in your repo.** The repo holds `base/.zshrc`, not an encoded name or a template.
+  You can open it and read your config.
 
-To capture, with `dotlens capture`:
-  ~/.gitconfig  changed here
-
-To apply, with `dotlens apply`:
-  ~/.claude/settings.json  changed on laptop
-  Or keep this machine's: dotlens capture --keep-live <path>
-
-Changed on both sides; choose for each:
-  ~/.zshrc  changed here and on laptop
-  Keep this machine's:  dotlens capture --keep-live <path>
-  Take the data repo's: dotlens apply --take-snapshot <path>
-  Merge the two:        dotlens apply --merge <path>
-
-1 file in sync.
-```
-
-- **Plain files.** The data repo holds your files under their real names: `base/.zshrc`, not an
-  encoded name and not a template. You can open it and read your config.
-- **Three-way status.** Each machine remembers what it last synced, so dotlens can tell "changed
-  here" from "changed on laptop" from "changed on both", instead of just "different".
-- **Nothing written unseen.** Capture and apply show a plan with diffs and ask once. Apply
-  backs up whatever it replaces, and `dotlens undo` puts it back.
-- **No secrets in the repo.** Capture and push scan for keys and tokens and stop on a finding.
-  Known secret files (`auth.json`, private keys, history, caches) are always left out.
+It's for people who want their config on every machine without learning a dotfiles system first. If
+you need templates or encrypted files, [chezmoi and yadm](#compared-with) do that well.
 
 dotlens is early: a command-line tool and a full-screen view, used daily on macOS. It builds and
 tests on Linux, but per-OS paths (VS Code's settings folder, say) come later.
+
+## The full-screen view
+
+![Capture a change with a new file, push them past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
+
+Run `dotlens` with no arguments, on a machine that's set up, to open it. Three panels hold what
+needs you, a fourth everything you track, and the selected file's diff sits beside them:
+
+- **Capture**: changed, deleted or new here. `c` copies it into the data repo; `i` ignores a new
+  file. New files that only came with a tracked folder fold into one line, and choosing
+  everything leaves them out, since a tool may have written them.
+- **Apply**: changed, deleted or new on another machine. `a` writes it here after a backup; `c`
+  keeps this machine's version instead.
+- **Conflicts**: changed on both sides. `c` keeps this machine's version, `a` takes the other
+  machine's, `m` merges the two.
+- **Tracked**: every file this machine tracks, by folder, and whether it's in sync. Select one to
+  see when it was last captured, from which machine, and what it holds. App folders dotlens has
+  a recipe for and you don't track yet come last, then what other machines' profiles hold.
+
+`P` pushes, after showing each outgoing commit and the secret scan; `p` pulls. When both machines
+moved on, either one offers to put this machine's commits after the remote's, and changes nothing
+if they touch the same file. The header counts what's waiting on the remote, checked when the view
+opens and on `R`.
+
+`u` undoes an apply or a merge, `+` browses your home folder's config to track more, and `?` lists
+every key. Every write shows its plan and asks once, as the commands do. The view refreshes on its
+own when a tracked file changes on disk, so it stays current while your apps rewrite their
+settings. `--theme light` suits a light terminal, and the mouse works too.
 
 ## Install
 
@@ -78,56 +97,30 @@ dotlens clone git@github.com:you/dotfiles.git
 dotlens apply                # shows what lands here, backs up, writes
 ```
 
-## Already have a dotfiles repo?
-
-Keep it: dotlens doesn't read it, and doesn't change it. It tracks files where they are in your home
-folder, whatever put them there, and keeps its copies in a repo of its own.
-
-1. Start with a new folder: `dotlens init ~/dotlens-data` (`~/dotfiles` may be your old repo).
-2. Track each file or folder: `dotlens track ~/.zshrc`, `dotlens track ~/.config/nvim`.
-3. Stop the old tool from writing the same files, so the two don't undo each other's changes:
-
-| You use | What to do |
-| --- | --- |
-| GNU Stow, or a script that makes links | Your home has links; the real files are in the old repo. `dotlens track` replaces the link in your home with a real copy of the file, after a backup, and saves its own copy in your dotlens repo. Nothing changes in the old repo, and `dotlens undo` puts the link back. Then stop running Stow for those files |
-| chezmoi | Track the files, then `chezmoi forget ~/.zshrc`. dotlens has no templates or encryption: it syncs each file as it is on this machine |
-| yadm, or a bare repo with home as its work tree | Track the files, then `yadm rm --cached ~/.zshrc` |
-| A repo and a copy script | Track the files, then take them out of the script |
-
-If you want the link itself on every machine, because the repo it leads to is at the same place on
-each, use `dotlens track --keep-link`.
-
-## The full-screen view
-
-![Capture a change with a new file, push them past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
-
-Run `dotlens` with no arguments, on a machine that's set up, to open it. Three panels hold what
-needs you, a fourth everything you track, and the selected file's diff sits beside them:
-
-- **Capture**: changed, deleted or new here. `c` copies it into the data repo; `i` ignores a new
-  file. New files that only came with a tracked folder fold into one line, and choosing
-  everything leaves them out, since a tool may have written them.
-- **Apply**: changed, deleted or new on another machine. `a` writes it here after a backup; `c`
-  keeps this machine's version instead.
-- **Conflicts**: changed on both sides. `c` keeps this machine's version, `a` takes the other
-  machine's, `m` merges the two.
-- **Tracked**: every file this machine tracks, by folder, and whether it's in sync. Select one to
-  see when it was last captured, from which machine, and what it holds. App folders dotlens has
-  a recipe for and you don't track yet come last, then what other machines' profiles hold.
-
-`P` pushes, after showing each outgoing commit and the secret scan; `p` pulls. When both machines
-moved on, either one offers to put this machine's commits after the remote's, and changes nothing
-if they touch the same file. The header counts what's waiting on the remote, checked when the view
-opens and on `R`.
-
-`u` undoes an apply or a merge, `+` browses your home folder's config to track more, and `?` lists
-every key. Every write shows its plan and asks once, as the commands do. The view refreshes on its
-own when a tracked file changes on disk, so it stays current while your apps rewrite their
-settings. `--theme light` suits a light terminal, and the mouse works too.
-
 ## Day to day
 
-Everything the view does is also a command, for scripts and for a quick look:
+Run `dotlens` and work from the screen. Everything it does is also a command, for scripts and for a
+quick look:
+
+```
+$ dotlens status
+Data repo ~/dotfiles · machine mini · profiles base
+
+To capture, with `dotlens capture`:
+  ~/.gitconfig  changed here
+
+To apply, with `dotlens apply`:
+  ~/.claude/settings.json  changed on laptop
+  Or keep this machine's: dotlens capture --keep-live <path>
+
+Changed on both sides; choose for each:
+  ~/.zshrc  changed here and on laptop
+  Keep this machine's:  dotlens capture --keep-live <path>
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>
+
+1 file in sync.
+```
 
 | Command | What it does |
 | --- | --- |
@@ -149,6 +142,25 @@ the repo's, or merge the two: `apply --merge` runs a real three-way merge agains
 both machines last agreed on, and opens your git `merge.tool` only if git can't merge on its own.
 It shows what changes here and what the other machines get, names any line the merge drops, then
 writes the result here (after a backup) and captures it in one commit.
+
+## Already have a dotfiles repo?
+
+Keep it: dotlens doesn't read it, and doesn't change it. It tracks files where they are in your home
+folder, whatever put them there, and keeps its copies in a repo of its own.
+
+1. Start with a new folder: `dotlens init ~/dotlens-data` (`~/dotfiles` may be your old repo).
+2. Track each file or folder: `dotlens track ~/.zshrc`, `dotlens track ~/.config/nvim`.
+3. Stop the old tool from writing the same files, so the two don't undo each other's changes:
+
+| You use | What to do |
+| --- | --- |
+| GNU Stow, or a script that makes links | Your home has links; the real files are in the old repo. `dotlens track` replaces the link in your home with a real copy of the file, after a backup, and saves its own copy in your dotlens repo. Nothing changes in the old repo, and `dotlens undo` puts the link back. Then stop running Stow for those files |
+| chezmoi | Track the files, then `chezmoi forget ~/.zshrc`. dotlens has no templates or encryption: it syncs each file as it is on this machine |
+| yadm, or a bare repo with home as its work tree | Track the files, then `yadm rm --cached ~/.zshrc` |
+| A repo and a copy script | Track the files, then take them out of the script |
+
+If you want the link itself on every machine, because the repo it leads to is at the same place on
+each, use `dotlens track --keep-link`.
 
 ## How it works
 
@@ -212,11 +224,11 @@ the recipe: new files in it then wait in Capture.
 | Files under their real names in the repo | Yes | No (`dot_zshrc`, `private_…`) | Yes | Yes |
 | Live files are real files, not symlinks | Yes | Yes | No | Yes (home is the work tree) |
 | Merge against the version both machines last synced | Yes | No (merges against the source) | No | Yes (it's git) |
-| Secret scan before commit and push | Yes | No | No | No |
+| Suggests config to track when you set up | Yes | No | No | No |
+| Full-screen view built in | Yes | No | No | No |
+| Secret scan | On capture and push | Warns when you add a file | No | No |
+| Undo what it wrote to your home | `dotlens undo` | No command for it | `stow -D` removes the links | Through git |
 | Templates and encryption | No | Yes | No | Yes |
-
-If you need templates or encrypted files, chezmoi and yadm do that well. dotlens is for people
-who want to see their config, keep it as plain files, and never have it overwritten silently.
 
 ## Support dotlens
 

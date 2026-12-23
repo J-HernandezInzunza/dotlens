@@ -22,7 +22,7 @@ use dotlens_core::{Context, Env, MachineConfig};
 #[command(
     name = "dotlens",
     version,
-    about = "See your dotfiles before you sync them",
+    about = "Sync your dotfiles across machines, and see every change first",
     args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
