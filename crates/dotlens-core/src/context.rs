@@ -132,6 +132,7 @@ impl Context {
         }
         let mut state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
         self.heal_bases(&mut state)?;
+        self.record_gone(&mut state)?;
         Ok(Txn { lock, head, state })
     }
 
@@ -166,6 +167,44 @@ impl Context {
             }
         }
         Ok(())
+    }
+
+    /// Records as missing each file that's gone on both sides. Status has no row for one, so
+    /// nothing else would, and made again on one side it would read as changed on both.
+    fn record_gone(&self, state: &mut SyncState) -> Result<()> {
+        let gone = |repo_path: &str| {
+            let here = repo_path.split_once('/').map(|(_, relative)| relative);
+            let live = here.map(|relative| read_live(&self.env.home.join(relative)));
+            matches!(live, Some(Ok(Content::Absent)))
+                && matches!(self.read_snapshot(repo_path), Ok(Content::Absent))
+        };
+        let gone: Vec<String> = state
+            .entries
+            .iter()
+            .filter(|(repo_path, record)| record.state.is_some() && gone(repo_path))
+            .map(|(repo_path, _)| repo_path.clone())
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        // Deleted in the repo folder by hand and not committed: still there for git.
+        let paths: Vec<&str> = gone.iter().map(String::as_str).collect();
+        let dirty = git::dirty_paths(&self.env, &self.repo, &paths)?;
+        for repo_path in gone.iter().filter(|path| !dirty.contains(path)) {
+            if let Some(record) = state.entries.get_mut(repo_path) {
+                record.state = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// `dotlens.toml`'s text, for an edit that starts from `self.manifest`. Refuses when the
+    /// file says something else by now: an edit writes whole lists, and would drop the change.
+    pub(crate) fn manifest_text(&self) -> Result<String> {
+        if Manifest::load(&self.repo)? != self.manifest {
+            return Err(Error::ManifestChanged(Manifest::path(&self.repo)));
+        }
+        crate::fs_util::read(&Manifest::path(&self.repo))
     }
 
     /// Saves the apply's sync state, releases the lock, and refreshes this context.
@@ -870,5 +909,56 @@ target = "~/.gitconfig"
             }
         );
         assert_eq!(ctx.state.machine.name, "test-mac");
+    }
+
+    // Neither side has the file, so status has no row for it and nothing else would record that.
+    #[test]
+    fn a_file_deleted_on_both_sides_and_made_again_on_one_is_no_conflict() {
+        for again in ["here", "there"] {
+            let f = Fixture::new(MANIFEST, &["base"]);
+            const A: &str = "base/.config/app/a";
+            f.base(A, Some("old")).live(".config/app/b", "x");
+            let mut ctx = Context::load(f.env.clone()).unwrap();
+            let plan = ctx
+                .plan_capture(&[crate::Pick {
+                    repo_path: "base/.config/app/b".into(),
+                    action: crate::Action::Track,
+                }])
+                .unwrap();
+            ctx.apply_capture(plan).unwrap();
+
+            match again {
+                "here" => f.live(".config/app/a", "again"),
+                _ => f.snapshot(A, "again"),
+            };
+
+            let expected = match again {
+                "here" => State::ChangedHere { mode_only: false },
+                _ => State::ChangedThere { mode_only: false },
+            };
+            assert_eq!(f.status()[".config/app/a"], expected);
+        }
+    }
+
+    // A folder that can't be read, or a deletion in the repo nobody committed, says nothing.
+    #[test]
+    fn a_base_stays_while_its_file_may_still_be_there() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/sub/a", "A")
+            .snapshot("base/.config/app/b", "B")
+            .base("base/.config/app/sub/a", Some("A"))
+            .base("base/.config/app/b", Some("B"));
+        fs::remove_file(f.repo.join("base/.config/app/b")).unwrap();
+        let sub = f.env.home.join(".config/app/sub");
+
+        chmod(&sub, 0o000);
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+        let txn = ctx.begin(None).unwrap();
+        ctx.finish(txn).unwrap();
+        chmod(&sub, 0o755);
+
+        for path in ["base/.config/app/sub/a", "base/.config/app/b"] {
+            assert!(matches!(ctx.state.base(path), Base::Present(_)), "{path}");
+        }
     }
 }

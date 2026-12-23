@@ -95,6 +95,9 @@ pub enum Error {
     #[error("`{path}` is inside `{entry}`, which stays tracked; ignore it to leave it out")]
     InsideEntry { path: HomePath, entry: HomePath },
 
+    #[error("`{}` changed since dotlens read it; try again", .0.display())]
+    ManifestChanged(PathBuf),
+
     #[error("can't write `{}` while `{}` is there", path.display(), by.display())]
     InTheWay { path: PathBuf, by: PathBuf },
 
