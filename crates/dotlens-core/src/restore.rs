@@ -421,7 +421,7 @@ mod tests {
     use crate::Base;
     use crate::compare::State;
     use crate::context::tests::{Fixture, chmod, file};
-    use crate::git::tests::{git, write_script};
+    use crate::git::tests::{git, git_with_config, write_script};
 
     const MANIFEST: &str = r#"version = 1
 
@@ -1016,18 +1016,13 @@ target = "~/.config/app"
         // A configured tool that would leave a trace if it ran. The merge runs in a repo of its
         // own, so the setting has to be the user's, not the data repo's.
         let trace = f.dir.path().join("tool-ran");
-        let user_config = f.dir.path().join("gitconfig");
-        let tool = format!(
-            "[merge]\n\ttool = trace\n[mergetool \"trace\"]\n\tcmd = \"touch '{}'; false\"\n\ttrustExitCode = true\n",
-            trace.display()
+        let wrapper = git_with_config(
+            f.dir.path(),
+            &format!(
+                "[merge]\n\ttool = trace\n[mergetool \"trace\"]\n\tcmd = \"touch '{}'; false\"\n\ttrustExitCode = true\n",
+                trace.display()
+            ),
         );
-        fs::write(&user_config, tool).unwrap();
-        let wrapper = f.dir.path().join("configured-git");
-        let script = format!(
-            "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n",
-            user_config.display()
-        );
-        write_script(&wrapper, &script);
         let env = crate::Env {
             git: wrapper,
             ..f.env.clone()
@@ -1049,16 +1044,8 @@ target = "~/.config/app"
 
     /// `ctx` with `text` as the person's own git config.
     fn ctx_with_git_config(f: &Fixture, text: &str) -> Context {
-        let config = f.dir.path().join("gitconfig");
-        fs::write(&config, text).unwrap();
-        let wrapper = f.dir.path().join("configured-git");
-        let script = format!(
-            "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n",
-            config.display()
-        );
-        write_script(&wrapper, &script);
         let env = crate::Env {
-            git: wrapper,
+            git: git_with_config(f.dir.path(), text),
             ..f.env.clone()
         };
         Context::load(env).unwrap()

@@ -154,7 +154,7 @@ folder, whatever put them there, and keeps its copies in a repo of its own.
 
 | You use | What to do |
 | --- | --- |
-| GNU Stow, or a script that makes links | Your home has links; the real files are in the old repo. `dotlens track` replaces the link in your home with a real copy of the file, after a backup, and saves its own copy in your dotlens repo. Nothing changes in the old repo, and `dotlens undo` puts the link back. Then stop running Stow for those files |
+| GNU Stow, or a script that makes links | Your home has links; the real files are in the old repo. `dotlens track` replaces the link in your home with a real copy of the file, after a backup, and saves its own copy in your dotlens repo. Nothing changes in the old repo, and `dotlens undo` puts the link back. Then take those files out of their Stow package: Stow refuses a whole package when a file it would link is a real one |
 | chezmoi | Track the files, then `chezmoi forget ~/.zshrc`. dotlens has no templates or encryption: it syncs each file as it is on this machine |
 | yadm, or a bare repo with home as its work tree | Track the files, then `yadm rm --cached ~/.zshrc` |
 | A repo and a copy script | Track the files, then take them out of the script |

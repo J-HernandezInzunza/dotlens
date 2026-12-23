@@ -150,7 +150,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::git::tests::{git, isolated_git, write_script};
+    use crate::git::tests::{git, git_with_config, isolated_git, write_script};
 
     struct Home {
         dir: TempDir,
@@ -370,16 +370,8 @@ mod tests {
         fs::write(there.join(".gitattributes"), "* text eol=crlf\n").unwrap();
         git(&there, &["-c", "core.safecrlf=false", "add", "-A"]);
         git(&there, &["commit", "-qm", "files"]);
-        let config = h.dir.path().join("gitconfig");
-        fs::write(&config, "[core]\n\tautocrlf = true\n").unwrap();
-        let wrapper = h.dir.path().join("configured-git");
-        let script = format!(
-            "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n",
-            config.display()
-        );
-        write_script(&wrapper, &script);
         let env = Env {
-            git: wrapper,
+            git: git_with_config(h.dir.path(), "[core]\n\tautocrlf = true\n"),
             ..h.env.clone()
         };
         let here = h.env.home.join("dotfiles");

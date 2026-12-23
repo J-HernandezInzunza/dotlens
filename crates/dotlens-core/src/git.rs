@@ -341,6 +341,21 @@ pub(crate) mod tests {
         assert!(writer.wait().unwrap().success());
     }
 
+    /// A git that has `text` as the person's own config, in a home under `dir`. Through HOME, since
+    /// GIT_CONFIG_GLOBAL came with git 2.32 and an older git ignores it.
+    pub(crate) fn git_with_config(dir: &Path, text: &str) -> PathBuf {
+        let home = dir.join("configured-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".gitconfig"), text).unwrap();
+        let wrapper = dir.join("configured-git");
+        let script = format!(
+            "#!/bin/sh\nunset GIT_CONFIG_GLOBAL XDG_CONFIG_HOME\nexport HOME='{}'\nexec git \"$@\"\n",
+            home.display()
+        );
+        write_script(&wrapper, &script);
+        wrapper
+    }
+
     /// A `git` for `Env::git` that ignores the user's global and system config and commits as
     /// a test identity, for repos the engine creates itself (init, clone).
     pub(crate) fn isolated_git(dir: &Path) -> PathBuf {
