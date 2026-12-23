@@ -6,8 +6,12 @@ members = ["crates/dotlens-core", "crates/dotlens-tui", "crates/dotlens"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-# Not published until launch: both crates go out together as a real first release.
-publish = false
+repository = "https://github.com/J-HernandezInzunza/dotlens"
+
+# The three crates are released together, so each takes exactly this version of the others.
+[workspace.dependencies]
+dotlens-core = { path = "crates/dotlens-core", version = "=0.1.0" }
+dotlens-tui = { path = "crates/dotlens-tui", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

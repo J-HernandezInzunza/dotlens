@@ -21,8 +21,9 @@ job fails on push; make a new one and re-run the job.
 ## Each release
 
 1. **The version PR.** On a branch from `main`, set `version` under `[workspace.package]` in
-   `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and open a PR. Merge it when CI is
-   green.
+   `Cargo.toml` and the same version for the two crates under `[workspace.dependencies]`, run
+   `cargo build` so `Cargo.lock` follows, and open a PR. Merge it when CI is green and
+   `cargo publish --workspace --dry-run` passes.
 2. **Tag.** From the merged `main`:
 
    ```sh
@@ -38,6 +39,15 @@ job fails on push; make a new one and re-run the job.
    ```sh
    brew update && brew install j-hernandezinzunza/tap/dotlens && dotlens --version
    ```
+
+4. **crates.io.** From the tagged commit, with a token from `cargo login`:
+
+   ```sh
+   cargo publish --workspace
+   ```
+
+   It publishes `dotlens-core`, `dotlens-tui` and `dotlens`, in that order. A published version
+   can't be replaced or deleted, only yanked, so this comes last. Pre-releases skip it.
 
 ## Checking the formula template
 
