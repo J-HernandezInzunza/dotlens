@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::content::{Content, check_room, write_content};
+use crate::content::{Content, Write, check_room, write_contents};
 use crate::context::Context;
 use crate::manifest::Manifest;
 use crate::{Error, Result, fs_util, git};
@@ -66,19 +66,22 @@ impl Context {
         let commit = self.head()?;
         fault(CommitStage::AfterCommit)?;
 
+        let mut writes = Vec::new();
         for (path, change) in changes {
             match change {
                 // The repo copy gets the mode git keeps; the real mode lives in `[modes]`.
-                Change::Snapshot(content) => {
-                    let mode = match content {
+                Change::Snapshot(content) => writes.push(Write {
+                    target: self.repo.join(path),
+                    content,
+                    mode: match content {
                         Content::File(_, mode) => Some(mode.git_implied()),
                         _ => None,
-                    };
-                    write_content(&self.repo.join(path), content, mode)?;
-                }
+                    },
+                }),
                 Change::Manifest(text) => fs_util::write_atomic(&Manifest::path(&self.repo), text)?,
             }
         }
+        write_contents(&writes, &mut || Ok(()))?;
         // The real index still has the old entries for these paths; bring them up to HEAD.
         let reset = [
             "--literal-pathspecs",

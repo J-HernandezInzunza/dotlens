@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::backup::{self, BackupEntry, BackupKind};
 use crate::capture::{Adopt, Pick, adopts, record_adopts};
 use crate::compare::{Action, FileState};
-use crate::content::{Content, read_live, write_content};
+use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
 use crate::paths::HomePath;
 use crate::state::Op;
@@ -214,13 +214,21 @@ impl Context {
                 &entries,
             )?);
             fault(Stage::AfterBackup)?;
-            // Deletions first: a folder's files go before a file takes its place.
-            let mut order: Vec<_> = plan.items.iter().zip(&writes).collect();
-            order.sort_by_key(|(item, _)| item.write.is_some());
-            for (index, (item, content)) in order.into_iter().enumerate() {
-                write_content(&item.path.under(&self.env.home), content, None)?;
-                fault(Stage::AfterWrite(index))?;
-            }
+            let writes: Vec<Write> = plan
+                .items
+                .iter()
+                .zip(&writes)
+                .map(|(item, content)| Write {
+                    target: item.path.under(&self.env.home),
+                    content,
+                    mode: None,
+                })
+                .collect();
+            let mut written = 0;
+            write_contents(&writes, &mut || {
+                written += 1;
+                fault(Stage::AfterWrite(written - 1))
+            })?;
         }
 
         let at = self.env.clock.now();

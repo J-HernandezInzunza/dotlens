@@ -6,7 +6,7 @@ use crate::backup::{self, BackupEntry, BackupKind};
 use crate::capture::{Adopt, LeftOut, Warning, adopts, file_count, record_adopts};
 use crate::commit::Change;
 use crate::compare::{Action, FileState};
-use crate::content::{Content, read_live, write_content};
+use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
 use crate::manifest::{MANIFEST_FILE, edited_modes};
 use crate::paths::{HomePath, Mode};
@@ -250,9 +250,17 @@ impl Context {
             }
         };
         fault(Stage::AfterCommit)?;
-        for (item, content) in plan.items.iter().zip(&contents) {
-            write_content(&item.path.under(&self.env.home), content, None)?;
-        }
+        let writes: Vec<Write> = plan
+            .items
+            .iter()
+            .zip(&contents)
+            .map(|(item, content)| Write {
+                target: item.path.under(&self.env.home),
+                content,
+                mode: None,
+            })
+            .collect();
+        write_contents(&writes, &mut || Ok(()))?;
 
         let at = self.env.clock.now();
         for item in &plan.items {

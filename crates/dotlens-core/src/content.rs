@@ -4,11 +4,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
 use crate::compare::FileState;
+use crate::fs_util::FileWrite;
 use crate::paths::Mode;
 use crate::scan::sha256_hex;
 use crate::{Error, Result, fs_util};
@@ -60,29 +61,60 @@ pub(crate) fn read_live(path: &Path) -> Result<Content> {
     ))
 }
 
-/// Writes `content` at `target` atomically: a file with `mode` (or its own), a link, or nothing
-/// (removes what's there). Creates missing parent folders, and removes an empty folder in its place.
-pub(crate) fn write_content(target: &Path, content: &Content, mode: Option<Mode>) -> Result<()> {
-    let write_error = |source| Error::Write {
-        path: target.to_path_buf(),
-        source,
+/// One path for [`write_contents`].
+pub(crate) struct Write<'a> {
+    pub(crate) target: PathBuf,
+    pub(crate) content: &'a Content,
+    /// A file's mode, when it isn't its own.
+    pub(crate) mode: Option<Mode>,
+}
+
+/// Writes each content at its target: a file, atomically, a link, or nothing (removes what's
+/// there). Deletions go first, so a file can take the place of a folder whose files all go, or
+/// the reverse. Creates missing parent folders, and removes an empty folder in a target's place.
+/// Calls `placed` after each path.
+pub(crate) fn write_contents(
+    writes: &[Write],
+    placed: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    let cant_write = |write: &Write| {
+        let path = write.target.clone();
+        move |source| Error::Write { path, source }
     };
-    match content {
-        Content::File(bytes, own) => {
-            let mode = mode.unwrap_or(*own);
-            clear_empty_folder(target).map_err(write_error)?;
-            fs_util::write_atomic_with_mode(target, bytes, Some(mode.bits()))
+    for write in writes {
+        if let Content::Absent = write.content {
+            remove_if_present(&write.target).map_err(cant_write(write))?;
+            placed()?;
         }
-        Content::Link(link) => {
-            clear_empty_folder(target).map_err(write_error)?;
-            remove_if_present(target).map_err(write_error)?;
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(write_error)?;
-            }
-            symlink(link, target).map_err(write_error)
-        }
-        Content::Absent => remove_if_present(target).map_err(write_error),
     }
+    let mut files = Vec::new();
+    for write in writes {
+        match write.content {
+            Content::Absent => {}
+            Content::Link(to) => {
+                put_link(&write.target, to).map_err(cant_write(write))?;
+                placed()?;
+            }
+            Content::File(bytes, own) => {
+                clear_empty_folder(&write.target).map_err(cant_write(write))?;
+                files.push(FileWrite {
+                    path: write.target.clone(),
+                    contents: bytes,
+                    mode: Some(write.mode.unwrap_or(*own).bits()),
+                });
+            }
+        }
+    }
+    fs_util::write_all_atomic(&files, placed)
+}
+
+fn put_link(path: &Path, to: &str) -> io::Result<()> {
+    clear_empty_folder(path)?;
+    remove_if_present(path)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    symlink(to, path)
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
