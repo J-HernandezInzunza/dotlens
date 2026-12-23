@@ -785,6 +785,104 @@ fn a_folder_of_new_files_offers_what_a_new_file_does() {
     );
 }
 
+/// Folders tracked in dotlens.toml with nothing captured yet: whole, with a pick, with a
+/// recipe; and two with nothing their lists take.
+fn home_with_nothing_captured() -> (World, Context) {
+    let (world, mini) = home_without_claude();
+    let manifest = mini.repo().join("dotlens.toml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    for (target, lists) in [
+        ("~/.fresh", ""),
+        ("~/.fresh-pick", "include = [\"config\"]\n"),
+        (
+            "~/.claude",
+            "recipe = { name = \"claude\", version = 1 }\ninclude = [\"CLAUDE.md\"]\n",
+        ),
+        ("~/.fresh-empty", ""),
+        ("~/.fresh-other", "include = [\"gone\"]\n"),
+    ] {
+        text += &format!("\n[[entry]]\nprofile = \"base\"\ntarget = \"{target}\"\n{lists}");
+    }
+    write(&manifest, &text);
+    world.git_at(mini.repo(), &["commit", "-qam", "track"]);
+    for path in [
+        ".fresh/a",
+        ".fresh/sub/b",
+        ".fresh-pick/config",
+        ".fresh-pick/other",
+        ".fresh-other/there",
+    ] {
+        set_live(&mini, path, "x\n");
+    }
+    std::fs::create_dir_all(mini.env().home.join(".fresh-empty")).unwrap();
+    let mini = crate::world::capture_on_track(mini, false);
+    (world, mini)
+}
+
+#[test]
+fn a_tracked_folder_with_nothing_captured_offers_what_a_file_like_it_does() {
+    let (world, mut mini) = home_with_nothing_captured();
+    let mut tree = Tree::open(&mut mini);
+    for (at, labels, details) in [
+        (
+            "~/.fresh",
+            "",
+            &["Saving tracks every file in this folder."][..],
+        ),
+        ("~/.fresh-pick", "", &["Saving tracks 1 file:", "→ config"]),
+        (
+            "~/.claude",
+            "claude recipe · ",
+            &["Saving tracks 1 file:", "→ CLAUDE.md :: recommended"],
+        ),
+    ] {
+        let before = tree.says(at);
+        assert_eq!(before.0, format!("{labels}not tracked"), "{at}");
+        tree.space(at, 1);
+        tree.expect("first press", at, &format!("{labels}→ track"), details);
+        assert!(tree.app.notice.is_none(), "it can be saved: {at}");
+        tree.space(at, 1);
+        assert_eq!(tree.says(at).0, format!("{labels}→ stop tracking"), "{at}");
+        tree.space(at, 1);
+        assert_eq!(tree.says(at), before, "{at}");
+    }
+    for at in ["~/.fresh-empty", "~/.fresh-other"] {
+        tree.space(at, 1);
+        assert_eq!(tree.says(at).0, "→ stop tracking", "nothing to track: {at}");
+        tree.space(at, 1);
+    }
+
+    for at in ["~/.fresh", "~/.fresh-pick", "~/.claude"] {
+        tree.space(at, 1);
+    }
+    for (at, row) in [
+        ("~/.fresh/sub", "→ track"),
+        ("~/.fresh-pick/other", "not tracked"),
+        ("~/.claude/other.json", "not tracked"),
+    ] {
+        assert_eq!(tree.says(at).0, row, "{at}");
+    }
+    tree.press("s⏎");
+    assert_eq!(tree.says("~/.fresh").0, "✓ tracked");
+    assert_eq!(tree.says("~/.fresh-pick").0, "has tracked files");
+    assert_eq!(
+        tree.says("~/.claude/CLAUDE.md").0,
+        "recommended · ✓ tracked"
+    );
+    drop(tree);
+    let changed = world.git_at(mini.repo(), &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(
+        changed.lines().collect::<Vec<_>>(),
+        [
+            "base/.claude/CLAUDE.md",
+            "base/.fresh-pick/config",
+            "base/.fresh/a",
+            "base/.fresh/sub/b"
+        ],
+        "dotlens.toml stays as it was"
+    );
+}
+
 #[test]
 fn the_rest_is_tracked_as_it_says_and_a_folder_with_picks_stops_whole() {
     let (_world, mut mini) = home();

@@ -59,9 +59,9 @@ pub struct Node {
     pub too_large: Option<TooLarge>,
     /// Where a link points.
     pub link_to: Option<String>,
-    /// A folder with some of its files tracked, or whose files its tracked folder takes, holding
-    /// others that tracking all of it would capture: not just what the user ignores in it, or
-    /// files too large.
+    /// A folder with files left to track. With some tracked: any that tracking all of it would
+    /// take, not what the user ignores in it, nor files too large. With none: new files the
+    /// lists take already.
     pub rest: bool,
 }
 
@@ -218,8 +218,8 @@ struct Seen {
     ignored: bool,
     /// Something neither tracked nor ignored.
     other: bool,
-    /// The same, and not too large to track.
-    takeable: bool,
+    /// One that makes a [`Node::rest`].
+    rest: bool,
 }
 
 impl Context {
@@ -378,6 +378,10 @@ impl Context {
             judged.membership,
             Membership::Outside | Membership::Ignored | Membership::HoldsTaken
         );
+        // An entry with nothing captured yet: its new files.
+        let choosable = choosable
+            || (judged.membership == Membership::Entry
+                && lister.folder_status(dir, Membership::Entry).0 == NodeStatus::NotTracked);
         if judged.left_out.is_some() || !choosable {
             return Ok(None);
         }
@@ -717,11 +721,12 @@ impl Lister {
             return (status, false);
         }
         let mut seen = Seen::default();
-        let may_have_rest = tracked || membership == Membership::Taken;
-        self.look(dir, may_have_rest, &mut seen);
+        let listed = matches!(membership, Membership::Entry | Membership::Taken);
+        let may_have_rest = tracked || listed;
+        self.look(dir, tracked, may_have_rest, &mut seen);
         // Tracking a folder ignored itself takes that back; one holding whole entries can't be
         // tracked.
-        let rest = seen.takeable || (seen.ignored && membership == Membership::Ignored);
+        let rest = seen.rest || (seen.ignored && membership == Membership::Ignored);
         let rest = may_have_rest && rest && (in_entry || membership == Membership::Entry);
         let status = match (tracked, seen.ignored, seen.other) {
             (true, false, false) => NodeStatus::Tracked,
@@ -780,19 +785,16 @@ impl Lister {
     }
 
     /// Looks through the files in `dir` for one that isn't tracked, files before folders. When
-    /// the folder `may_have_rest`, one that could be settles it; else any that isn't ignored.
-    fn look(&self, dir: &HomePath, may_have_rest: bool, seen: &mut Seen) {
+    /// the folder `may_have_rest`, one that makes it settles it: any that could be tracked, or
+    /// with nothing `tracked`, a new one. Else any that isn't ignored settles it.
+    fn look(&self, dir: &HomePath, tracked: bool, may_have_rest: bool, seen: &mut Seen) {
         // What can't be read can't be said to be tracked.
         let Ok(read) = fs::read_dir(dir.under(&self.home)) else {
             seen.other = true;
             return;
         };
         let settled = |seen: &Seen| {
-            if may_have_rest {
-                seen.takeable
-            } else {
-                seen.other
-            }
+            if may_have_rest { seen.rest } else { seen.other }
         };
         let mut folders = Vec::new();
         for child in read {
@@ -819,10 +821,11 @@ impl Lister {
             match self.file_status(&path, judged.membership, entry) {
                 NodeStatus::Tracked => {}
                 NodeStatus::Ignored => seen.ignored = true,
-                _ => {
+                status => {
                     seen.other = true;
                     let live = path.under(&self.home);
-                    seen.takeable |= may_have_rest && self.too_large(&live).is_none();
+                    let counts = may_have_rest && (tracked || status == NodeStatus::New);
+                    seen.rest |= counts && self.too_large(&live).is_none();
                 }
             }
             if settled(seen) {
@@ -830,7 +833,7 @@ impl Lister {
             }
         }
         for folder in folders {
-            self.look(&folder, may_have_rest, seen);
+            self.look(&folder, tracked, may_have_rest, seen);
             if settled(seen) {
                 return;
             }
