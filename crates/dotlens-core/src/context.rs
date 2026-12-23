@@ -169,9 +169,14 @@ impl Context {
 
     /// Saves the apply's sync state, releases the lock, and refreshes this context.
     pub(crate) fn finish(&mut self, txn: Txn) -> Result<()> {
-        txn.state.save(&self.env, &txn.lock)?;
+        self.save(&txn)?;
         drop(txn);
         self.refresh()
+    }
+
+    /// Saves the sync state so far and keeps the lock.
+    pub(crate) fn save(&self, txn: &Txn) -> Result<()> {
+        txn.state.save(&self.env, &txn.lock)
     }
 
     pub(crate) fn head(&self) -> Result<String> {
