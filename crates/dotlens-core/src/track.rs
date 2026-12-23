@@ -3460,6 +3460,45 @@ ignore = ["cache/", "/scratch.json", "!/cache/keep.json"]
     }
 
     #[test]
+    fn choosing_an_entry_captures_its_new_files_and_leaves_its_lists_alone() {
+        let manifest = "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\nignore = [\"/out\"]\n";
+        for capture_on_track in [true, false] {
+            let f = Fixture::new(manifest, &["base"]);
+            f.live(".tool/a", "x").live(".tool/out", "x");
+            f.live(".other", "x");
+            let mut ctx = ctx(&f);
+            ctx.config.capture_on_track = capture_on_track;
+
+            let entry = Track::new(home("~/.tool"), profile("base"));
+            let planned = ctx.plan_choices(&[entry], &[], &[], &[]).unwrap();
+            let outcome = ctx.apply_capture(planned.plan).unwrap();
+
+            assert_eq!(outcome.captured, ["base/.tool/a"]);
+            assert_eq!(
+                fs::read_to_string(f.repo.join("dotlens.toml")).unwrap(),
+                manifest
+            );
+        }
+    }
+
+    #[test]
+    fn choosing_a_file_tracked_already_is_refused_unless_its_folder_is_chosen_too() {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        f.live(".tool/a", "x");
+        track_whole(&f, "~/.tool").unwrap();
+        let ctx = ctx(&f);
+        let file = Track::new(home("~/.tool/a"), profile("base"));
+
+        let err = ctx
+            .plan_choices(std::slice::from_ref(&file), &[], &[], &[])
+            .unwrap_err();
+
+        assert!(matches!(err, Error::AlreadyTracked(_)), "{err:?}");
+        let folder = Track::whole(home("~/.tool"), profile("base"));
+        assert!(ctx.plan_choices(&[folder, file], &[], &[], &[]).is_ok());
+    }
+
+    #[test]
     fn a_folder_ignored_but_for_one_file_can_be_tracked_whole_or_stopped() {
         let manifest = "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.tool\"\nignore = [\"/keep/\", \"!/keep/one\"]\n";
         let fixture = || {
