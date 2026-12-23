@@ -1140,3 +1140,28 @@ fn an_empty_list_says_why_and_which_key_helps() {
         ]
     );
 }
+
+#[test]
+fn a_save_whose_files_are_all_left_out_says_why_and_has_nothing_to_confirm() {
+    let (world, mut mini) = home_with_nothing_captured();
+    let secret = format!("token = ghp_{}\n", "a1B2".repeat(9));
+    set_live(&mini, ".fresh-pick/config", &secret);
+    let head = world.git_at(mini.repo(), &["rev-parse", "HEAD"]);
+    let mut tree = Tree::open(&mut mini);
+
+    tree.space("~/.fresh-pick", 1);
+    tree.press("s");
+
+    let Some(crate::dialog::Dialog::Plan(plan)) = &tree.app.dialog else {
+        panic!("the review: {:?}", tree.app.dialog);
+    };
+    assert!(plan.confirm.is_none());
+    let text: String = crate::dialog::lines(&tree.app, 100)
+        .iter()
+        .map(|line| line.to_string() + "\n")
+        .collect();
+    assert!(text.contains("Left out:"), "{text}");
+    assert!(!text.contains("commit"), "{text}");
+    drop(tree);
+    assert_eq!(world.git_at(mini.repo(), &["rev-parse", "HEAD"]), head);
+}

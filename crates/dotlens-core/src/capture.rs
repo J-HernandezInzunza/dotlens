@@ -258,6 +258,7 @@ impl Context {
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
         // Each ignore edits the manifest as the ones before it (and the tracks) left it.
+        let saved = fs_util::read(&Manifest::path(&self.repo))?;
         let mut manifest = self.manifest.clone();
         let mut text = base.text;
         let mut edited = !base.subjects.is_empty() || !base.ignored.is_empty();
@@ -286,6 +287,8 @@ impl Context {
             });
         }
 
+        // Choosing a folder that's tracked already may have nothing to write in it.
+        let manifest = (edited && text != saved).then_some(text);
         let adopt = adopts(status);
         let message = commit_message(base.subjects, &items, &planned, &self.config.machine);
         Ok(CapturePlan {
@@ -295,7 +298,7 @@ impl Context {
             adopt,
             ignores: planned,
             untracks: base.untracks,
-            manifest: edited.then_some(text),
+            manifest,
             message,
         })
     }

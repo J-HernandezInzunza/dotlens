@@ -322,19 +322,21 @@ pub(crate) fn choices(
     if !view.left_out.is_empty() {
         lines.extend(left_out(p, "Left out:", &view.left_out, repo));
     }
-    lines.push(commit(p, &view.message));
     let removes = view
         .ignores
         .iter()
         .chain(&view.untracks)
         .any(|ignore| !ignore.removed.is_empty());
+    // Everything was left out of a folder tracked already.
+    let commits = !view.items.is_empty() || view.manifest.is_some() || removes;
+    if commits {
+        lines.push(commit(p, &view.message));
+    }
     Plan {
         title: "Save choices".into(),
         lines,
-        confirm: Some(Confirm::apply(
-            format!("save {}", count(chosen, "choice")),
-            removes,
-        )),
+        confirm: commits
+            .then(|| Confirm::apply(format!("save {}", count(chosen, "choice")), removes)),
         scroll: 0,
     }
 }
