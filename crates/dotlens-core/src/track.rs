@@ -303,7 +303,7 @@ impl Context {
 
     fn plan_track_with(&self, track: &Track, capture: bool) -> Result<TrackPlan> {
         let head = self.head()?;
-        let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let text = self.manifest_text()?;
         let change = self.change_for(&text, track, true)?;
         let same_lists = change.text == text;
         let capture = if capture {
@@ -426,7 +426,7 @@ impl Context {
         untracks: &[HomePath],
         warn: bool,
     ) -> Result<After> {
-        let mut text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let mut text = self.manifest_text()?;
         let mut after = self.with_manifest(self.manifest.clone());
         let mut subjects = Vec::new();
         let mut warnings = Vec::new();
@@ -1095,7 +1095,8 @@ impl Context {
     /// any snapshots under it removed from the data repo in the same commit: ignoring means not
     /// sharing. A path the user opted in to or picked is taken out of the entry's list instead.
     pub fn ignore(&mut self, path: &HomePath) -> Result<IgnoreOutcome> {
-        let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let mut txn = self.begin(None)?;
+        let text = self.manifest_text()?;
         let IgnoreChange {
             text,
             removed,
@@ -1118,7 +1119,6 @@ impl Context {
         if let Some(text) = &text {
             changes.push((MANIFEST_FILE, Change::Manifest(text)));
         }
-        let mut txn = self.begin(None)?;
         let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
         self.check_repo_ready(&paths)?;
         let message = format!("{subject}\n\nMachine: {}\n", &*self.config.machine);
@@ -1239,7 +1239,7 @@ impl Context {
     /// and other machines stop syncing it rather than deleting anything. Reads only. A path
     /// inside an entry is refused (that's [`Context::ignore`]).
     pub fn plan_untrack(&self, path: &HomePath) -> Result<UntrackPlan> {
-        let text = crate::fs_util::read(&Manifest::path(&self.repo))?;
+        let text = self.manifest_text()?;
         let head = self.head()?;
         let UntrackChange {
             entry,
@@ -1422,6 +1422,7 @@ impl Context {
 
     /// Writes the offer's lists and version into its entry and commits that.
     pub fn accept_recipe_offer(&mut self, offer: &RecipeOffer) -> Result<String> {
+        self.manifest_text()?;
         let text = edited(&self.repo, |doc| {
             let table = entry_table(doc, &offer.profile, &offer.target)?;
             set_list(table, "include", &offer.include);
@@ -3763,5 +3764,37 @@ ignore = ["cache/", "/scratch.json", "!/cache/keep.json"]
         f.live(".pi/other", "x");
         let err = track_whole(&f, "~/.pi").unwrap_err();
         assert!(matches!(err, Error::InvalidManifest { .. }), "{err:?}");
+    }
+
+    // Each write replaces an entry's whole lists, so one made from lists read before would drop
+    // what the other run added.
+    #[test]
+    fn a_write_from_a_manifest_another_run_changed_is_refused_until_its_read_again() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/x", "x").live(".config/app/y", "y");
+        let (x, y) = (home("~/.config/app/x"), home("~/.config/app/y"));
+        let mut open = ctx(&f);
+        ctx(&f).ignore(&x).unwrap();
+
+        let refused = [
+            open.ignore(&y).map(|_| ()),
+            open.plan_choices(&[], &[], std::slice::from_ref(&y), &[])
+                .map(|_| ()),
+            open.plan_capture_and_ignore(&[], std::slice::from_ref(&y))
+                .map(|_| ()),
+            open.plan_track(&home("~/.config/app/x"), &profile("base"))
+                .map(|_| ()),
+            open.plan_untrack(&home("~/.config/app")).map(|_| ()),
+        ];
+
+        for (at, refused) in refused.iter().enumerate() {
+            assert!(
+                matches!(refused, Err(Error::ManifestChanged(_))),
+                "{at}: {refused:?}"
+            );
+        }
+        open.refresh().unwrap();
+        open.ignore(&y).unwrap();
+        assert_eq!(entry_of(&f, "~/.config/app").ignore, ["/x", "/y"]);
     }
 }

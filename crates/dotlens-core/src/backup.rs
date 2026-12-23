@@ -332,7 +332,12 @@ pub(crate) fn discard(env: &Env, id: &str) -> Result<()> {
 
 /// Removes complete backups beyond the newest [`KEEP_BACKUPS`].
 pub(crate) fn prune(env: &Env) -> Result<()> {
-    let backups = read_all(env)?;
+    // A damaged one is left alone: what it was for is done, and nothing here can judge its age.
+    let mut backups: Vec<_> = read_each(env)?
+        .into_iter()
+        .filter_map(|(id, file)| Some((id, file.ok()?)))
+        .collect();
+    sort_oldest_first(&mut backups);
     let excess = backups.len().saturating_sub(KEEP_BACKUPS);
     for (id, _) in &backups[..excess] {
         let folder = backups_dir(env).join(id);
@@ -363,8 +368,23 @@ struct BackupFile {
     entries: Vec<BackupEntry>,
 }
 
-/// Complete backups, oldest first. Folders without `backup.json` are incomplete and skipped.
+/// Complete backups, oldest first.
 fn read_all(env: &Env) -> Result<Vec<(String, BackupFile)>> {
+    let mut backups = read_each(env)?
+        .into_iter()
+        .map(|(id, file)| Ok((id, file?)))
+        .collect::<Result<Vec<_>>>()?;
+    sort_oldest_first(&mut backups);
+    Ok(backups)
+}
+
+fn sort_oldest_first(backups: &mut [(String, BackupFile)]) {
+    backups.sort_by(|(a_id, a), (b_id, b)| (a.at, a_id).cmp(&(b.at, b_id)));
+}
+
+/// Every backup, in no order, with why one can't be read. Folders without `backup.json` are
+/// incomplete and skipped.
+fn read_each(env: &Env) -> Result<Vec<(String, Result<BackupFile>)>> {
     let root = backups_dir(env);
     let dir = match fs::read_dir(&root) {
         Ok(dir) => dir,
@@ -380,11 +400,10 @@ fn read_all(env: &Env) -> Result<Vec<(String, BackupFile)>> {
         let Some(id) = entry.file_name().to_str().map(String::from) else {
             continue;
         };
-        if let Some(file) = read_one(&entry.path())? {
+        if let Some(file) = read_one(&entry.path()).transpose() {
             backups.push((id, file));
         }
     }
-    backups.sort_by(|(a_id, a), (b_id, b)| (a.at, a_id).cmp(&(b.at, b_id)));
     Ok(backups)
 }
 
@@ -800,5 +819,30 @@ target = "~/.config/app"
             );
             assert_eq!(f.read_live("moved/a"), Some(before), "{write}");
         }
+    }
+
+    // The apply is done by then: an error would say it failed.
+    #[test]
+    fn a_damaged_old_backup_doesnt_fail_an_apply_that_worked() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.snapshot(A, "theirs");
+        let damaged = backups_dir(&f.env).join("20200101T000000Z");
+        fs::create_dir_all(&damaged).unwrap();
+        fs::write(damaged.join("backup.json"), "{").unwrap();
+        let mut ctx = ctx(&f);
+        let pick = Pick {
+            repo_path: A.into(),
+            action: Action::Restore,
+        };
+        let plan = ctx.plan_restore(&[pick]).unwrap();
+
+        let outcome = ctx.apply_restore(plan).unwrap();
+
+        assert_eq!(f.read_live(".config/app/a").as_deref(), Some("theirs"));
+        assert!(damaged.exists(), "kept, to look at");
+        // Skipped here, the last apply could look like an older one.
+        assert!(matches!(ctx.backups(), Err(Error::ParseState { .. })));
+        ctx.undo_restore(&outcome.backup.unwrap()).unwrap();
+        assert_eq!(f.read_live(".config/app/a"), None);
     }
 }

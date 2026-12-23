@@ -158,7 +158,10 @@ impl Context {
         picks: &[Pick],
         ignores: &[HomePath],
     ) -> Result<CapturePlan> {
-        let text = fs_util::read(&Manifest::path(&self.repo))?;
+        let text = match ignores {
+            [] => fs_util::read(&Manifest::path(&self.repo))?,
+            _ => self.manifest_text()?,
+        };
         self.plan_capture_on(
             &self.status()?,
             picks,
