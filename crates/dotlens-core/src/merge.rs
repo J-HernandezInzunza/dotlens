@@ -117,9 +117,16 @@ impl Context {
             if *live != result.live || *snapshot != result.snapshot {
                 return Err(Error::ChangedSincePlan(vec![result.repo_path.clone()]));
             }
-            let mode = match live {
+            let mode_of = |state: &FileState| match state {
                 FileState::File { mode, .. } => *mode,
                 FileState::Symlink { .. } => Mode::from_bits(0o644),
+            };
+            let base = self.state.entries.get(&result.repo_path);
+            let base = base.and_then(|record| record.state.as_ref()).map(mode_of);
+            // This machine's mode, unless only the other one changed it.
+            let mode = match mode_of(live) {
+                mode if base == Some(mode) => mode_of(snapshot),
+                mode => mode,
             };
             let write = FileState::File {
                 sha256: sha256_hex(&result.content),
@@ -353,6 +360,7 @@ fn commit_message(items: &[&MergeItem], machine: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::compare::State;
@@ -495,6 +503,30 @@ target = "~/.config/app"
             "{manifest}"
         );
         assert_eq!(state_of(&f), State::Clean { record_base: false });
+    }
+
+    #[test]
+    fn a_mode_changed_only_there_comes_with_the_merge() {
+        // With its contents changed there too, and on its own.
+        for theirs in ["1\n2\n3\nTHERE\n", "1\n2\n3\n4\n"] {
+            let f = both_changed("1\n2\n3\n4\n", "HERE\n2\n3\n4\n", "in between\n");
+            f.snapshot_uncommitted(A, theirs);
+            chmod(&f.repo.join(A), 0o755);
+            git(&f.repo, &["commit", "-qam", "Capture\n\nMachine: laptop"]);
+            let expected = theirs.replacen('1', "HERE", 1);
+            let result = merged(&f, "exit 1");
+            assert_eq!(String::from_utf8_lossy(&result.content), expected);
+            let mut ctx = ctx(&f);
+            let plan = ctx.plan_merge(&[result]).unwrap();
+
+            ctx.apply_merge(plan).unwrap();
+
+            let live = fs::metadata(f.env.home.join(".config/app/a")).unwrap();
+            assert_eq!(live.permissions().mode() & 0o777, 0o755);
+            let tree = git(&f.repo, &["ls-tree", "HEAD", "--", A]);
+            assert!(tree.starts_with("100755"), "{tree}");
+            assert_eq!(state_of(&f), State::Clean { record_base: false });
+        }
     }
 
     #[test]
