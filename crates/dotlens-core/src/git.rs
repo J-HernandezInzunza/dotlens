@@ -1,6 +1,7 @@
 //! Git through the user's `git` CLI, so their config, credentials and hooks apply.
 
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -95,18 +96,58 @@ pub(crate) fn head(env: &Env, repo: &Path) -> Result<String> {
     Ok(run(env, repo, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 
-/// Which of `paths` have uncommitted changes, untracked files included.
+/// Which of `paths` have uncommitted changes, untracked files included. Asks about the whole
+/// repo: `git status` takes paths only as arguments, which have a size limit.
 pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
-    let mut dirty = uncommitted(env, repo, paths)?;
-    dirty.retain(|path| paths.contains(&path.as_str()));
+    let paths = stored_names(env, repo, paths)?;
+    let mut dirty = uncommitted(env, repo, &[])?;
+    dirty.retain(|path| paths.contains(path));
     Ok(dirty)
 }
 
-/// Every path at or under `pathspecs` with uncommitted changes, untracked files included.
+/// The most names one git call takes as arguments: macOS allows 1 MB for all of them, and a path
+/// is at most 1 KB.
+const NAMES_PER_CALL: usize = 500;
+
+/// `paths` as git stores them, in the same order. On macOS git spells accents its own way in
+/// arguments (`core.precomposeunicode`) but takes stdin as it comes, so names bound for stdin
+/// go through here first. `check-attr` only repeats them; its answer isn't used.
+pub(crate) fn stored_names(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+    if !cfg!(target_os = "macos") {
+        return Ok(names);
+    }
+    let mut accented: Vec<&mut String> = names.iter_mut().filter(|n| !n.is_ascii()).collect();
+    for chunk in accented.chunks_mut(NAMES_PER_CALL) {
+        let mut args = vec!["check-attr", "-z", "text", "--"];
+        args.extend(chunk.iter().map(|name| name.as_str()));
+        // Each answer is `path NUL attribute NUL value NUL`.
+        let output = run(env, repo, &args)?;
+        let stored: Vec<String> = output.split('\0').step_by(3).map(String::from).collect();
+        // The last NUL leaves an empty piece at the end.
+        if stored.len() != chunk.len() + 1 {
+            return Err(Error::GitOutput(output));
+        }
+        for (name, stored) in chunk.iter_mut().zip(stored) {
+            **name = stored;
+        }
+    }
+    Ok(names)
+}
+
+/// Every path at or under `pathspecs` (all, when empty) with uncommitted changes, untracked files
+/// included.
 pub(crate) fn uncommitted(env: &Env, repo: &Path, pathspecs: &[&str]) -> Result<Vec<String>> {
-    let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
+    let mut args = vec![
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--",
+    ];
     args.extend(pathspecs);
-    // Entries are `XY path`, NUL-separated; a rename adds its old path as a separate field.
+    // Entries are `XY path`, NUL-separated.
     Ok(run(env, repo, &args)?
         .split('\0')
         .filter_map(|entry| entry.get(3..))
@@ -145,8 +186,8 @@ pub fn repo_state(env: &Env, repo: &Path) -> Result<RepoState> {
     }
 }
 
-/// A git command for `dir` that can't prompt, can't read stdin, and isn't steered by git
-/// variables this process inherited (a dotlens run from inside a git hook, for one).
+/// A git command for `dir` that can't prompt and isn't steered by git variables this process
+/// inherited (a dotlens run from inside a git hook, for one).
 pub(crate) fn command(env: &Env, dir: &Path) -> Command {
     let mut command = Command::new(&env.git);
     command
@@ -167,22 +208,25 @@ pub(crate) fn command(env: &Env, dir: &Path) -> Command {
 
 /// Runs `git -C <repo> <args>` and returns stdout, or a typed error naming the command.
 pub(crate) fn run(env: &Env, repo: &Path, args: &[&str]) -> Result<String> {
-    run_with(env, repo, args, &[])
+    run_input(env, repo, args, &[], &[])
 }
 
-/// [`run`] with extra environment variables (`GIT_INDEX_FILE` for a temporary index).
-pub(crate) fn run_with(
+/// [`run`] with extra environment variables (`GIT_INDEX_FILE` for a temporary index) and `input`
+/// on stdin, for lists of any length: arguments have a size limit.
+pub(crate) fn run_input(
     env: &Env,
     repo: &Path,
     args: &[&str],
     vars: &[(&str, &OsStr)],
+    input: &[u8],
 ) -> Result<String> {
-    run_bytes_with(env, repo, args, vars).map(|out| String::from_utf8_lossy(&out).into_owned())
+    run_bytes_with(env, repo, args, vars, input)
+        .map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
 /// [`run`] returning stdout's bytes as they are, for file contents.
 pub(crate) fn run_bytes(env: &Env, repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    run_bytes_with(env, repo, args, &[])
+    run_bytes_with(env, repo, args, &[], &[])
 }
 
 fn run_bytes_with(
@@ -190,16 +234,30 @@ fn run_bytes_with(
     repo: &Path,
     args: &[&str],
     vars: &[(&str, &OsStr)],
+    input: &[u8],
 ) -> Result<Vec<u8>> {
-    let output = command(env, repo)
+    let mut child = command(env, repo)
         .args(args)
         .envs(vars.iter().copied())
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|source| Error::GitNotFound {
-            path: env.git.clone(),
-            source,
-        })?;
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| not_started(env, source))?;
+    let stdin = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        if let Some(mut stdin) = stdin {
+            // From a thread, since git may answer before it has read everything. A write fails
+            // only when git stopped early, and its exit status says why.
+            scope.spawn(move || stdin.write_all(input));
+        }
+        child.wait_with_output()
+    })
+    .map_err(|source| not_started(env, source))?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -216,11 +274,16 @@ pub(crate) fn run_interactive(env: &Env, dir: &Path, args: &[&str]) -> Result<bo
     let status = command(env, dir)
         .args(args)
         .status()
-        .map_err(|source| Error::GitNotFound {
-            path: env.git.clone(),
-            source,
-        })?;
+        .map_err(|source| not_started(env, source))?;
     Ok(status.success())
+}
+
+fn not_started(env: &Env, source: std::io::Error) -> Error {
+    let path = env.git.clone();
+    match source.kind() {
+        std::io::ErrorKind::NotFound => Error::GitNotFound { path, source },
+        _ => Error::GitNotStarted { path, source },
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +360,19 @@ pub(crate) mod tests {
         path
     }
 
+    /// A `git` for `Env::git` that adds each call's arguments to `log`, one line per call.
+    pub(crate) fn logging_git(dir: &Path, log: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("logging-git");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n",
+            log.display()
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     fn env_in(dir: &Path) -> Env {
         let home = dir.join("home");
         Env::from_vars(|name| (name == "HOME").then(|| OsString::from(&home))).unwrap()
@@ -370,6 +446,91 @@ pub(crate) mod tests {
             head(&env, &repo).unwrap(),
             git(&repo, &["rev-parse", "HEAD"]).trim()
         );
+    }
+
+    // Git reports a staged rename as one entry unless told not to, which would hide the old path.
+    #[test]
+    fn dirty_paths_sees_the_old_path_of_a_staged_rename() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        std::fs::write(repo.join("old"), "the same contents").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "files"]);
+        git(&repo, &["mv", "old", "new"]);
+        let env = env_in(dir.path());
+
+        assert_eq!(dirty_paths(&env, &repo, &["old"]).unwrap(), ["old"]);
+        assert_eq!(dirty_paths(&env, &repo, &["new"]).unwrap(), ["new"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dirty_paths_sees_a_name_whose_accents_git_spells_otherwise() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        std::fs::write(repo.join("cafe\u{301}"), "x").unwrap();
+        let env = env_in(dir.path());
+
+        assert_eq!(
+            dirty_paths(&env, &repo, &["cafe\u{301}"]).unwrap(),
+            ["caf\u{e9}"]
+        );
+    }
+
+    // Git composes an accent, but leaves alone a character Unicode would replace by another
+    // (U+FA19, in Japanese names). More names than one call takes, and odd ones among them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stored_names_are_the_ones_git_add_stores() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let env = env_in(dir.path());
+        let mut names: Vec<String> = (0..NAMES_PER_CALL + 10)
+            .map(|i| format!("{i} e\u{301}"))
+            .collect();
+        names.extend(
+            [
+                "\u{fa19}",
+                "-e\u{301}",
+                "two\nlines e\u{301}",
+                "[e\u{301}]",
+                "plain",
+            ]
+            .map(String::from),
+        );
+        for name in &names {
+            std::fs::write(repo.join(name), "x").unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        let listed = git(&repo, &["ls-files", "-z"]);
+        let mut added: Vec<&str> = listed.split_terminator('\0').collect();
+
+        let paths: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut stored = stored_names(&env, &repo, &paths).unwrap();
+
+        assert_eq!(stored[0], "0 \u{e9}");
+        assert_eq!(stored.last().unwrap(), "plain");
+        added.sort();
+        stored.sort();
+        assert_eq!(stored, added);
+    }
+
+    // Git answers while it still reads, so both pipes have to move at once.
+    #[test]
+    fn input_and_output_larger_than_a_pipe_go_through() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        let root = init_repo(&repo);
+        let env = env_in(dir.path());
+        let asked = format!("{root}\n").repeat(20_000);
+
+        let args = ["cat-file", "--batch-check"];
+        let answered = run_input(&env, &repo, &args, &[], asked.as_bytes()).unwrap();
+
+        assert_eq!(answered.lines().count(), 20_000);
     }
 
     #[test]
@@ -538,5 +699,21 @@ pub(crate) mod tests {
         let err = root_commit(&env, &repo).unwrap_err();
 
         assert!(matches!(err, Error::GitNotFound { .. }), "{err:?}");
+    }
+    #[test]
+    fn a_git_that_cant_start_isnt_called_missing() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let not_a_program = dir.path().join("git");
+        std::fs::write(&not_a_program, "").unwrap();
+        let env = Env {
+            git: not_a_program,
+            ..env_in(dir.path())
+        };
+
+        let err = root_commit(&env, &repo).unwrap_err();
+
+        assert!(matches!(err, Error::GitNotStarted { .. }), "{err:?}");
     }
 }
