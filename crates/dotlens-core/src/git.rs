@@ -193,6 +193,8 @@ pub(crate) fn command(env: &Env, dir: &Path) -> Command {
     command
         .arg("-C")
         .arg(dir)
+        // It would print each signed commit's check among what's read here.
+        .args(["-c", "log.showSignature=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
     for inherited in [
@@ -713,5 +715,40 @@ pub(crate) mod tests {
         let err = root_commit(&env, &repo).unwrap_err();
 
         assert!(matches!(err, Error::GitNotStarted { .. }), "{err:?}");
+    }
+
+    // With `log.showSignature`, git prints the check of each signed commit into the log's output.
+    #[test]
+    fn signature_checks_stay_out_of_what_git_prints() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let gpg = dir.path().join("gpg");
+        write_script(
+            &gpg,
+            "#!/bin/sh\ncat > /dev/null\n\
+             case \"$*\" in\n\
+             *--verify*) echo 'checked by gpg' >&2 ;;\n\
+             *) printf '\\n[GNUPG:] SIG_CREATED \\n' >&2\n\
+                printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n' ;;\n\
+             esac\n",
+        );
+        for (key, value) in [
+            ("gpg.program", gpg.to_str().unwrap()),
+            ("log.showSignature", "true"),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        std::fs::write(repo.join("a"), "1").unwrap();
+        git(&repo, &["add", "a"]);
+        git(
+            &repo,
+            &["commit", "-q", "-S", "-m", "Capture a\n\nMachine: laptop"],
+        );
+        assert!(git(&repo, &["log", "-1"]).contains("checked by gpg"));
+
+        let machine = last_machine(&env_in(dir.path()), &repo, "a").unwrap();
+
+        assert_eq!(machine.as_deref(), Some("laptop"));
     }
 }
