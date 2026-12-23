@@ -68,12 +68,27 @@ pub fn clone_repo(env: &Env, url: &str, repo: &Path) -> Result<Manifest> {
         path: repo.to_path_buf(),
         source: std::io::Error::other("the path isn't UTF-8"),
     })?;
-    git::run(env, parent, &["clone", "-q", "--", url, destination])?;
-    if !Manifest::path(repo).exists() {
+    // Checked out only once the bytes are kept exact, whatever the person's line ending settings.
+    let clone = ["clone", "-q", "--no-checkout", "--", url, destination];
+    git::run(env, parent, &clone)?;
+    if let Err(err) = check_out(env, url, repo) {
         let _ = fs::remove_dir_all(repo);
-        return Err(Error::NotADataRepo(url.to_string()));
+        return Err(err);
     }
     Manifest::load(repo)
+}
+
+/// Fills a fresh clone's folder. Refuses one without a manifest.
+fn check_out(env: &Env, url: &str, repo: &Path) -> Result<()> {
+    let manifest = format!("HEAD:{MANIFEST_FILE}");
+    match git::run(env, repo, &["cat-file", "-e", &manifest]) {
+        Ok(_) => {}
+        Err(Error::Git { .. }) => return Err(Error::NotADataRepo(url.to_string())),
+        Err(err) => return Err(err),
+    }
+    git::keep_bytes_exact(env, repo)?;
+    git::run(env, repo, &["checkout", "-q", "HEAD"])?;
+    Ok(())
 }
 
 /// Writes this machine's config for the data repo at `repo` and loads it. Refuses, writing
@@ -320,5 +335,50 @@ mod tests {
 
         assert!(matches!(err, Error::InvalidMachineConfig { .. }), "{err}");
         assert!(!MachineConfig::path(&h.env).exists());
+    }
+
+    // Checked out with other line endings, every file would read as changed in the data repo.
+    #[test]
+    fn a_clone_holds_the_bytes_committed_whatever_the_persons_line_ending_settings() {
+        let h = home();
+        let there = h.dir.path().join("there");
+        crate::git::tests::init_repo(&there);
+        fs::write(there.join(MANIFEST_FILE), "version = 1\n[profiles.base]\n").unwrap();
+        fs::write(there.join("lf"), "a\nb\n").unwrap();
+        fs::write(there.join(".gitattributes"), "* text eol=crlf\n").unwrap();
+        git(&there, &["-c", "core.safecrlf=false", "add", "-A"]);
+        git(&there, &["commit", "-qm", "files"]);
+        let config = h.dir.path().join("gitconfig");
+        fs::write(&config, "[core]\n\tautocrlf = true\n").unwrap();
+        let wrapper = h.dir.path().join("configured-git");
+        let script = format!(
+            "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n",
+            config.display()
+        );
+        write_script(&wrapper, &script);
+        let env = Env {
+            git: wrapper,
+            ..h.env.clone()
+        };
+        let here = h.env.home.join("dotfiles");
+
+        clone_repo(&env, there.to_str().unwrap(), &here).unwrap();
+
+        assert_eq!(fs::read_to_string(here.join("lf")).unwrap(), "a\nb\n");
+        assert_eq!(git(&here, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_clone_of_an_empty_repo_is_refused_and_removed() {
+        let h = home();
+        let there = h.dir.path().join("there");
+        fs::create_dir_all(&there).unwrap();
+        git(&there, &["init", "-q"]);
+        let here = h.env.home.join("dotfiles");
+
+        let err = clone_repo(&h.env, there.to_str().unwrap(), &here).unwrap_err();
+
+        assert!(matches!(err, Error::NotADataRepo(_)), "{err}");
+        assert!(!here.exists());
     }
 }
