@@ -228,14 +228,6 @@ impl Context {
             };
             copies.push(content);
         }
-        for (entry, content) in undo.iter().zip(&copies) {
-            let mode = match &entry.before {
-                Some(FileState::File { mode, .. }) => Some(*mode),
-                _ => None,
-            };
-            write_content(&entry.path.under(&self.env.home), content, mode)?;
-        }
-
         if backup.root_commit == txn.state.repo.root_commit {
             for entry in &undo {
                 match &entry.record {
@@ -247,7 +239,20 @@ impl Context {
                 };
             }
         }
-        self.finish(txn)?;
+        // Saved before any file is written: if a write fails, running undo again skips the files
+        // it already put back, so their records have to be there.
+        self.save(&txn)?;
+
+        let written = undo.iter().zip(&copies).try_for_each(|(entry, content)| {
+            let mode = match &entry.before {
+                Some(FileState::File { mode, .. }) => Some(*mode),
+                _ => None,
+            };
+            write_content(&entry.path.under(&self.env.home), content, mode)
+        });
+        drop(txn);
+        self.refresh()?;
+        written?;
         Ok(undo.into_iter().map(|e| e.repo_path.clone()).collect())
     }
 }
@@ -596,5 +601,52 @@ target = "~/.config/app"
         assert_eq!(left.len(), KEEP_BACKUPS + 1);
         assert_eq!(left[0], "backup-03");
         assert!(left.contains(&"partial".to_string()));
+    }
+
+    // Without its record, a file put back reads as changed here, and the next capture would write
+    // it over the other machine's version.
+    #[test]
+    fn an_undo_that_fails_partway_can_run_again_and_puts_every_record_back() {
+        use crate::State;
+        let f = Fixture::new(MANIFEST, &["base"]);
+        let mut picks = Vec::new();
+        for name in ["a", "sub/b"] {
+            let repo_path = format!("base/.config/app/{name}");
+            f.snapshot(&repo_path, "theirs")
+                .base(&repo_path, Some("mine"))
+                .live(&format!(".config/app/{name}"), "mine");
+            picks.push(Pick {
+                repo_path,
+                action: Action::Restore,
+            });
+        }
+        let before = f.status();
+        let there = State::ChangedThere { mode_only: false };
+        assert_eq!(before[".config/app/a"], there);
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_restore(&picks).unwrap();
+        let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
+        let folder = f.env.home.join(".config/app/sub");
+
+        let set_mode = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits));
+        set_mode(0o555).unwrap();
+        let failed = ctx.undo_restore(&id);
+        set_mode(0o755).unwrap();
+
+        assert!(matches!(failed, Err(Error::Write { .. })), "{failed:?}");
+        assert_eq!(f.read_live(".config/app/a").as_deref(), Some("mine"));
+        assert_eq!(f.status()[".config/app/a"], there);
+        let seen: Vec<State> = ctx
+            .status()
+            .unwrap()
+            .files
+            .iter()
+            .map(|f| f.state)
+            .collect();
+        assert_eq!(seen, [there, State::Clean { record_base: true }]);
+
+        ctx.undo_restore(&id).unwrap();
+
+        assert_eq!(f.status(), before);
     }
 }
