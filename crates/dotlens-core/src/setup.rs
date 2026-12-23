@@ -111,7 +111,10 @@ pub fn set_up_machine(
     let config = MachineConfig::new(stored, machine, profiles);
     config.check_profiles(&Manifest::load(repo)?, &env)?;
     config.save(&env)?;
-    Context::load(env)
+    let saved = MachineConfig::path(&env);
+    Context::load(env).inspect_err(|_| {
+        let _ = fs::remove_file(saved);
+    })
 }
 
 fn refuse_if_set_up(env: &Env) -> Result<()> {
@@ -380,5 +383,27 @@ mod tests {
 
         assert!(matches!(err, Error::NotADataRepo(_)), "{err}");
         assert!(!here.exists());
+    }
+
+    // The frontend removes the clone then; with the config left, the next try would say this
+    // machine is already set up.
+    #[test]
+    fn a_set_up_that_cant_load_leaves_no_machine_config() {
+        let h = home();
+        let hub = hub(&h, Some("version = 1\n[profiles.base]\n"));
+        let repo = h.env.home.join("dotfiles");
+        clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+        // A sync state left by a newer dotlens.
+        let root = git::root_commit(&h.env, &repo).unwrap();
+        let state = crate::SyncState::path(&h.env, &root).unwrap();
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(&state, "{\"version\": 99}").unwrap();
+
+        let set_up = || set_up_machine(h.env.clone(), &repo, name("mini"), vec![profile("base")]);
+
+        assert!(set_up().is_err());
+        assert!(!MachineConfig::path(&h.env).exists());
+        fs::remove_file(&state).unwrap();
+        set_up().unwrap();
     }
 }
