@@ -199,6 +199,7 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
+        self.check_no_links(plan.items.iter().map(|item| &item.path))?;
         let captured = plan.captured();
         let mut paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
         if captured.iter().any(|item| item.mode_edit.is_some()) {

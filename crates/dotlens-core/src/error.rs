@@ -95,6 +95,9 @@ pub enum Error {
     #[error("`{path}` is inside `{entry}`, which stays tracked; ignore it to leave it out")]
     InsideEntry { path: HomePath, entry: HomePath },
 
+    #[error("`{0}` is a link here; dotlens doesn't write inside a linked folder")]
+    LinkedFolder(HomePath),
+
     #[error("`{0}` isn't in this machine's status")]
     NotInStatus(String),
 

@@ -59,14 +59,19 @@ pub enum Issue {
     /// The data repo has uncommitted changes here, so the snapshot is half-written.
     #[error("`{}` has uncommitted changes in the data repo; commit or discard them", .0.display())]
     UncommittedInRepo(PathBuf),
+
+    /// Its files here belong to wherever the link goes.
+    #[error("`{}` is a link here and a folder in the data repo, so its files aren't compared; put a folder back, or ignore it", .0.display())]
+    LinkedFolder(PathBuf),
 }
 
 impl Issue {
     pub fn path(&self) -> &Path {
         match self {
-            Issue::NonUtf8Name(path) | Issue::NotAFile(path) | Issue::UncommittedInRepo(path) => {
-                path
-            }
+            Issue::NonUtf8Name(path)
+            | Issue::NotAFile(path)
+            | Issue::UncommittedInRepo(path)
+            | Issue::LinkedFolder(path) => path,
             Issue::Unreadable { path, .. } => path,
         }
     }

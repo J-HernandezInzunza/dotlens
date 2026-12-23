@@ -1157,7 +1157,7 @@ impl Context {
             .ok_or_else(|| Error::NotInTrackedFolder(path.clone()))?
             .clone();
         let inside = &path.relative()[entry.target.relative().len() + 1..];
-        let is_dir = fs::metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
+        let is_dir = fs::symlink_metadata(path.under(&self.env.home)).is_ok_and(|m| m.is_dir());
         let opted_in = format!("{inside}{}", if is_dir { "/" } else { "" });
         let snapshot = format!("{}/{}", entry.profile, path.relative());
         let removed = self.committed_under(&snapshot)?;
@@ -1787,6 +1787,26 @@ target = "~/.config/app"
             })
             .collect();
         assert_eq!(outside, [".config/links/abs", ".config/links/rel"]);
+    }
+
+    #[test]
+    fn ignoring_a_link_to_a_folder_leaves_it_out_and_its_old_files_leave_the_repo() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live("stow/themes/dark", "x").live(".config/app/ok", "x");
+        let link = f.env.home.join(".config/app/themes");
+        symlink(f.env.home.join("stow/themes"), link).unwrap();
+        f.snapshot("base/.config/app/themes/dark", "x");
+        assert_eq!(ctx(&f).status().unwrap().issues.len(), 1);
+
+        let outcome = ctx(&f).ignore(&home("~/.config/app/themes")).unwrap();
+
+        assert_eq!(outcome.removed, [home("~/.config/app/themes/dark")]);
+        assert_eq!(entry_of(&f, "~/.config/app").ignore, ["/themes"]);
+        let status = ctx(&f).status().unwrap();
+        assert!(status.issues.is_empty(), "{:?}", status.issues);
+        let left: Vec<&str> = status.files.iter().map(|f| f.path.relative()).collect();
+        assert_eq!(left, [".config/app/ok"]);
+        assert_eq!(f.read_live("stow/themes/dark").as_deref(), Some("x"));
     }
 
     #[test]

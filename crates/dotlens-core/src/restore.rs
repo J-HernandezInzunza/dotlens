@@ -179,6 +179,7 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
+        self.check_no_links(plan.items.iter().map(|item| &item.path))?;
         let paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
         if !paths.is_empty() {
             self.check_repo_ready(&paths)?;
