@@ -830,6 +830,95 @@ fn keep_live_on_a_folder_removes_a_file_new_elsewhere_only_when_named() {
     assert!(!only_there.exists());
 }
 
+/// What the data repo and this machine hold in `~/.config/app`, to tell what a run changed.
+fn both_sides(fx: &Fixture) -> [Vec<(String, String)>; 2] {
+    [&fx.repo.join("base"), &fx.env.home].map(|root| {
+        let mut files: Vec<(String, String)> = fs::read_dir(root.join(".config/app"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_str().unwrap().to_string();
+                (name, fs::read_to_string(path).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    })
+}
+
+#[test]
+fn naming_a_path_limits_the_run_to_it() {
+    let fx = every_state();
+    let [repo, here] = both_sides(&fx);
+    let with = |files: &[(String, String)], name: &str, contents: &str| {
+        let mut files = files.to_vec();
+        files.retain(|(file, _)| file != name);
+        files.push((name.to_string(), contents.to_string()));
+        files.sort();
+        files
+    };
+
+    fx.ok(&["capture", "--yes", "~/.config/app/edited.toml"]);
+    let repo = with(&repo, "edited.toml", "a = 2\n");
+    assert_eq!(both_sides(&fx), [repo.clone(), here.clone()]);
+
+    fx.ok(&["apply", "--yes", "~/.config/app/theirs.toml"]);
+    let here = with(&here, "theirs.toml", "b = 2\n");
+    assert_eq!(both_sides(&fx), [repo.clone(), here.clone()]);
+
+    // A flag names a path too.
+    let gone = "~/.config/app/gone-here.toml";
+    fx.ok(&["apply", "--yes", "--take-snapshot", gone]);
+    let here = with(&here, "gone-here.toml", "e = 1\n");
+    assert_eq!(both_sides(&fx), [repo, here]);
+}
+
+#[test]
+fn naming_a_deletion_the_wrong_way_round_gives_the_choices_and_changes_nothing() {
+    let fx = every_state();
+    let before = both_sides(&fx);
+    for (command, name, choices) in [
+        (
+            "capture",
+            "gone-there",
+            ["dotlens apply", "dotlens capture --keep-live"],
+        ),
+        (
+            "apply",
+            "gone-here",
+            ["dotlens capture", "dotlens apply --take-snapshot"],
+        ),
+    ] {
+        let path = format!("~/.config/app/{name}.toml");
+
+        let err = fx.run(&[command, "--yes", &path]).err.unwrap();
+
+        for choice in choices {
+            assert!(err.contains(&format!("`{choice} {path}`")), "{err}");
+        }
+        assert_eq!(both_sides(&fx), before);
+    }
+}
+
+#[test]
+fn a_flag_on_a_path_it_doesnt_apply_to_is_an_error() {
+    let fx = every_state();
+    let before = both_sides(&fx);
+    for (command, flag) in [
+        ("capture", "--keep-live"),
+        ("apply", "--take-snapshot"),
+        ("apply", "--merge"),
+    ] {
+        let run = fx.run(&[command, "--yes", flag, "~/.config/app/edited.toml"]);
+
+        let err = run.err.unwrap();
+        assert!(err.contains(flag), "{err}");
+    }
+    let untracked = fx.run(&["apply", "--yes", "~/.bashrc"]).err.unwrap();
+    assert!(untracked.contains("isn't tracked"), "{untracked}");
+    assert_eq!(both_sides(&fx), before);
+}
+
 #[test]
 fn capture_of_an_untracked_path_is_an_error() {
     let fx = Fixture::new(MANIFEST, &["base"]);
@@ -1039,6 +1128,37 @@ fn undo_of_a_merge_says_the_data_repo_keeps_the_merge() {
         fx.ok(&["status"])
             .contains("changed here and in the data repo")
     );
+}
+
+#[test]
+fn undo_of_a_named_backup_leaves_the_others_alone() {
+    let fx = every_state();
+    let apply = |name: &str| {
+        let out = fx.ok(&["apply", "--yes", &format!("~/.config/app/{name}.toml")]);
+        let id = out.split("Backup ").nth(1).unwrap();
+        id.split(';').next().unwrap().to_string()
+    };
+    let older = apply("theirs");
+    let newer = apply("only-there");
+    assert_ne!(older, newer);
+
+    fx.ok(&["undo", &older, "--yes"]);
+
+    assert_eq!(fx.read_live(".config/app/theirs.toml").unwrap(), "b = 1\n");
+    assert!(fx.read_live(".config/app/only-there.toml").is_some());
+    let unknown = fx.run(&["undo", "20000101T000000Z", "--yes"]).err.unwrap();
+    assert!(unknown.contains("undo --list"), "{unknown}");
+}
+
+#[test]
+fn a_merge_without_a_terminal_needs_yes_before_a_tool_can_open() {
+    let fx = every_state();
+    let before = both_sides(&fx);
+
+    let run = fx.run(&["apply", "--merge", "~/.config/app/both.toml"]);
+
+    assert!(run.err.unwrap().contains("merge tool"));
+    assert_eq!(both_sides(&fx), before);
 }
 
 #[test]
