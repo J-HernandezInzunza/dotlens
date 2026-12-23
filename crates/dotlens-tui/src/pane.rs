@@ -1,6 +1,7 @@
 //! What the right pane says about the selected row: its diff, both sides of a conflict, why a
 //! file is held back, or for a folder, what's in it. Prose wraps to the pane; diffs never do.
 
+use dotlens_core::view::{CantCompare, WhyNot};
 use dotlens_core::{
     BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Preview, Row, Side, State,
     mixed_files,
@@ -141,6 +142,7 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
             });
             (format!(" {path}/ · {} files ", rows.len()), lines.collect())
         }
+        Some(PanelRow::CantCompare(cant)) => cant_compare_pane(app, cant),
         Some(PanelRow::Recipe { path, name }) => (
             format!(" {path}/ · {name} recipe "),
             note(
@@ -181,6 +183,54 @@ fn content(app: &App) -> (String, Vec<PaneLine>) {
         }
         None => nothing(),
     }
+}
+
+/// Why a path can't be compared, then what to do about it.
+fn cant_compare_pane(app: &App, cant: &CantCompare) -> (String, Vec<PaneLine>) {
+    let p = &app.palette;
+    let line = crate::ui::line_text(app, Panel::Tracked, &PanelRow::CantCompare(cant));
+    let folder = if cant.folder { "/" } else { "" };
+    let title = format!(" {}{folder} · {} ", cant.path, line.note);
+    let (fact, then) = match &cant.why {
+        WhyNot::Unreadable { reason, in_repo } => {
+            let what = match (cant.folder, in_repo) {
+                (true, false) => "open this folder",
+                (true, true) => "open the data repo's copy of this folder",
+                (false, false) => "read this file",
+                (false, true) => "read the data repo's copy",
+            };
+            let then = if cant.folder {
+                "Its files aren't compared until it can be opened."
+            } else {
+                "dotlens skips it until it can."
+            };
+            (format!("Can't {what}: {reason}."), then.to_string())
+        }
+        WhyNot::Uncommitted => (
+            "The data repo has changes to this file that aren't committed.".into(),
+            format!(
+                "Commit or discard them with git, in {}.",
+                app.data.settings.repo
+            ),
+        ),
+        WhyNot::LinkedFolder => {
+            let path = match cant.path.contains(char::is_whitespace) {
+                true => format!("'{}'", cant.path),
+                false => cant.path.clone(),
+            };
+            (
+                "This folder is a link here, and a folder in the data repo.".into(),
+                format!(
+                    "Put a folder back, or run dotlens ignore {path} to stop syncing it on every machine."
+                ),
+            )
+        }
+        WhyNot::NameNotUtf8 => (
+            "This name isn't UTF-8, so it can't be tracked.".into(),
+            "Rename it to track it.".into(),
+        ),
+    };
+    (title, note(p, fact, p.conflict, &then).to_vec())
 }
 
 /// A note above a file's contents: the fact in bold in the state's color, then what capture or

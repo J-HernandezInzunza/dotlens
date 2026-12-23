@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use dotlens_core::view::Upstream;
+use dotlens_core::view::{Upstream, WhyNot};
 use dotlens_core::{HomePath, Row, State};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -14,7 +14,7 @@ use ratatui::widgets::{Block, BorderType, Widget};
 
 use crate::app::{App, NoticeKind, Panel, PanelRow, came_along};
 use crate::dialog::{self, Dialog};
-use crate::layout::{self, Areas, Slot};
+use crate::layout::{self, Areas, Rule, Slot};
 use crate::pane;
 use crate::theme::Palette;
 
@@ -82,12 +82,27 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let synced = overview.in_sync.len();
     let to_capture = overview.capture.iter().filter(|row| !came_along(row));
     let tracked = synced + to_capture.count() + overview.restore.len() + overview.conflicts.len();
+    let cant = overview.cant_compare.len();
     let in_sync = match (synced, tracked) {
-        (_, 0) => " · nothing tracked yet ".to_string(),
-        (1, 1) => " · 1 file in sync ".to_string(),
-        (n, t) if n == t => format!(" · all {t} files in sync "),
-        (n, 1) => format!(" · {n} of 1 file in sync "),
-        (n, t) => format!(" · {n} of {t} files in sync "),
+        (_, 0) if cant > 0 => String::new(),
+        (_, 0) => " · nothing tracked yet".to_string(),
+        (1, 1) => " · 1 file in sync".to_string(),
+        // Not known of every file while some can't be compared.
+        (n, t) if n == t && cant > 0 => format!(" · {n} files in sync"),
+        (n, t) if n == t => format!(" · all {t} files in sync"),
+        (n, 1) => format!(" · {n} of 1 file in sync"),
+        (n, t) => format!(" · {n} of {t} files in sync"),
+    };
+    let cant = (cant > 0).then(|| {
+        let text = format!(" · {cant} can't compare");
+        Span::styled(text, bold().fg(p.conflict))
+    });
+    // The last of them leaves a cell at the screen's edge.
+    let counts = |before: &str| {
+        let edge = if cant.is_none() { " " } else { "" };
+        let synced = Span::styled(format!("{before}{in_sync}{edge}"), fg(p.muted));
+        let edge = cant.is_some().then(|| Span::raw(" "));
+        [Some(synced), cant.clone(), edge].into_iter().flatten()
     };
     // Counts of commits, not files: the panels list files.
     let ahead = |up: Upstream, short: bool| {
@@ -123,18 +138,16 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
         Some(up) => [false, true]
             .into_iter()
             .map(|short| {
-                vec![
+                let mut form = vec![
                     ahead(up, short),
                     Span::styled(if short { " " } else { " · " }, fg(p.muted)),
                     behind(up, short),
-                    Span::styled(in_sync.clone(), fg(p.muted)),
-                ]
+                ];
+                form.extend(counts(""));
+                form
             })
             .collect(),
-        None => vec![vec![Span::styled(
-            format!("not shared yet{in_sync}"),
-            fg(p.muted),
-        )]],
+        None => vec![counts("not shared yet").collect()],
     };
     // Each form of the counts, longest first, with the labelled names, then the compact ones:
     // the labels go before the counts lose their words. With no room for even the shortest,
@@ -184,8 +197,9 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
             panel.title()
         );
         let inner = layout::inner(rect);
-        let (len, visible) = layout::scrolling(app, panel, inner.height);
-        let offset = app.offset[panel.index()];
+        let (scroll, visible) = layout::scrolling(app, panel, inner.height);
+        let len = scroll.len();
+        let offset = app.offset[panel.index()].saturating_sub(scroll.start);
         let selected = app.selected[panel.index()];
         let mut block = framed(p, focused, title, rect.width);
         if len > visible && visible > 0 {
@@ -220,8 +234,12 @@ fn panels(app: &App, buf: &mut Buffer, areas: &Areas) {
                 (Slot::Line(index), Some(row)) => {
                     draw_row(p, buf, at, &row, index == selected, focused);
                 }
-                (Slot::Rule, _) => {
-                    let label = " ─ not tracked here ";
+                (Slot::Rule(rule), _) => {
+                    let label = match rule {
+                        Rule::CantCompare => " ─ can't compare ",
+                        Rule::Files => " ",
+                        Rule::NotTracked => " ─ not tracked here ",
+                    };
                     let room = (at.width as usize).saturating_sub(label.chars().count() + 1);
                     let rule = format!("{label}{}", "─".repeat(room));
                     buf.set_stringn(at.x, at.y, rule, at.width as usize, fg(p.muted));
@@ -370,6 +388,24 @@ pub(crate) fn line_text(app: &App, panel: Panel, line: &PanelRow) -> RowText {
                 short: format!("{synced} of {all}"),
                 note,
                 note_color,
+            }
+        }
+        PanelRow::CantCompare(cant) => {
+            let (note, short) = match &cant.why {
+                WhyNot::Unreadable { .. } if cant.folder => ("can't open", "can't open"),
+                WhyNot::Unreadable { .. } => ("can't read", "can't read"),
+                WhyNot::Uncommitted => ("uncommitted in the repo", "uncommitted"),
+                WhyNot::LinkedFolder => ("link here", "link here"),
+                WhyNot::NameNotUtf8 => ("name not UTF-8", "not UTF-8"),
+            };
+            RowText {
+                lead: "  ",
+                lead_color: p.mark,
+                prefix: "",
+                label: format!("{}{}", cant.path, if cant.folder { "/" } else { "" }),
+                note: note.into(),
+                short: short.into(),
+                note_color: p.conflict,
             }
         }
         PanelRow::Recipe { path, name } => RowText {

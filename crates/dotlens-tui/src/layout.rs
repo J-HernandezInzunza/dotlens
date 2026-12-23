@@ -1,6 +1,8 @@
 //! Where each part of the screen goes. Drawing and mouse hit testing both use it, so a click
 //! lands on what was drawn there.
 
+use std::ops::Range;
+
 use ratatui::layout::Rect;
 
 use crate::app::{App, Panel};
@@ -139,13 +141,33 @@ fn panel_heights(app: &App, total: u16) -> [u16; Panel::COUNT] {
     heights
 }
 
-/// The rows a panel would fill: its lines, and in Tracked the separator, and the line that says
+/// The rows a panel would fill: its lines, and in Tracked the separators, and the line that says
 /// nothing is tracked.
 fn rows_needed(app: &App, panel: Panel) -> u16 {
-    let lines = app.len(panel);
-    let apart = app.apart(panel);
-    let extra = usize::from(apart > 0) + usize::from(apart > 0 && apart == lines);
-    u16::try_from(lines + extra).unwrap_or(u16::MAX)
+    let Pinned { top, bottom } = pinned(app, panel);
+    let nothing = usize::from(bottom > 0 && app.len(panel) == app.apart(panel));
+    let files = app.len(panel) - app.above(panel) - app.apart(panel);
+    u16::try_from(top + files + nothing + bottom).unwrap_or(u16::MAX)
+}
+
+/// The rows with their own place in a panel, separators included.
+struct Pinned {
+    top: usize,
+    bottom: usize,
+}
+
+fn pinned(app: &App, panel: Panel) -> Pinned {
+    let (above, apart) = (app.above(panel), app.apart(panel));
+    let files = app.len(panel) - above - apart;
+    let top = match above {
+        0 => 0,
+        n => 1 + n + usize::from(files > 0),
+    };
+    let bottom = match apart {
+        0 => 0,
+        n => 1 + n,
+    };
+    Pinned { top, bottom }
 }
 
 /// What one row of a panel shows.
@@ -153,39 +175,61 @@ fn rows_needed(app: &App, panel: Panel) -> u16 {
 pub(crate) enum Slot {
     /// A line, by its index in the panel.
     Line(usize),
-    /// The separator above what isn't tracked here.
-    Rule,
+    Rule(Rule),
     /// That the panel has nothing to list.
     Nothing,
     Blank,
 }
 
-/// How many of the panel's lines scroll, and in how many rows: all of them, but where the last
-/// ones have their own place at the bottom.
-pub(crate) fn scrolling(app: &App, panel: Panel, height: u16) -> (usize, usize) {
+/// A separator in Tracked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// Above what can't be compared.
+    CantCompare,
+    /// Between that and the files.
+    Files,
+    /// Above what isn't tracked here.
+    NotTracked,
+}
+
+/// Which of the panel's lines scroll, and in how many rows: all of them, but where the first or
+/// the last ones have their own place.
+pub(crate) fn scrolling(app: &App, panel: Panel, height: u16) -> (Range<usize>, usize) {
     const FILES: usize = 3;
     let (lines, height) = (app.len(panel), height as usize);
-    let apart = app.apart(panel);
-    let above = lines - apart;
-    // With too little room for both, they scroll as one list.
-    if apart == 0 || height < apart + 1 + above.clamp(1, FILES) {
-        return (lines, height);
+    let Pinned { top, bottom } = pinned(app, panel);
+    let files = app.above(panel)..lines - app.apart(panel);
+    // Without files, a row says nothing is tracked, unless something can't be compared.
+    let least = files.len().clamp(usize::from(top == 0), FILES);
+    // With too little room for all, they scroll as one list.
+    if top + bottom == 0 || height < top + least + bottom {
+        return (0..lines, height);
     }
-    (above, height - apart - 1)
+    (files, height - top - bottom)
 }
 
 /// What each row of a panel shows, `height` rows from its top.
 pub(crate) fn slots(app: &App, panel: Panel, height: u16) -> Vec<Slot> {
     let (scroll, room) = scrolling(app, panel, height);
-    let offset = app.offset[panel.index()];
-    let mut slots: Vec<Slot> = (offset..scroll).take(room).map(Slot::Line).collect();
-    if scroll == 0 && room > 0 {
+    let lines = app.len(panel);
+    let offset = app.offset[panel.index()].max(scroll.start);
+    let mut slots = Vec::new();
+    if scroll.start > 0 {
+        slots.push(Slot::Rule(Rule::CantCompare));
+        slots.extend((0..scroll.start).map(Slot::Line));
+        if !scroll.is_empty() {
+            slots.push(Slot::Rule(Rule::Files));
+        }
+    }
+    let above = slots.len();
+    slots.extend((offset..scroll.end).take(room).map(Slot::Line));
+    if scroll.is_empty() && scroll.start == 0 && room > 0 {
         slots.push(Slot::Nothing);
     }
-    if scroll < app.len(panel) {
-        slots.resize(room, Slot::Blank);
-        slots.push(Slot::Rule);
-        slots.extend((scroll..app.len(panel)).map(Slot::Line));
+    if scroll.end < lines {
+        slots.resize(above + room, Slot::Blank);
+        slots.push(Slot::Rule(Rule::NotTracked));
+        slots.extend((scroll.end..lines).map(Slot::Line));
     }
     slots
 }

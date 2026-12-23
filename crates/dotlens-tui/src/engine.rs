@@ -942,6 +942,8 @@ fn left_out(view: &CaptureView) -> Option<String> {
 }
 
 #[cfg(test)]
+mod cant_compare_tests;
+#[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod new_file_tests;

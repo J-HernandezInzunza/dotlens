@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotlens_core::view::{Elsewhere, Inventory, Upstream};
+use dotlens_core::view::{CantCompare, Elsewhere, Inventory, Upstream};
 use dotlens_core::{
     Action, BackupKind, CaptureView, CommitInfo, ConflictDiff, FileDiff, Found, HomePath, Inside,
     LeftOutEntry, Listing, Membership, MergeView, Node, NodeKind, NodeStatus, Outcome, Overview,
@@ -119,6 +119,8 @@ impl Panel {
 /// One line of a panel.
 #[derive(Debug, Clone)]
 pub(crate) enum PanelRow<'a> {
+    /// A path that can't be compared, so it's in no other panel.
+    CantCompare(&'a CantCompare),
     /// A file; `inside` the open folder it's listed under, if any.
     File {
         row: &'a Row,
@@ -138,12 +140,13 @@ pub(crate) enum PanelRow<'a> {
 }
 
 impl<'a> PanelRow<'a> {
-    /// The file's path, or the folder's; none for another profile's files.
+    /// The file's path, or the folder's; none for another profile's files, or for a path that
+    /// can't be compared, whose name may not be one.
     pub(crate) fn path(&self) -> Option<&'a HomePath> {
         match self {
             PanelRow::File { row, .. } => Some(&row.file.path),
             PanelRow::Folder { path, .. } | PanelRow::Recipe { path, .. } => Some(path),
-            PanelRow::Elsewhere(_) => None,
+            PanelRow::Elsewhere(_) | PanelRow::CantCompare(_) => None,
         }
     }
 
@@ -152,7 +155,9 @@ impl<'a> PanelRow<'a> {
         match self {
             PanelRow::File { row, .. } => vec![row],
             PanelRow::Folder { rows, .. } => rows.clone(),
-            PanelRow::Recipe { .. } | PanelRow::Elsewhere(_) => Vec::new(),
+            PanelRow::Recipe { .. } | PanelRow::Elsewhere(_) | PanelRow::CantCompare(_) => {
+                Vec::new()
+            }
         }
     }
 }
@@ -1007,6 +1012,7 @@ impl App {
         let rows = self.lines(panel);
         rows.get(index).map(|row| match row {
             PanelRow::Elsewhere(elsewhere) => elsewhere.profile.to_string(),
+            PanelRow::CantCompare(cant) => cant.path.clone(),
             _ => row.path().map_or(String::new(), |path| path.to_string()),
         })
     }
@@ -1948,7 +1954,11 @@ impl App {
                 if let Some(index) = index {
                     let folds = !matches!(
                         self.lines(panel).get(index),
-                        Some(PanelRow::File { .. } | PanelRow::Elsewhere(_)) | None
+                        Some(
+                            PanelRow::File { .. }
+                                | PanelRow::Elsewhere(_)
+                                | PanelRow::CantCompare(_)
+                        ) | None
                     );
                     if again && folds && self.selected[panel.index()] == index {
                         self.enter();
@@ -2025,15 +2035,16 @@ impl App {
             let (scroll, visible) = layout::scrolling(self, panel, height as u16);
             let visible = visible.max(1);
             let selected = self.selected[i];
-            // What stays at the bottom is in view already.
-            if selected < scroll {
+            // What stays at the top or the bottom is in view already.
+            if scroll.contains(&selected) {
                 if selected < self.offset[i] {
                     self.offset[i] = selected;
                 } else if selected >= self.offset[i] + visible {
                     self.offset[i] = selected + 1 - visible;
                 }
             }
-            self.offset[i] = self.offset[i].min(scroll.saturating_sub(visible));
+            let last = scroll.end.saturating_sub(visible).max(scroll.start);
+            self.offset[i] = self.offset[i].clamp(scroll.start, last);
         }
         let pane = layout::areas(self, self.area)
             .map_or(Rect::default(), |areas| layout::pane_text(areas.pane));
@@ -2088,6 +2099,15 @@ impl App {
         self.lines(panel).len()
     }
 
+    /// How many of the panel's lines, the first ones, can't be compared: they have their own
+    /// place in Tracked.
+    pub(crate) fn above(&self, panel: Panel) -> usize {
+        match panel {
+            Panel::Tracked => self.data.overview.cant_compare.len(),
+            _ => 0,
+        }
+    }
+
     /// How many of the panel's lines, the last ones, aren't tracked here: they have their own
     /// place in Tracked.
     pub(crate) fn apart(&self, panel: Panel) -> usize {
@@ -2112,7 +2132,8 @@ impl App {
 
     /// The panel's lines: its files, with two or more of one folder as one line, their own under
     /// it while it's open. In Capture those are new files that came with a tracked folder; in
-    /// Tracked, a tracked folder's, and what isn't tracked here comes last.
+    /// Tracked, a tracked folder's; what can't be compared comes first, and what isn't tracked
+    /// here last.
     pub(crate) fn lines(&self, panel: Panel) -> Vec<PanelRow<'_>> {
         let inventory = &self.data.inventory;
         let folder_of = |row: &'_ Row| -> Option<&HomePath> {
@@ -2122,7 +2143,12 @@ impl App {
                 .find(|folder| folder.contains(&row.file.path))
         };
         let mut lines = match panel {
-            Panel::Tracked => grouped(self.rows(panel), &self.open, folder_of),
+            Panel::Tracked => {
+                let cant = self.data.overview.cant_compare.iter();
+                let mut lines: Vec<PanelRow> = cant.map(PanelRow::CantCompare).collect();
+                lines.extend(grouped(self.rows(panel), &self.open, folder_of));
+                lines
+            }
             _ => return grouped(self.rows(panel), &self.open, |row| row.folder.as_ref()),
         };
         lines.extend(
