@@ -291,7 +291,8 @@ impl Context {
         let work = dir.path();
         let file_path = work.join(name);
         let put = |bytes: &[u8]| fs_util::write_atomic_bytes(&file_path, bytes);
-        // A throwaway repo, so the user's own identity, signing and hooks stay out of it.
+        // A throwaway repo, so the user's own identity, signing and hooks stay out of it. A side
+        // can equal the base (only its mode changed, or it's empty on a first sync).
         let run = |args: &[&str]| {
             let mut all = vec![
                 "-c",
@@ -307,19 +308,34 @@ impl Context {
             git::run(&self.env, work, &all)
         };
         run(&["init", "-q", "-b", "base"])?;
+        git::keep_bytes_exact(&self.env, work)?;
         put(&base)?;
-        run(&["add", name])?;
+        // Forced: a `.gitignore` can ignore itself.
+        run(&["add", "-f", "--", name])?;
         run(&["commit", "-q", "-m", "base"])?;
         run(&["checkout", "-q", "-b", "snapshot"])?;
         put(&snapshot)?;
-        run(&["commit", "-q", "-am", "snapshot"])?;
+        run(&["commit", "-q", "--allow-empty", "-am", "snapshot"])?;
         run(&["checkout", "-q", "base"])?;
         run(&["checkout", "-q", "-b", "live"])?;
         put(&live)?;
-        run(&["commit", "-q", "-am", "live"])?;
+        run(&["commit", "-q", "--allow-empty", "-am", "live"])?;
 
-        let resolved = match run(&["merge", "-q", "--no-edit", "snapshot"]) {
+        let merge = [
+            "merge",
+            "-q",
+            "--no-edit",
+            "--no-ff",
+            "--no-verify-signatures",
+            "snapshot",
+        ];
+        let resolved = match run(&merge) {
             Ok(_) => true,
+            // With no conflict, git never merged: the file still holds this machine's version,
+            // and a tool would call that resolved.
+            Err(err @ Error::Git { .. }) if run(&["ls-files", "-u"])?.is_empty() => {
+                return Err(err);
+            }
             Err(Error::Git { .. }) if *tool == MergeTool::GitOnly => false,
             Err(Error::Git { .. }) => {
                 let mut args = vec!["-c".to_string(), "mergetool.keepBackup=false".into()];
@@ -423,7 +439,7 @@ target = "~/.config/app"
 
     fn commit_snapshot(f: &Fixture, name: &str, contents: &str) {
         f.snapshot_uncommitted(&format!("base/.config/app/{name}"), contents);
-        git(&f.repo, &["add", "-A"]);
+        git(&f.repo, &["add", "-f", "-A"]);
         git(&f.repo, &["commit", "-q", "-m", "snapshot"]);
     }
 
@@ -1013,6 +1029,115 @@ target = "~/.config/app"
         );
         assert!(!trace.exists(), "no tool ran");
         assert_eq!(live(&f, "a").as_deref(), Some("mine\n"));
+    }
+
+    /// `ctx` with `text` as the person's own git config.
+    fn ctx_with_git_config(f: &Fixture, text: &str) -> Context {
+        let config = f.dir.path().join("gitconfig");
+        fs::write(&config, text).unwrap();
+        let wrapper = f.dir.path().join("configured-git");
+        let script = format!(
+            "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n",
+            config.display()
+        );
+        write_script(&wrapper, &script);
+        let env = crate::Env {
+            git: wrapper,
+            ..f.env.clone()
+        };
+        Context::load(env).unwrap()
+    }
+
+    // Each of these stops `git merge`, or changes what it writes. A merge that never ran would
+    // give back this machine's version, and capturing it would drop the other machine's edits.
+    #[test]
+    fn the_persons_git_settings_dont_change_a_merge() {
+        for settings in [
+            "[merge]\n\tff = only\n",
+            "[merge]\n\tverifySignatures = true\n",
+            "[core]\n\tautocrlf = true\n",
+            "[core]\n\tautocrlf = input\n",
+        ] {
+            let f = setup();
+            record_base_at_commit(&f, "a", "1\r\n2\n3\n4\n5\n");
+            f.live(".config/app/a", "1\r\nmine\n3\n4\n5\n");
+            commit_snapshot(&f, "a", "1\r\n2\n3\n4\ntheirs\n");
+            // A tool that says it's done, as git's mergetool does with nothing to merge.
+            let tool = MergeTool::Command("true".into());
+
+            let ctx = ctx_with_git_config(&f, settings);
+            let merged = ctx.merge("base/.config/app/a", &tool).unwrap().unwrap();
+
+            assert_eq!(
+                String::from_utf8(merged.content).unwrap(),
+                "1\r\nmine\n3\n4\ntheirs\n",
+                "{settings}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_merge_git_refuses_for_another_reason_is_an_error_and_opens_no_tool() {
+        let f = setup();
+        record_base_at_commit(&f, "a", "base\n");
+        f.live(".config/app/a", "mine\n");
+        commit_snapshot(&f, "a", "theirs\n");
+        let trace = f.dir.path().join("tool-ran");
+        // A git whose merge fails before it starts.
+        let wrapper = f.dir.path().join("failing-git");
+        let script = "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = merge ] && { echo no merge today >&2; exit 1; }; done\nexec git \"$@\"\n";
+        write_script(&wrapper, script);
+        let env = crate::Env {
+            git: wrapper,
+            ..f.env.clone()
+        };
+        let ctx = Context::load(env).unwrap();
+
+        for tool in [
+            MergeTool::Command(format!("touch '{}'", trace.display())),
+            MergeTool::GitOnly,
+        ] {
+            let err = ctx.merge("base/.config/app/a", &tool).unwrap_err();
+
+            assert!(
+                matches!(&err, Error::Git { stderr, .. } if stderr.contains("no merge today")),
+                "{err:?}"
+            );
+        }
+        assert!(!trace.exists(), "no tool ran");
+    }
+
+    #[test]
+    fn an_empty_file_here_merges_on_first_sync() {
+        let f = setup();
+        f.live(".config/app/a", "");
+        commit_snapshot(&f, "a", "theirs\n");
+
+        let merged = ctx(&f)
+            .merge("base/.config/app/a", &MergeTool::GitOnly)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(merged.content, b"theirs\n");
+    }
+
+    // Git leaves out what the file itself ignores, and reads the other name as an option.
+    #[test]
+    fn a_gitignore_that_ignores_itself_and_a_name_with_a_dash_merge() {
+        for name in [".gitignore", "-x"] {
+            let f = setup();
+            record_base_at_commit(&f, name, "*\n1\n2\n3\n");
+            f.live(&format!(".config/app/{name}"), "*\nmine\n2\n3\n");
+            commit_snapshot(&f, name, "*\n1\n2\ntheirs\n");
+
+            let merged = ctx(&f)
+                .merge(&format!("base/.config/app/{name}"), &MergeTool::GitOnly)
+                .unwrap()
+                .unwrap();
+
+            let merged = String::from_utf8(merged.content).unwrap();
+            assert_eq!(merged, "*\nmine\n2\ntheirs\n", "{name}");
+        }
     }
 
     /// Commits `contents` as the snapshot and records it as this machine's base at that commit,
