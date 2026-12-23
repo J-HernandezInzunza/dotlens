@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use dotlens_core::{
-    BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, LeftOutReason,
-    MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView, RestorePlan,
-    RestoreView, Track, UndoView, view,
+    BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, IgnoreItem,
+    LeftOutReason, MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView,
+    RestorePlan, RestoreView, Track, UndoView, view,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -77,7 +77,9 @@ enum Pending {
     Choices {
         plan: CapturePlan,
         /// Files chosen to track and to ignore.
-        chosen: (usize, usize, usize),
+        chosen: (usize, usize),
+        /// What it stops tracking, for the notice.
+        stopped: Option<String>,
         left_out: Option<String>,
     },
     Push(PushPlan),
@@ -742,6 +744,7 @@ impl<'a> Engine<'a> {
                 self.pending = Some(Pending::Choices {
                     plan: planned.plan,
                     chosen: write.chosen,
+                    stopped: stopped(&planned.view.untracks),
                     left_out: left_out(&planned.view),
                 });
                 Ok(Planned::Choices {
@@ -831,10 +834,11 @@ impl<'a> Engine<'a> {
             Pending::Choices {
                 plan,
                 chosen,
+                stopped,
                 left_out,
             } => self.ctx.apply_capture(plan).map(|outcome| Notice {
                 kind: NoticeKind::Done,
-                text: saved(chosen, outcome.captured.len()),
+                text: saved(chosen, stopped, outcome.captured.len()),
                 warning: left_out,
             }),
             Pending::Push(plan) => self.ctx.push(&plan).map(|()| Notice {
@@ -879,7 +883,7 @@ impl<'a> Engine<'a> {
 
 /// What saving choices did: "Tracked and captured 3 files, ignoring 2 on every machine.",
 /// "Tracked 2 files; they wait in Capture."
-fn saved((tracked, ignored, stopped): (usize, usize, usize), captured: usize) -> String {
+fn saved((tracked, ignored): (usize, usize), stopped: Option<String>, captured: usize) -> String {
     let mut parts = Vec::new();
     if tracked > 0 {
         let files = count(tracked, "file");
@@ -895,19 +899,27 @@ fn saved((tracked, ignored, stopped): (usize, usize, usize), captured: usize) ->
     if ignored > 0 {
         parts.push(format!("ignoring {ignored} on every machine"));
     }
-    if stopped > 0 {
-        let entries = if stopped == 1 {
-            "1 entry".to_string()
-        } else {
-            format!("{stopped} entries")
-        };
-        parts.push(format!("stopped tracking {entries}"));
+    if let Some(stopped) = stopped {
+        parts.push(format!("stopped tracking {stopped}"));
     }
     let text = parts.join(", ");
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
         None => "Saved.".into(),
+    }
+}
+
+/// What a save stops tracking, as its notice says it: the path when it's one, else how many files
+/// leave the data repo.
+fn stopped(stops: &[IgnoreItem]) -> Option<String> {
+    let files: usize = stops.iter().map(|stop| stop.removed.len()).sum();
+    match stops {
+        [] => None,
+        [one] => Some(one.path.to_string()),
+        // Nothing in them was captured yet.
+        several if files == 0 => Some(count(several.len(), "path")),
+        _ => Some(count(files, "file")),
     }
 }
 

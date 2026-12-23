@@ -95,6 +95,14 @@ pub(crate) fn capture(
     }
     if !view.left_out.is_empty() {
         lines.extend(left_out(p, "Left out:", &view.left_out, repo));
+        // A box is a poor place to copy from, and a narrow one cuts the fingerprint.
+        let secret = |entry: &LeftOutEntry| matches!(entry.reason, LeftOutReason::Secrets { .. });
+        if view.left_out.iter().any(secret) {
+            lines.push(prose(Line::styled(
+                "dotlens capture prints these lines too, to copy them.",
+                fg(p.muted),
+            )));
+        }
     }
     if kind == CaptureKind::KeepMine && !view.items.is_empty() {
         lines.push(prose(Line::styled(
@@ -376,7 +384,7 @@ fn track_warning(warning: &TrackWarning) -> String {
             path,
             holds,
             safe_setup,
-        } => format!("{path} holds {holds}; {safe_setup}."),
+        } => format!("{path} can hold {holds}; {safe_setup}."),
         TrackWarning::LinkOutsideHome { path, target } => format!(
             "{path} links to {target}, outside home; it may not mean the same on another machine."
         ),

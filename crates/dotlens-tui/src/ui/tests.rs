@@ -1052,3 +1052,58 @@ fn what_cant_be_compared_above_the_tracked_files() {
     app.focus = crate::app::Panel::Tracked;
     insta::assert_snapshot!(screen(&app, 100, 30).backend());
 }
+
+/// The bottom border of the dialog, as text.
+fn dialog_footer(plan: crate::dialog::Plan, width: u16) -> String {
+    let mut app = App::new(fixture::scenario(), Theme::Dark);
+    app.dialog = Some(crate::dialog::Dialog::Plan(plan));
+    let terminal = screen(&app, width, 30);
+    let cells = &terminal.backend().buffer().content;
+    let rows = cells.chunks(width as usize);
+    rows.map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .find(|row| row.contains("esc cancel"))
+        .expect("the way out always shows")
+}
+
+#[test]
+fn a_long_confirm_label_is_cut_before_the_way_out_is() {
+    use crate::dialog::Confirm;
+    let label = "keep mini's · removes 1 from the data repo";
+    let plan = |label: &str| fixture::plan(Some(Confirm::apply(label.into(), true)));
+
+    assert!(dialog_footer(plan(label), 100).contains(&format!("enter {label} · esc cancel ╯")));
+    let narrow = dialog_footer(plan(label), 64);
+    assert!(narrow.contains("╰"), "{narrow}");
+    assert!(
+        narrow.contains("enter keep mini's · removes 1 "),
+        "{narrow}"
+    );
+    assert!(narrow.contains("… · esc cancel ╯"), "{narrow}");
+}
+
+#[test]
+fn the_lines_that_allow_a_secret_say_where_to_copy_them_from() {
+    let held = fixture::scenario().held.into_values().next().unwrap();
+    let app = App::new(fixture::scenario(), Theme::Dark);
+    let view = dotlens_core::CaptureView {
+        items: Vec::new(),
+        left_out: vec![held],
+        ignores: Vec::new(),
+        untracks: Vec::new(),
+        manifest: None,
+        message: String::new(),
+    };
+    let plan = crate::plans::capture(
+        &app.palette,
+        &view,
+        crate::plans::CaptureKind::Capture,
+        "mini",
+        "~/dotfiles",
+    );
+    let text: Vec<String> = plan.lines.iter().map(|line| format!("{line:?}")).collect();
+    let last = text.last().unwrap();
+    assert!(
+        last.contains("dotlens capture prints these lines too, to copy them."),
+        "{last}"
+    );
+}

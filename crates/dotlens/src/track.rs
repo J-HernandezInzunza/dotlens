@@ -180,7 +180,7 @@ pub(crate) fn print_tracked(
                 path,
                 holds,
                 safe_setup,
-            } => writeln!(out, "Warning: {path} holds {holds}; {safe_setup}.")?,
+            } => writeln!(out, "Warning: {path} can hold {holds}; {safe_setup}.")?,
             TrackWarning::LinkOutsideHome { path, target } => writeln!(
                 out,
                 "Warning: {path} links to {target}, outside home; it may not mean the same on another machine."

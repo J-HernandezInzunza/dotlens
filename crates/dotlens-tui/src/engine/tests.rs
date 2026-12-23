@@ -614,19 +614,41 @@ fn undoing_a_merge_says_this_machine_will_differ_from_the_repo() {
 fn the_save_notice_counts_files_captured_not_choices() {
     // One folder chosen to track, holding two files, and one file ignored.
     assert_eq!(
-        super::saved((1, 1, 0), 2),
+        super::saved((1, 1), None, 2),
         "Tracked and captured 2 files, ignoring 1 on every machine."
     );
     assert_eq!(
-        super::saved((2, 0, 0), 0),
+        super::saved((2, 0), None, 0),
         "Tracked 2 files; they wait in Capture."
     );
-    // Stopping tracking alone used to read "✓ ."
-    assert_eq!(super::saved((0, 0, 1), 0), "Stopped tracking 1 entry.");
     assert_eq!(
-        super::saved((1, 0, 2), 1),
-        "Tracked and captured 1 file, stopped tracking 2 entries."
+        super::saved((1, 0), Some("~/.zshrc".into()), 1),
+        "Tracked and captured 1 file, stopped tracking ~/.zshrc."
     );
+}
+
+#[test]
+fn stopping_names_the_path_or_counts_the_files_of_several() {
+    let stop = |path: &str, files: usize| dotlens_core::IgnoreItem {
+        path: crate::fixture::path(path),
+        removed: (0..files).map(|k| format!("base/x{k}")).collect(),
+    };
+    let said = |stops: &[dotlens_core::IgnoreItem]| super::stopped(stops);
+
+    assert_eq!(said(&[]), None);
+    let one = said(&[stop("~/.config/app", 4)]);
+    assert_eq!(
+        super::saved((0, 0), one, 0),
+        "Stopped tracking ~/.config/app."
+    );
+    let several = said(&[stop("~/.config/app", 4), stop("~/.zshrc", 1)]);
+    assert_eq!(
+        super::saved((0, 0), several, 0),
+        "Stopped tracking 5 files."
+    );
+    // Folders with nothing captured yet.
+    let empty = said(&[stop("~/.a", 0), stop("~/.b", 0)]);
+    assert_eq!(super::saved((0, 0), empty, 0), "Stopped tracking 2 paths.");
 }
 
 #[test]
