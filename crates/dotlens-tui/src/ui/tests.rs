@@ -114,12 +114,12 @@ fn two_paths_cut_to_the_same_name_show_what_tells_them_apart() {
     let mut rows = app.data.overview.capture[..1].to_vec();
     rows.push(rows[0].clone());
     rows[0].file.path = fixture::path("~/.pi/profiles/personal/settings.json");
-    rows[1].file.path = fixture::path("~/.pi/profiles/workstand/settings.json");
+    rows[1].file.path = fixture::path("~/.pi/profiles/freelance/settings.json");
     app.data.overview.capture = rows;
     let terminal = screen(&app, 80, 24);
     let shown = |y| -> String { text_row(&terminal, y).chars().take(33).collect() };
     assert!(shown(2).contains("…sonal/settings.json"), "{}", shown(2));
-    assert!(shown(3).contains("…stand/settings.json"), "{}", shown(3));
+    assert!(shown(3).contains("…lance/settings.json"), "{}", shown(3));
 
     // With room for the folder, it shows whole.
     let terminal = screen(&app, 100, 24);
