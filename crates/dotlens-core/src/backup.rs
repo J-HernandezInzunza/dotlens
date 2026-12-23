@@ -211,6 +211,7 @@ impl Context {
         let folder = backups_dir(&self.env).join(id);
         let backup = read_one(&folder)?.ok_or_else(|| Error::BackupNotFound(id.to_string()))?;
         let undo = self.to_undo(&backup)?;
+        self.check_no_links(undo.iter().map(|entry| &entry.path))?;
 
         // Check every copy before writing any of them.
         let mut copies = Vec::new();
@@ -744,5 +745,55 @@ target = "~/.config/app"
         ctx.undo_restore(&id).unwrap();
 
         assert_eq!(f.status(), before);
+    }
+
+    // The usual Stow move: the folder goes elsewhere and a link takes its place, so the files
+    // still read the same through it.
+    #[test]
+    fn a_folder_linked_since_is_never_written_through() {
+        for write in ["apply", "undo", "merge"] {
+            let f = match write {
+                "merge" => both_changed("1\n2\n3\n", "mine\n2\n3\n", "1\n2\ntheirs\n"),
+                _ => Fixture::new(MANIFEST, &["base"]),
+            };
+            if write != "merge" {
+                f.snapshot(A, "theirs")
+                    .base(A, Some("mine"))
+                    .live(".config/app/a", "mine");
+            }
+            let mut ctx = ctx(&f);
+            let pick = Pick {
+                repo_path: A.into(),
+                action: Action::Restore,
+            };
+            let move_and_link = || {
+                let (app, moved) = (f.env.home.join(".config/app"), f.env.home.join("moved"));
+                fs::rename(&app, &moved).unwrap();
+                symlink(&moved, &app).unwrap();
+                fs::read_to_string(moved.join("a")).unwrap()
+            };
+
+            let (before, refused) = match write {
+                "apply" => {
+                    let plan = ctx.plan_restore(&[pick]).unwrap();
+                    (move_and_link(), ctx.apply_restore(plan).map(|_| ()))
+                }
+                "undo" => {
+                    let plan = ctx.plan_restore(&[pick]).unwrap();
+                    let id = ctx.apply_restore(plan).unwrap().backup.unwrap();
+                    (move_and_link(), ctx.undo_restore(&id).map(|_| ()))
+                }
+                _ => {
+                    let plan = ctx.plan_merge(&[merged(&f, "exit 1")]).unwrap();
+                    (move_and_link(), ctx.apply_merge(plan).map(|_| ()))
+                }
+            };
+
+            assert!(
+                matches!(&refused, Err(Error::LinkedFolder(path)) if path.relative() == ".config/app"),
+                "{write}: {refused:?}"
+            );
+            assert_eq!(f.read_live("moved/a"), Some(before), "{write}");
+        }
     }
 }

@@ -11,7 +11,7 @@ use crate::git::RepoState;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
-use crate::scan::{Issue, ItemKind, scan, sha256_hex};
+use crate::scan::{Issue, Item, ItemKind, scan, sha256_hex};
 use crate::state::{RepoId, StateLock, SyncState};
 use crate::{Env, Error, Result, git};
 
@@ -183,6 +183,22 @@ impl Context {
         git::head(&self.env, &self.repo)
     }
 
+    /// Refuses if a folder dotlens tracks is a link here, at or above one of `paths`: writing
+    /// there would change the files where the link goes.
+    pub(crate) fn check_no_links<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a HomePath>,
+    ) -> Result<()> {
+        for path in paths {
+            let entry = self.entry_containing(path);
+            let link = entry.and_then(|entry| link_above(&self.env.home, &entry.target, path));
+            if let Some(link) = link {
+                return Err(Error::LinkedFolder(link));
+            }
+        }
+        Ok(())
+    }
+
     /// Refuses while the repo is mid-merge, mid-rebase or detached, or if any of `paths` has
     /// uncommitted changes, untracked files included.
     pub(crate) fn check_repo_ready(&self, paths: &[&str]) -> Result<()> {
@@ -213,7 +229,7 @@ impl Context {
             let snapshot = scan(entry, &snapshot_root)?;
             // Unreadable isn't missing: a path at or under one either side couldn't read gets no
             // state, so nothing offers to delete or restore it.
-            let unreadable: Vec<PathBuf> = live
+            let mut unreadable: Vec<PathBuf> = live
                 .issues
                 .iter()
                 .filter_map(|issue| issue.path().strip_prefix(&self.env.home).ok())
@@ -225,6 +241,26 @@ impl Context {
                 )
                 .map(PathBuf::from)
                 .collect();
+            // Nor does a path below a folder that's a link here: the scan doesn't follow it, so
+            // its files would read as deleted, and writing them would land where the link goes.
+            for item in &snapshot.items {
+                let by_path = |here: &Item| here.path.relative().cmp(item.path.relative());
+                if live.items.binary_search_by(by_path).is_ok() {
+                    continue;
+                }
+                if unreadable
+                    .iter()
+                    .any(|path| Path::new(item.path.relative()).starts_with(path))
+                {
+                    continue;
+                }
+                if let Some(link) = link_above(&self.env.home, &entry.target, &item.path) {
+                    status
+                        .issues
+                        .push(Issue::LinkedFolder(link.under(&self.env.home)));
+                    unreadable.push(PathBuf::from(link.relative()));
+                }
+            }
             status.issues.extend(live.issues);
             status.issues.extend(snapshot.issues);
             // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
@@ -316,6 +352,15 @@ struct Sides {
     snapshot: Option<FileState>,
 }
 
+/// The outermost link among the folders from `target` down to `path`, `path` itself left out.
+/// Links above `target` are how the person laid out their home, so they're followed.
+fn link_above(home: &Path, target: &HomePath, path: &HomePath) -> Option<HomePath> {
+    std::iter::successors(path.parent(), HomePath::parent)
+        .take_while(|folder| folder == target || target.contains(folder))
+        .filter(|folder| folder.under(home).is_symlink())
+        .last()
+}
+
 fn repo_path(entry: &Entry, path: &HomePath) -> String {
     format!("{}/{}", entry.profile, path.relative())
 }
@@ -324,7 +369,7 @@ fn repo_path(entry: &Entry, path: &HomePath) -> String {
 pub(crate) mod tests {
     use std::ffi::OsString;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
@@ -675,6 +720,55 @@ target = "~/.gitconfig"
         let paths: Vec<_> = status.files.iter().map(|f| f.path.relative()).collect();
         assert_eq!(paths, [".config/app/ok"]);
         assert_eq!(status.issues.len(), 2, "{:?}", status.issues);
+    }
+
+    // Read as deleted here, a plain capture would delete the folder on every machine; read as not
+    // here yet, an apply would write into the folder the link goes to.
+    #[test]
+    fn a_folder_replaced_by_a_link_is_one_issue_and_its_files_get_no_state() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live("stow/themes/synced", "x")
+            .live(".config/app/ok", "C");
+        symlink(
+            f.env.home.join("stow/themes"),
+            f.env.home.join(".config/app/themes"),
+        )
+        .unwrap();
+        f.snapshot("base/.config/app/themes/synced", "x")
+            .base("base/.config/app/themes/synced", Some("x"))
+            .snapshot("base/.config/app/themes/deep/new", "from laptop");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        let paths: Vec<_> = status.files.iter().map(|f| f.path.relative()).collect();
+        assert_eq!(paths, [".config/app/ok"]);
+        assert!(
+            matches!(&status.issues[..], [Issue::LinkedFolder(path)] if *path == f.env.home.join(".config/app/themes")),
+            "{:?}",
+            status.issues
+        );
+    }
+
+    #[test]
+    fn a_tracked_folder_can_be_reached_through_a_link_but_not_be_one() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "A")
+            .snapshot("base/.config/app/a", "A")
+            .base("base/.config/app/a", Some("A"));
+        let (config, moved) = (f.env.home.join(".config"), f.env.home.join("moved"));
+        fs::rename(&config, &moved).unwrap();
+        symlink(&moved, &config).unwrap();
+        let clean = State::Clean { record_base: false };
+        assert_eq!(f.status()[".config/app/a"], clean);
+
+        fs::remove_file(&config).unwrap();
+        fs::rename(&moved, &config).unwrap();
+        fs::rename(config.join("app"), &moved).unwrap();
+        symlink(&moved, config.join("app")).unwrap();
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+        assert!(status.files.is_empty(), "{:?}", status.files);
+        assert!(matches!(status.issues[..], [Issue::LinkedFolder(_)]));
     }
 
     // Uncommitted content in the data repo is half-written (a hand edit, a conflicted pull, a
