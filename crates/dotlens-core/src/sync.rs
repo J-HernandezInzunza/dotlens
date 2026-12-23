@@ -337,6 +337,8 @@ impl Context {
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
+                // What git calls binary too, or marks `-diff`: it would only say they differ.
+                "--text",
                 "--no-prefix",
                 "--unified=0",
                 "--diff-merges=first-parent",
@@ -354,6 +356,8 @@ impl Context {
                 path = None;
             } else if in_header {
                 if let Some(new_path) = line.strip_prefix("+++ ") {
+                    // Git ends the line with a tab when the path holds a space.
+                    let new_path = new_path.strip_suffix('\t').unwrap_or(new_path);
                     // A deleted file's new side is /dev/null; it adds nothing.
                     path = (new_path != "/dev/null").then_some(new_path);
                 } else if line.starts_with("@@") {
@@ -586,6 +590,50 @@ mod tests {
         let hub_before = git(&hub, &["rev-parse", "main"]);
         assert!(matches!(ctx.push(&plan), Err(Error::SecretsInOutgoing(1))));
         assert_eq!(git(&hub, &["rev-parse", "main"]), hub_before);
+    }
+
+    // VS Code keeps its settings under `Library/Application Support`.
+    #[test]
+    fn an_allowed_secret_in_a_path_with_a_space_doesnt_block() {
+        let (fx, _hub) = with_hub();
+        let path = "base/Application Support/settings.json";
+        let line = format!("token = {}", token());
+        commit_file(&fx.repo, path, &line, "Capture");
+        let plan = Context::load(fx.env.clone()).unwrap().plan_push().unwrap();
+        assert_eq!(plan.findings()[0].path, path);
+
+        let finding = &plan.findings()[0].finding;
+        let allow = format!(
+            "{MANIFEST}[[secrets.allow]]\nfile = \"{path}\"\nrule = \"{}\"\nfingerprint = \"{}\"\n",
+            finding.rule, finding.fingerprint
+        );
+        commit_file(&fx.repo, "dotlens.toml", &allow, "Allow it");
+
+        let plan = Context::load(fx.env.clone()).unwrap().plan_push().unwrap();
+        assert_eq!(plan.findings(), []);
+    }
+
+    #[test]
+    fn a_secret_in_a_file_git_shows_as_binary_blocks() {
+        let (fx, _hub) = with_hub();
+        let secret = format!("token = {}\n", token());
+        commit_file(
+            &fx.repo,
+            "base/.gitattributes",
+            "*.json -diff\n",
+            "Attributes",
+        );
+        commit_file(&fx.repo, "base/a.json", &secret, "Marked");
+        commit_file(&fx.repo, "base/b.plist", &format!("\0\n{secret}"), "Binary");
+
+        let plan = Context::load(fx.env.clone()).unwrap().plan_push().unwrap();
+
+        let found: Vec<(&str, usize)> = plan
+            .findings()
+            .iter()
+            .map(|f| (f.path.as_str(), f.finding.line))
+            .collect();
+        assert_eq!(found, [("base/a.json", 1), ("base/b.plist", 2)]);
     }
 
     #[test]
