@@ -46,8 +46,10 @@ impl Context {
         let git =
             |args: &[&str], input: &[u8]| git::run_input(&self.env, &self.repo, args, &vars, input);
 
+        let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
+        let names = git::stored_names(&self.env, &self.repo, &paths)?;
         git(&["read-tree", "HEAD"], &[])?;
-        let entries = self.store_blobs(changes, scratch.path())?;
+        let entries = self.store_blobs(changes, &names, scratch.path())?;
         git(
             &["update-index", "-z", "--index-info"],
             entries.concat().as_bytes(),
@@ -70,7 +72,6 @@ impl Context {
             }
         }
         // The real index still has the old entries for these paths; bring them up to HEAD.
-        let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
         let reset = [
             "--literal-pathspecs",
             "reset",
@@ -83,7 +84,7 @@ impl Context {
             &self.repo,
             &reset,
             &[],
-            paths.join("\0").as_bytes(),
+            names.join("\0").as_bytes(),
         )?;
         Ok(commit)
     }
@@ -119,8 +120,13 @@ impl Context {
     }
 
     /// Stores every new content as a blob, through files in `scratch`, and returns each change's
-    /// line for `update-index --index-info`. Mode 0 removes a path.
-    fn store_blobs(&self, changes: &[(&str, Change)], scratch: &Path) -> Result<Vec<String>> {
+    /// line for `update-index --index-info`, under its name in `names`. Mode 0 removes a path.
+    fn store_blobs(
+        &self,
+        changes: &[(&str, Change)],
+        names: &[String],
+        scratch: &Path,
+    ) -> Result<Vec<String>> {
         let mut blobs = Vec::new();
         let mut modes = Vec::new();
         for (i, (_, change)) in changes.iter().enumerate() {
@@ -151,15 +157,15 @@ impl Context {
         // As long as the repo's own ids: SHA-256 ones are longer.
         let no_id = "0".repeat(self.head()?.len());
         let mut ids = output.lines();
-        changes
+        names
             .iter()
             .zip(modes)
-            .map(|((path, _), mode)| match mode {
+            .map(|(name, mode)| match mode {
                 Some(mode) => {
                     let id = ids.next().ok_or_else(|| Error::GitOutput(output.clone()))?;
-                    Ok(format!("{mode} {id}\t{path}\0"))
+                    Ok(format!("{mode} {id}\t{name}\0"))
                 }
-                None => Ok(format!("0 {no_id}\t{path}\0")),
+                None => Ok(format!("0 {no_id}\t{name}\0")),
             })
             .collect()
     }
@@ -314,6 +320,26 @@ target = "~/.config/app"
             let metadata = fs::metadata(f.repo.join(path)).unwrap();
             assert_eq!(metadata.permissions().mode() & 0o777, mode, "{path}");
         }
+    }
+
+    // macOS apps often write é as two characters; git on a Mac stores it as one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_name_with_accents_is_committed_the_way_git_spells_it() {
+        let f = setup();
+        let (decomposed, stored) = ("base/cafe\u{301}", "base/caf\u{e9}");
+        f.snapshot(decomposed, "old");
+        assert_eq!(committed(&f), [row(stored, "100644", "old")]);
+
+        commit(&f, &[(decomposed, &file("new"))]).unwrap();
+
+        assert_eq!(committed(&f), [row(stored, "100644", "new")]);
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+
+        commit(&f, &[(decomposed, &Content::Absent)]).unwrap();
+
+        assert_eq!(committed(&f), []);
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
     }
 
     #[test]
