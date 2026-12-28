@@ -4,7 +4,7 @@
 #
 #   sh demos/record.sh                 every demo, into target/demos/
 #   sh demos/record.sh intro tour      just these
-#   sh demos/record.sh -o assets intro the README's copy
+#   sh demos/record.sh -o <dir> intro  into another folder
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$ROOT/target/demos"

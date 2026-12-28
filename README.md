@@ -1,4 +1,4 @@
-# dotlens
+# <img src="assets/icon.svg" alt="" width="36" height="36" align="top"> dotlens
 
 Your dotfiles, in plain sight.
 
@@ -13,7 +13,10 @@ caches and known secret files, and backs up whatever it replaces on your machine
 ordinary files, under their own names, in a git repo you own. There's no template language to learn
 and no symlinks to manage.
 
-![A change to ~/.gitconfig captured and pushed on mini, then pulled and applied on laptop](assets/intro.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/overview-dark.png">
+  <img alt="dotlens on a machine named mini. Four panels: two files to capture, Claude Code's settings.json to apply because it changed on laptop, a .zshrc in conflict because it changed on both machines, and all four tracked files. Beside them, the selected .gitconfig's diff: two added lines that turn on pull.rebase." src="assets/overview-light.png">
+</picture>
 
 - **It offers what's worth sharing.** Setup suggests the config it recognizes, such as your shell,
   git, VS Code and Claude Code settings. For those apps it takes the settings and leaves the caches
@@ -38,7 +41,10 @@ tests on Linux, but per-OS paths (VS Code's settings folder, say) come later.
 
 ## The full-screen view
 
-![Capture a change with a new file, push them past laptop's newer commit, apply laptop's change and merge a file both machines changed](assets/tour.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/merge-dark.png">
+  <img alt="The plan for merging a .zshrc that mini and laptop both changed, before anything is written: mini's file gets laptop's pager, laptop's version gets mini's editor, and the result is captured in one commit. Enter writes it, esc cancels." src="assets/merge-light.png">
+</picture>
 
 Run `dotlens` with no arguments, on a machine that's set up, to open it. Three panels hold what
 needs you, a fourth everything you track, and the selected file's diff sits beside them:

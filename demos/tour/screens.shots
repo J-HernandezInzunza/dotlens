@@ -1,0 +1,25 @@
+# The tour's stops: what's waiting, a capture's plan, a conflict, its merge, and everything in sync.
+Type "p"
+Wait+Screen /Pulled 1 commit/
+Type "1"
+Down
+Shot overview
+Type "c"
+Wait+Screen /One commit:/
+Shot capture
+Enter
+Wait+Screen /Captured/
+Type "2"
+Sleep 500ms
+Type "a"
+Wait+Screen /enter apply/
+Enter
+Wait+Screen /Applied 1 file/
+Type "3"
+Shot conflict
+Type "m"
+Wait+Screen /One commit:/
+Shot merge
+Enter
+Wait+Screen /Merged/
+Shot done
