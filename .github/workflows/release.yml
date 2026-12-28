@@ -56,10 +56,13 @@ jobs:
             os: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: other people's actions run while we build, and a tag can be pointed at other code.
+      # To update, take a commit from its master branch (others get deleted).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked -p dotlens --target ${{ matrix.target }}
