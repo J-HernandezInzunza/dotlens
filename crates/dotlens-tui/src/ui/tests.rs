@@ -668,6 +668,32 @@ fn the_selected_row_is_drawn_in_reverse_with_the_terminals_own_colors() {
 }
 
 #[test]
+fn the_name_in_the_header_is_the_accent_in_reverse() {
+    use ratatui::style::{Color, Modifier};
+    for (theme, accent) in [
+        (Theme::Dark, Color::LightGreen),
+        (Theme::Light, Color::Green),
+    ] {
+        let app = App::new(fixture::scenario(), theme);
+        // The header's tight form, then its full one.
+        for width in [100, 160] {
+            let terminal = screen(&app, width, 30);
+            let cell = &terminal.backend().buffer()[(1, 0)];
+            assert_eq!(cell.symbol(), "d");
+            assert!(
+                cell.modifier.contains(Modifier::REVERSED),
+                "{theme:?} {width}: {cell:?}"
+            );
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (accent, Color::Reset),
+                "{theme:?} {width}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_capped_search_says_where_it_stopped() {
     let mut app = filtered("s");
     let tree = app.tree.as_mut().unwrap();
