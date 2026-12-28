@@ -6,3 +6,7 @@
 *.pending-snap
 
 .DS_Store
+
+# Personal notes and agent instructions, kept out of the repo
+/local/
+CLAUDE.local.md
