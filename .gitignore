@@ -7,6 +7,29 @@
 
 .DS_Store
 
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Release files built by hand
+/dist/
+dotlens-*.tar.gz*
+
+# Left by git merges, coverage and profiling tools
+*.orig
+*.rej
+*.profraw
+lcov.info
+
+# Editors and agents
+.vscode/
+.idea/
+*.swp
+*~
+/.claude/
+
 # Personal notes and agent instructions, kept out of the repo
 /local/
 CLAUDE.local.md
