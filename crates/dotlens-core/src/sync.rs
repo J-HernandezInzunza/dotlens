@@ -189,6 +189,8 @@ impl Context {
             .upstream_remote(&branch)?
             .ok_or_else(|| Error::NoUpstream(branch.clone()))?;
         git::run(&self.env, &self.repo, &["fetch", "-q", &remote])?;
+        // Before the repo moves, for a match made since the last pull; after it, for a new one.
+        self.record_matches(&lock)?;
         let counts = git::run(
             &self.env,
             &self.repo,
@@ -223,8 +225,8 @@ impl Context {
             git::run(&self.env, &self.repo, &["rebase", "--abort"])?;
             return Err(Error::RebaseConflict(files));
         }
-        drop(lock);
         self.refresh()?;
+        self.record_matches(&lock)?;
         Ok(PullOutcome { commits })
     }
 
@@ -440,7 +442,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::context::tests::Fixture;
+    use crate::compare::State;
+    use crate::context::tests::{Fixture, chmod};
     use crate::git::tests::git;
 
     const MANIFEST: &str =
@@ -951,6 +954,158 @@ mod tests {
             std::fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
             "mine\n"
         );
+    }
+
+    const ZSHRC: &str = "base/.zshrc";
+    const HERE: State = State::ChangedHere { mode_only: false };
+    const THERE: State = State::ChangedThere { mode_only: false };
+
+    /// `~/.zshrc` last synced as "old" here and on a second machine, whose clone comes too.
+    fn both_synced() -> (Fixture, PathBuf, Context) {
+        let (fx, hub) = with_hub();
+        fx.snapshot(ZSHRC, "old\n").live(".zshrc", "old\n");
+        fx.base(ZSHRC, Some("old\n"));
+        let ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        (fx, other, ctx)
+    }
+
+    fn push_from(other: &Path, contents: &str) {
+        commit_file(other, ZSHRC, contents, "Capture\n\nMachine: laptop");
+        git(other, &["push", "-q"]);
+    }
+
+    #[test]
+    fn after_a_pull_that_matches_this_machines_own_edit_the_next_change_has_one_side() {
+        for (here, there, expected) in [
+            (Some("newer\n"), None, HERE),
+            (None, Some("newer\n"), THERE),
+            (None, Some("old\n"), THERE),
+        ] {
+            let (fx, other, mut ctx) = both_synced();
+            fx.live(".zshrc", "same\n");
+            push_from(&other, "same\n");
+            ctx.pull().unwrap();
+
+            if let Some(contents) = here {
+                fx.live(".zshrc", contents);
+            }
+            if let Some(contents) = there {
+                push_from(&other, contents);
+                ctx.pull().unwrap();
+            }
+
+            assert_eq!(fx.status()[".zshrc"], expected, "{here:?} {there:?}");
+        }
+    }
+
+    // Edited here to match only after the pull: the next pull is the last to see them agree.
+    #[test]
+    fn a_match_made_between_pulls_is_recorded_before_the_repo_moves() {
+        let (fx, other, mut ctx) = both_synced();
+        push_from(&other, "same\n");
+        ctx.pull().unwrap();
+        fx.live(".zshrc", "same\n");
+        push_from(&other, "newer\n");
+
+        ctx.pull().unwrap();
+
+        assert_eq!(fx.status()[".zshrc"], THERE);
+    }
+
+    // The commits came in without a record: a pull with git, or one that stopped right after.
+    #[test]
+    fn a_pull_with_nothing_new_records_a_match_too() {
+        let (fx, other, mut ctx) = both_synced();
+        fx.live(".zshrc", "same\n");
+        push_from(&other, "same\n");
+        git(&fx.repo, &["pull", "-q", "--ff-only"]);
+
+        assert!(ctx.pull().unwrap().commits.is_empty());
+
+        fx.live(".zshrc", "newer\n");
+        assert_eq!(fx.status()[".zshrc"], HERE);
+    }
+
+    #[test]
+    fn a_pull_rebase_records_a_match() {
+        let (fx, other, mut ctx) = both_synced();
+        fx.live(".zshrc", "same\n");
+        push_from(&other, "same\n");
+        commit_file(&fx.repo, "base/.gitconfig", "mine\n", "mine");
+
+        ctx.pull_rebase().unwrap();
+
+        fx.live(".zshrc", "newer\n");
+        assert_eq!(fx.status()[".zshrc"], HERE);
+    }
+
+    #[test]
+    fn a_file_made_the_same_on_both_is_recorded_by_the_pull() {
+        let (fx, hub) = with_hub();
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        fx.live(".zshrc", "same\n");
+        push_from(&other, "same\n");
+
+        ctx.pull().unwrap();
+
+        fx.live(".zshrc", "newer\n");
+        assert_eq!(fx.status()[".zshrc"], HERE);
+    }
+
+    #[test]
+    fn a_file_deleted_on_both_then_made_again_there_is_no_conflict() {
+        let (fx, other, mut ctx) = both_synced();
+        std::fs::remove_file(fx.env.home.join(".zshrc")).unwrap();
+        git(&other, &["rm", "-q", ZSHRC]);
+        git(&other, &["commit", "-q", "-m", "Capture"]);
+        git(&other, &["push", "-q"]);
+        ctx.pull().unwrap();
+
+        push_from(&other, "again\n");
+        ctx.pull().unwrap();
+
+        assert_eq!(fx.status()[".zshrc"], THERE);
+    }
+
+    #[test]
+    fn the_same_mode_change_on_both_is_recorded_by_the_pull() {
+        let (fx, other, mut ctx) = both_synced();
+        let live = fx.env.home.join(".zshrc");
+        chmod(&live, 0o755);
+        chmod(&other.join(ZSHRC), 0o755);
+        push_from(&other, "old\n");
+        ctx.pull().unwrap();
+
+        chmod(&live, 0o644);
+
+        assert_eq!(
+            fx.status()[".zshrc"],
+            State::ChangedHere { mode_only: true }
+        );
+    }
+
+    // The compare can't run on a pattern it can't read, and the pull may bring the fix.
+    #[test]
+    fn a_bad_pattern_in_the_manifest_doesnt_stop_the_pull_that_fixes_it() {
+        let (fx, hub) = with_hub();
+        fx.live(".config/app/a", "a\n");
+        let folder = |ignore: &str| {
+            format!(
+                "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\nignore = [\"{ignore}\"]\n"
+            )
+        };
+        commit_file(&fx.repo, "dotlens.toml", &folder("{a"), "bad");
+        let mut ctx = pushed(&fx);
+        assert!(ctx.status().is_err());
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, "dotlens.toml", &folder("b"), "fixed");
+        git(&other, &["push", "-q"]);
+
+        ctx.pull().unwrap();
+
+        assert!(ctx.status().is_ok());
     }
 
     #[test]

@@ -476,6 +476,32 @@ fn two_machines_round_trip_through_the_cli() {
 }
 
 #[test]
+fn an_edit_both_machines_made_then_undone_on_one_is_applied_on_the_other() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export PAGER=less\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+    laptop.live(".zshrc", "export PAGER=most\n");
+    let share = |contents: &str| {
+        mini.live(".zshrc", contents);
+        mini.ok(&["capture", "--yes"]);
+        mini.ok(&["push"]);
+        laptop.ok(&["pull"])
+    };
+    let same = share("export PAGER=most\n");
+    assert!(same.contains("Everything is in sync"), "{same}");
+
+    let undone = share("export PAGER=less\n");
+
+    assert!(undone.contains("~/.zshrc  changed on mini"), "{undone}");
+    laptop.ok(&["apply", "--yes"]);
+    assert_eq!(laptop.read_live(".zshrc").unwrap(), "export PAGER=less\n");
+}
+
+#[test]
 fn keep_live_declines_a_change_from_another_machine() {
     let world = World::new();
     let mini = world.machine("mini");

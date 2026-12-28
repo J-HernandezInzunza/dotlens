@@ -8,6 +8,7 @@ use crate::context::Context;
 use crate::machine::{MachineConfig, MachineName, RepoPath};
 use crate::manifest::{MANIFEST_FILE, Manifest, Profile};
 use crate::paths::ProfileName;
+use crate::state::StateLock;
 use crate::{Env, Error, Result, git};
 
 /// Creates a data repo at `repo` with one profile, commits its manifest, and sets this machine up
@@ -95,8 +96,9 @@ fn check_out(env: &Env, url: &str, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes this machine's config for the data repo at `repo` and loads it. Refuses, writing
-/// nothing, when the profiles aren't in the manifest or overlap.
+/// Writes this machine's config for the data repo at `repo` and loads it, recording the files
+/// here that already match the repo as synced. Refuses, writing nothing, when the profiles aren't
+/// in the manifest or overlap.
 pub fn set_up_machine(
     env: Env,
     repo: &Path,
@@ -116,9 +118,16 @@ pub fn set_up_machine(
     config.check_profiles(&Manifest::load(repo)?, &env)?;
     config.save(&env)?;
     let saved = MachineConfig::path(&env);
-    Context::load(env).inspect_err(|_| {
+    load_and_record(env).inspect_err(|_| {
         let _ = fs::remove_file(saved);
     })
+}
+
+fn load_and_record(env: Env) -> Result<Context> {
+    let mut ctx = Context::load(env)?;
+    let lock = StateLock::acquire(&ctx.env, &ctx.state.repo.root_commit)?;
+    ctx.record_matches(&lock)?;
+    Ok(ctx)
 }
 
 fn refuse_if_set_up(env: &Env) -> Result<()> {
@@ -314,6 +323,34 @@ mod tests {
         assert_eq!(manifest.profiles.len(), 2);
         assert_eq!(ctx.config().profiles, [profile("work")]);
         assert_eq!(ctx.state().machine.name, "laptop");
+    }
+
+    // With no record of the match, the first edit here would read as a conflict.
+    #[test]
+    fn set_up_records_the_files_that_already_match_the_clone() {
+        let h = home();
+        let there = h.dir.path().join("there");
+        crate::git::tests::init_repo(&there);
+        let manifest =
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n";
+        fs::write(there.join(MANIFEST_FILE), manifest).unwrap();
+        fs::create_dir_all(there.join("base")).unwrap();
+        fs::write(there.join("base/.zshrc"), "same\n").unwrap();
+        git(&there, &["add", "-A"]);
+        git(&there, &["commit", "-qm", "files"]);
+        let live = h.env.home.join(".zshrc");
+        fs::write(&live, "same\n").unwrap();
+        let repo = h.env.home.join("dotfiles");
+        clone_repo(&h.env, there.to_str().unwrap(), &repo).unwrap();
+
+        let ctx =
+            set_up_machine(h.env.clone(), &repo, name("laptop"), vec![profile("base")]).unwrap();
+
+        fs::write(&live, "newer\n").unwrap();
+        assert_eq!(
+            ctx.status().unwrap().files[0].state,
+            crate::State::ChangedHere { mode_only: false }
+        );
     }
 
     #[test]

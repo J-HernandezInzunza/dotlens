@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::capture::{adopts, record_adopts};
 use crate::compare::{Base, FileState, State, classify};
 use crate::content::{Content, check_room, read_live};
 use crate::git::RepoState;
@@ -199,6 +200,26 @@ impl Context {
         Ok(())
     }
 
+    /// Records each file this machine and the data repo agree on, and each one gone from both, as
+    /// synced. Without it, an edit made the same on two machines keeps its older base, and the
+    /// next change on either one reads as made on both, or on the wrong one.
+    pub(crate) fn record_matches(&mut self, lock: &StateLock) -> Result<()> {
+        self.state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
+        // A bad pattern in `dotlens.toml`, say: status reports it, and a pull may bring the fix.
+        let Ok(status) = self.status() else {
+            return Ok(());
+        };
+        let mut state = self.state.clone();
+        self.record_gone(&mut state)?;
+        let at = self.env.clock.now();
+        record_adopts(&mut state, &adopts(&status), &self.head()?, at);
+        if state != self.state {
+            state.save(&self.env, lock)?;
+            self.state = state;
+        }
+        Ok(())
+    }
+
     /// `dotlens.toml`'s text, for an edit that starts from `self.manifest`. Refuses when the
     /// file says something else by now: an edit writes whole lists, and would drop the change.
     pub(crate) fn manifest_text(&self) -> Result<String> {
@@ -293,7 +314,7 @@ impl Context {
     }
 
     /// Compares every path under this machine's entries. Reads only; recording a base that
-    /// `Clean { record_base }` asks for is left to the next capture or restore.
+    /// `Clean { record_base }` asks for is left to the next pull, capture or restore.
     pub fn status(&self) -> Result<Status> {
         let mut status = Status::default();
         let entries = self
