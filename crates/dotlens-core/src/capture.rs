@@ -364,13 +364,13 @@ impl Context {
             commit = Some(self.commit_then_write(&plan, &contents, fault)?);
         }
 
-        let at = self.env.clock.now();
         let recorded_at = commit.as_deref().unwrap_or(&txn.head).to_string();
-        for item in &plan.items {
-            let live = item.live.clone();
-            txn.state
-                .record(&item.repo_path, live, &recorded_at, Op::Capture, at);
-        }
+        let own: Vec<_> = plan
+            .items
+            .iter()
+            .map(|item| (item.repo_path.as_str(), item.live.clone()))
+            .collect();
+        self.record_own(&mut txn.state, &own, &recorded_at, Op::Capture);
         // Ignoring means not sharing: the removed snapshots' records go too.
         for repo_path in &removed {
             txn.state.entries.remove(*repo_path);

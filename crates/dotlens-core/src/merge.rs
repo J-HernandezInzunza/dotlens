@@ -262,27 +262,22 @@ impl Context {
             .collect();
         write_contents(&writes, &mut || Ok(()))?;
 
-        let at = self.env.clock.now();
-        for item in &plan.items {
-            match &commit {
-                Some(commit) if captured.contains(&item) => txn.state.record(
-                    &item.repo_path,
-                    Some(item.write.clone()),
-                    commit,
-                    Op::Capture,
-                    at,
-                ),
-                // Not captured: this machine agrees with the snapshot as it was. A result left
-                // out then reads as a change here; one equal to the snapshot, as in sync.
-                _ => txn.state.record(
-                    &item.repo_path,
-                    Some(item.snapshot.clone()),
-                    &txn.head,
-                    Op::Restore,
-                    at,
-                ),
-            }
+        // Not captured: this machine agrees with the snapshot as it was. A result left out then
+        // reads as a change here; one equal to the snapshot, as in sync.
+        let (taken, kept): (Vec<&MergeItem>, Vec<&MergeItem>) =
+            plan.items.iter().partition(|item| captured.contains(item));
+        if let Some(commit) = &commit {
+            let own: Vec<_> = taken
+                .iter()
+                .map(|item| (item.repo_path.as_str(), Some(item.write.clone())))
+                .collect();
+            self.record_own(&mut txn.state, &own, commit, Op::Capture);
         }
+        let own: Vec<_> = kept
+            .iter()
+            .map(|item| (item.repo_path.as_str(), Some(item.snapshot.clone())))
+            .collect();
+        self.record_own(&mut txn.state, &own, &txn.head, Op::Restore);
         self.finish_recording(txn, &plan.adopt)?;
         backup::prune(&self.env)?;
 
@@ -510,6 +505,27 @@ target = "~/.config/app"
             manifest.contains(&format!("\"{A}\" = \"0600\"")),
             "{manifest}"
         );
+        assert_eq!(state_of(&f), State::Clean { record_base: false });
+    }
+
+    // Agreeing on the mode settles only the mode.
+    #[test]
+    fn contents_changed_on_both_still_merge_when_the_mode_changed_the_same_on_both() {
+        let (f, _) = clean();
+        chmod(&f.env.home.join(".config/app/a"), 0o755);
+        chmod(&f.repo.join(A), 0o755);
+        git(&f.repo, &["commit", "-qam", "Capture\n\nMachine: laptop"]);
+        assert!(matches!(state_of(&f), State::Conflict { .. }));
+        let result = merged(&f, "exit 1");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result]).unwrap();
+
+        ctx.apply_merge(plan).unwrap();
+
+        let both = "ONE\ntwo\nTHREE\n";
+        assert_eq!(f.read_live(".config/app/a").as_deref(), Some(both));
+        let mode = fs::metadata(f.env.home.join(".config/app/a")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o755);
         assert_eq!(state_of(&f), State::Clean { record_base: false });
     }
 

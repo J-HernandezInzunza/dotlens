@@ -706,11 +706,11 @@ impl Context {
         };
         let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
 
-        let at = self.env.clock.now();
-        for item in items {
-            txn.state
-                .record(&item.repo_path, item.live.clone(), &commit, Op::Capture, at);
-        }
+        let own: Vec<_> = items
+            .iter()
+            .map(|item| (item.repo_path.as_str(), item.live.clone()))
+            .collect();
+        self.record_own(&mut txn.state, &own, &commit, Op::Capture);
         self.finish_recording(txn, adopt)?;
         Ok(TrackOutcome {
             entry: change.entry,
