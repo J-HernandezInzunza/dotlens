@@ -156,7 +156,8 @@ impl State {
 }
 
 /// Classifies one path. `None` for live or snapshot means it doesn't exist on that side. Equal
-/// means same kind, bytes and mode; `mode_only` flags a difference in the mode alone.
+/// means same kind, bytes and mode; `mode_only` flags a difference in the mode alone. A mode both
+/// sides have is settled, whatever the base says, so only the contents tell who changed the file.
 pub fn classify(live: Option<&FileState>, snapshot: Option<&FileState>, base: Base) -> State {
     if live == snapshot {
         let record_base = match base {
@@ -178,6 +179,18 @@ pub fn classify(live: Option<&FileState>, snapshot: Option<&FileState>, base: Ba
         Base::Missing => None,
         Base::Present(base) => Some(base),
     };
+    let settled = match (live, snapshot, base) {
+        (
+            Some(FileState::File { mode, .. }),
+            Some(FileState::File { mode: there, .. }),
+            Some(FileState::File { sha256, .. }),
+        ) if mode == there => Some(FileState::File {
+            sha256: sha256.clone(),
+            mode: *mode,
+        }),
+        _ => None,
+    };
+    let base = settled.as_ref().or(base);
 
     match (live != base, snapshot != base) {
         (true, false) if live.is_none() => State::DeletedHere,
@@ -410,6 +423,59 @@ mod tests {
         );
     }
 
+    // The mode came from both sides, or from an edit made on one and already in the other.
+    #[test]
+    fn with_the_same_mode_on_both_sides_only_the_contents_say_who_changed_it() {
+        let base = file("A", 0o644);
+        let compare = |live: &FileState, snapshot: &FileState| {
+            classify(Some(live), Some(snapshot), Base::Present(&base))
+        };
+        let (a600, b600, c600) = (file("A", 0o600), file("B", 0o600), file("C", 0o600));
+
+        assert_eq!(
+            compare(&b600, &a600),
+            State::ChangedHere { mode_only: false }
+        );
+        assert_eq!(
+            compare(&a600, &b600),
+            State::ChangedThere { mode_only: false }
+        );
+        assert_eq!(compare(&a600, &a600), State::Clean { record_base: true });
+        // Contents changed on both.
+        assert_eq!(
+            compare(&b600, &c600),
+            State::Conflict {
+                first_sync: false,
+                mode_only: false,
+                mergeable: true
+            }
+        );
+    }
+
+    #[test]
+    fn different_modes_on_both_sides_stay_a_conflict() {
+        let base = file("A", 0o644);
+        for (live, snapshot, mode_only) in [
+            // Each side has its own mode, with the contents changed on one, or on neither.
+            (file("B", 0o600), file("A", 0o640), false),
+            (file("A", 0o600), file("B", 0o640), false),
+            (file("A", 0o600), file("A", 0o640), true),
+            // The mode changed on one side and the contents on the other.
+            (file("A", 0o600), file("B", 0o644), false),
+            (file("B", 0o644), file("A", 0o600), false),
+        ] {
+            assert_eq!(
+                classify(Some(&live), Some(&snapshot), Base::Present(&base)),
+                State::Conflict {
+                    first_sync: false,
+                    mode_only,
+                    mergeable: !mode_only
+                },
+                "{live:?} {snapshot:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_link_and_a_file_with_the_same_hash_differ() {
         let link = FileState::Symlink { sha256: "A".into() };
@@ -487,7 +553,17 @@ mod tests {
         fn never_a_direction_when_both_sides_changed(
             live in any_side(), snapshot in any_side(), base in any_side()
         ) {
-            prop_assume!(live != base && snapshot != base && live != snapshot);
+            // A mode both sides have is settled, so then it's the contents that count.
+            let mode = |side: &Option<FileState>| match side {
+                Some(FileState::File { mode, .. }) => Some(*mode),
+                _ => None,
+            };
+            let settled = mode(&live).filter(|_| mode(&live) == mode(&snapshot));
+            let changed = |side: &Option<FileState>| match (side, &base) {
+                (Some(side), Some(base)) if settled.is_some() => !side.same_content(base),
+                _ => *side != base,
+            };
+            prop_assume!(changed(&live) && changed(&snapshot) && live != snapshot);
 
             let state = classify(live.as_ref(), snapshot.as_ref(), base_of(&Some(base.clone())));
 

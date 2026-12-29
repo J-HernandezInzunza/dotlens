@@ -1093,6 +1093,22 @@ mod tests {
         );
     }
 
+    // The mode is settled, so what's left is one side's edit: no conflict, before or after a pull.
+    #[test]
+    fn the_same_mode_on_both_and_an_edit_on_one_isnt_a_conflict() {
+        for (here, there, expected) in [("newer\n", "old\n", HERE), ("old\n", "newer\n", THERE)] {
+            let (fx, other, mut ctx) = both_synced();
+            fx.live(".zshrc", here);
+            chmod(&fx.env.home.join(".zshrc"), 0o755);
+            chmod(&other.join(ZSHRC), 0o755);
+            push_from(&other, there);
+
+            ctx.pull().unwrap();
+
+            assert_eq!(fx.status()[".zshrc"], expected);
+        }
+    }
+
     const MODE_0600: &str = "[modes]\n\"base/.zshrc\" = \"0600\"\n";
 
     // Two edits by hand, to the file's mode and to the manifest, then the manifest's undone.
