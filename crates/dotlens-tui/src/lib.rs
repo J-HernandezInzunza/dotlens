@@ -14,6 +14,8 @@ mod layout;
 mod live;
 mod pane;
 mod plans;
+#[cfg(test)]
+mod tests;
 mod theme;
 mod time;
 mod tree;
@@ -32,10 +34,12 @@ use dotlens_core::{
     Theme, WatchRoot, git, view,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use ratatui::Frame;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::style::Colored;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
 use app::{App, Data, Msg, Settings};
@@ -109,7 +113,7 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
         app.fetch();
         while !app.quit {
             if dirty {
-                terminal.draw(|frame| ui::draw(&app, frame))?;
+                terminal.draw(|frame| draw(&app, frame))?;
                 dirty = false;
             }
             // Wait for a key only as long as a refresh can wait.
@@ -157,6 +161,15 @@ pub fn run(ctx: &mut Context, theme: Option<Theme>) -> Result<(), Error> {
         Ok(())
     })?;
     Ok(())
+}
+
+/// The screen as it's written out: without colors when `NO_COLOR` turns them off.
+fn draw(app: &App, frame: &mut Frame) {
+    ui::draw(app, frame);
+    // The same check the writer makes, so an empty `NO_COLOR` doesn't count here either.
+    if Colored::ansi_color_disabled_memoized() {
+        theme::without_color(frame.buffer_mut());
+    }
 }
 
 /// Watches what the engine's plan names now, and judges changes by it. A folder that can't be

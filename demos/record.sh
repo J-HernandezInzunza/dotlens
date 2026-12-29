@@ -35,15 +35,24 @@ for demo in "$@"; do
     echo "Output $demo.gif"
     cat "$ROOT/demos/settings.tape"
     echo 'Hide'
-    echo "Type \"source $SANDBOX/demo.bashrc\""
+    echo "Type \"source '$SANDBOX/demo.bashrc'\""
     echo 'Enter'
-    sed "s|@SANDBOX@|$SANDBOX|g" "$dir/demo.tape" |
+    sed "s|@SANDBOX@|'$SANDBOX'|g" "$dir/demo.tape" |
       awk -v speed="$NOTE_SPEED" -v hold="$NOTE_HOLD" '
         /^Note / { sub(/^Note /, ""); print "Type@" speed " " $0; print "Enter"; print "Sleep " hold; next }
         { print }'
 
   } > "$SANDBOX/$demo.tape"
-  (cd "$SANDBOX" && vhs -q "$demo.tape")
+  # The tape's shell starts with mini's `dotlens` and a home of its own, so one that can't load
+  # demo.bashrc still never reaches yours. A folder with a colon can't be on the PATH.
+  mkdir "$SANDBOX/home"
+  (
+    cd "$SANDBOX"
+    export HOME="$SANDBOX/home" PATH="$SANDBOX/on/mini:$PATH"
+    [ "$(command -v dotlens)" = "$SANDBOX/on/mini/dotlens" ] ||
+      { echo "can't put $SANDBOX/on/mini on the PATH; try another TMPDIR" >&2; exit 1; }
+    vhs -q "$demo.tape"
+  )
   cp "$SANDBOX/$demo.gif" "$OUT/$demo.gif"
   echo "$OUT/$demo.gif"
   rm -rf "$SANDBOX"

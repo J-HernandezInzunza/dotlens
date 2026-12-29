@@ -2,6 +2,7 @@
 //! palette decides the exact shades.
 
 use dotlens_core::Theme;
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Debug, Clone, Copy)]
@@ -87,5 +88,21 @@ impl Palette {
                 ignored: LightRed,
             },
         }
+    }
+}
+
+/// Takes the colors out of what's drawn. With `NO_COLOR` set, crossterm writes every change of
+/// color as an empty code, which resets bold and reverse video too; without a change there's
+/// nothing to write. A filled background becomes reverse video, and gray becomes dim.
+pub(crate) fn without_color(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        if cell.bg != Color::Reset {
+            cell.modifier |= Modifier::REVERSED;
+        }
+        if cell.fg == Color::DarkGray {
+            cell.modifier |= Modifier::DIM;
+        }
+        cell.fg = Color::Reset;
+        cell.bg = Color::Reset;
     }
 }
