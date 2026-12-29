@@ -167,13 +167,12 @@ folder, and keeps its copies in a repo of its own.
 1. Start with a new folder, since `~/dotfiles` may be your old repo: `dotlens init ~/dotlens-data`
 2. Track each file or folder: `dotlens track ~/.zshrc`, `dotlens track ~/.config/nvim`
 3. Stop the old tool from writing the same files, so the two don't undo each other's changes:
-
-- **chezmoi**: `chezmoi forget ~/.zshrc`. dotlens syncs each file as it is on this machine, with no
-  templates or encryption.
-- **yadm, or a bare repo with home as its work tree**: `yadm rm --cached ~/.zshrc`
-- **A repo and a copy script**: take the files out of the script.
-- **GNU Stow, or a script that makes links**: take the files out of their Stow package. Stow refuses a
-  whole package when a file it would link is a real one.
+   - **chezmoi**: `chezmoi forget ~/.zshrc`. dotlens syncs each file as it is on this machine, with no
+     templates or encryption.
+   - **yadm, or a bare repo with home as its work tree**: `yadm rm --cached ~/.zshrc`
+   - **A repo and a copy script**: take the files out of the script.
+   - **GNU Stow, or a script that makes links**: take the files out of their Stow package. Stow refuses a
+     whole package when a file it would link is a real one.
 
 With Stow, your home has links and the real files are in the old repo. `dotlens track` replaces the link
 in your home with a real copy, after a backup, and saves its own copy in your dotlens repo. Nothing
@@ -251,15 +250,17 @@ To propose a recipe, see [its guide](crates/dotlens-core/recipes/README.md).
 <details>
 <summary><a id="compared-with"></a>Compared with chezmoi, GNU Stow and yadm</summary>
 
-| What dotlens does | chezmoi | Stow | yadm |
+What dotlens does, and whether the others do too:
+
+| What it does | chezmoi | Stow | yadm |
 | --- | --- | --- | --- |
 | Keeps files under their real names in the repo | No | Yes | Yes |
 | Leaves real files in your home, not links | Yes | No | Yes |
 | Merges against the version both sides last synced | No | No | Yes |
 | Offers config to track when you set up | No | No | No |
-| Has a terminal view built in | No | No | No |
-| Scans for secrets on capture and push | On add | No | No |
-| Undoes what it wrote to your home | No | Links | In git |
+| Has a full-screen view built in | No | No | No |
+| Scans for secrets before they're shared | On add | No | No |
+| Can undo what it wrote to your home | No | Links | In git |
 
 - **chezmoi** has templates and encryption, which dotlens doesn't. It names files `dot_zshrc` or
   `private_…`, merges against its source, warns about a secret when you add a file, and has no undo command.
