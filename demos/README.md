@@ -28,8 +28,8 @@ Make a folder with two files:
   <contents>` writes a file in a machine's home; `mini …` and `laptop …` run dotlens there.
 - `demo.tape`: the keys, in VHS's tape language. It starts hidden: type `on mini` (or `on
   laptop`), press `Enter`, then `Show`. Switch machines the same way, inside `Hide` and `Show`.
-  `@SANDBOX@` stands for the world's folder. A caption is one line, `Note "# what happens
-  next"`: it's typed quickly, then held so there's time to read it.
+  `@SANDBOX@` stands for the world's folder, quoted for the shell. A caption is one
+  line, `Note "# what happens next"`: it's typed quickly, then held so there's time to read it.
 
 ## Tweaking
 
