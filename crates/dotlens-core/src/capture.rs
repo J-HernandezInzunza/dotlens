@@ -482,7 +482,7 @@ impl Context {
     }
 }
 
-/// Clean paths whose base should be recorded on the next apply: adopt on first sync, or self-heal
+/// Clean paths whose base should be recorded by the next pull or apply: adopt on first sync, or self-heal
 /// when live and snapshot agree but the base is stale.
 pub(crate) fn adopts(status: &Status) -> Vec<Adopt> {
     status

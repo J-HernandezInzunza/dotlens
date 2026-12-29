@@ -316,6 +316,36 @@ mod tests {
         assert_eq!(ctx.state().machine.name, "laptop");
     }
 
+    // With no record of the match, the first edit here would read as a conflict.
+    #[test]
+    fn the_files_that_already_match_a_clone_can_be_recorded() {
+        let h = home();
+        let there = h.dir.path().join("there");
+        crate::git::tests::init_repo(&there);
+        let manifest =
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n";
+        fs::write(there.join(MANIFEST_FILE), manifest).unwrap();
+        fs::create_dir_all(there.join("base")).unwrap();
+        fs::write(there.join("base/.zshrc"), "same\n").unwrap();
+        git(&there, &["add", "-A"]);
+        git(&there, &["commit", "-qm", "files"]);
+        let live = h.env.home.join(".zshrc");
+        fs::write(&live, "same\n").unwrap();
+        let repo = h.env.home.join("dotfiles");
+        clone_repo(&h.env, there.to_str().unwrap(), &repo).unwrap();
+
+        let mut ctx =
+            set_up_machine(h.env.clone(), &repo, name("laptop"), vec![profile("base")]).unwrap();
+
+        ctx.record_matching().unwrap();
+
+        fs::write(&live, "newer\n").unwrap();
+        assert_eq!(
+            ctx.status().unwrap().files[0].state,
+            crate::State::ChangedHere { mode_only: false }
+        );
+    }
+
     #[test]
     fn clone_of_a_repo_without_a_manifest_is_refused_and_removed() {
         let h = home();

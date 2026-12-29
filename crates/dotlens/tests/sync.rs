@@ -5,6 +5,7 @@ mod common;
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -473,6 +474,95 @@ fn two_machines_round_trip_through_the_cli() {
     insta::assert_snapshot!(pulled);
     assert_eq!(mini.read_live(".zshrc").unwrap(), "export A=from-laptop\n");
     assert!(mini.ok(&["pull"]).contains("Already up to date"));
+}
+
+#[test]
+fn an_edit_both_machines_made_then_undone_on_one_is_applied_on_the_other() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export PAGER=less\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+    laptop.live(".zshrc", "export PAGER=most\n");
+    let share = |contents: &str| {
+        mini.live(".zshrc", contents);
+        mini.ok(&["capture", "--yes"]);
+        mini.ok(&["push"]);
+        laptop.ok(&["pull"])
+    };
+    let same = share("export PAGER=most\n");
+    assert!(same.contains("Everything is in sync"), "{same}");
+
+    let undone = share("export PAGER=less\n");
+
+    assert!(undone.contains("~/.zshrc  changed on mini"), "{undone}");
+    laptop.ok(&["apply", "--yes"]);
+    assert_eq!(laptop.read_live(".zshrc").unwrap(), "export PAGER=less\n");
+}
+
+const UNRECORDED: &str = "Couldn't record which files already match:";
+
+/// Runs `f` while nothing can be saved in the machine's state folder.
+fn with_state_read_only<T>(machine: &Machine, f: impl FnOnce() -> T) -> T {
+    let folder = &machine.env.state_dir;
+    let chmod = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    fs::create_dir_all(folder).unwrap();
+    chmod(0o555);
+    let result = f();
+    chmod(0o755);
+    result
+}
+
+#[test]
+fn a_pull_that_cant_save_its_records_still_pulls_and_says_so() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "export A=1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+    for edit in ["export A=2\n", "export A=3\n"] {
+        laptop.live(".zshrc", edit);
+        mini.live(".zshrc", edit);
+        mini.ok(&["capture", "--yes"]);
+        mini.ok(&["push"]);
+
+        let out = with_state_read_only(&laptop, || laptop.ok(&["pull"]));
+
+        assert!(out.contains("Capture `~/.zshrc` from mini"), "{out}");
+        assert!(out.contains(UNRECORDED), "{out}");
+    }
+    let again = with_state_read_only(&laptop, || laptop.ok(&["pull"]));
+    assert!(again.contains("Already up to date."), "{again}");
+    assert!(again.contains(UNRECORDED), "{again}");
+
+    let saved = laptop.ok(&["pull"]);
+
+    assert!(!saved.contains(UNRECORDED), "{saved}");
+}
+
+#[test]
+fn a_machine_is_set_up_when_its_records_cant_be_saved() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    let out = with_state_read_only(&mini, || mini.ok(&["init", "--machine", "mini"]));
+    assert!(!out.contains(UNRECORDED), "nothing to record: {out}");
+    mini.live(".zshrc", "export A=1\n");
+    mini.ok(&["track", ".zshrc", "--yes"]);
+    let remote = ["remote", "add", "origin", world.hub_url()];
+    git(&mini.repo(), &remote);
+    mini.ok(&["push", "--yes"]);
+    let laptop = world.machine("laptop");
+    laptop.live(".zshrc", "export A=1\n");
+
+    let clone = ["clone", world.hub_url(), "--machine", "laptop"];
+    let out = with_state_read_only(&laptop, || laptop.ok(&clone));
+
+    assert!(out.contains("Cloned"), "{out}");
+    assert!(out.contains(UNRECORDED), "{out}");
 }
 
 #[test]

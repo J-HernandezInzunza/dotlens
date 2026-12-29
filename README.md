@@ -205,8 +205,8 @@ each, use `dotlens track --keep-link`.
   ```
 
 - **Sync state** stays on each machine (`~/.local/state/dotlens/`): the hash of every file as of
-  its last capture or apply. That's the base of the three-way compare, and it never goes in
-  the repo.
+  its last capture or apply, or of a pull that found it already the same. That's the base of the
+  three-way compare, and it never goes in the repo.
 - **Copies, not links.** Apps that save by replacing a file break symlinks, and links let app
   caches leak into the repo. Live files stay real files.
 

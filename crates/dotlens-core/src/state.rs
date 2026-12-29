@@ -209,6 +209,10 @@ impl StateLock {
             Err(TryLockError::Error(source)) => Err(write_error(source)),
         }
     }
+
+    pub(crate) fn is_for(&self, env: &Env, root_commit: &str) -> bool {
+        lock_path(env, root_commit).is_ok_and(|path| path == self.path)
+    }
 }
 
 /// Tries the lock a few times over about a quarter second before giving up. A process spawned by
