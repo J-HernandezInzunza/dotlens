@@ -8,7 +8,6 @@ that stands in for the remote. Nothing touches your own config.
 brew install vhs
 sh demos/record.sh                   # every demo, into target/demos/
 sh demos/record.sh intro             # one
-sh demos/record.sh -o assets intro tour   # the README's copies
 ```
 
 | Demo | Shows |

@@ -23,7 +23,8 @@ job fails on push; make a new one and re-run the job.
 1. **The version PR.** On a branch from `main`, set `version` under `[workspace.package]` in
    `Cargo.toml` and the same version for the two crates under `[workspace.dependencies]`, run
    `cargo build` so `Cargo.lock` follows, and open a PR. Merge it when CI is green and
-   `cargo publish --workspace --dry-run` passes.
+   `cargo publish --workspace --dry-run` passes. `assets/icon.png` has to stay at that path:
+   the tools website reads it from each release's tag.
 2. **Tag.** From the merged `main`:
 
    ```sh

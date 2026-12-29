@@ -37,7 +37,7 @@ Buffer {
         " Global:    1-4 panels · tab next · ? keys, setup · q quit · P push · u undo · + track more         ",
     ],
     styles: [
-        x: 0, y: 0, fg: Black, bg: Green, underline: Reset, modifier: BOLD,
+        x: 0, y: 0, fg: Green, bg: Reset, underline: Reset, modifier: BOLD | REVERSED,
         x: 9, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 11, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
         x: 15, y: 0, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,

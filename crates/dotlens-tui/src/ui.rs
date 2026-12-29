@@ -54,8 +54,11 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let header = &app.data.overview.header;
     let profiles: Vec<&str> = header.profiles.iter().map(|p| p.as_str()).collect();
     let names = profiles.join(", ");
+    // In reverse, so the text is the terminal's own background: some light themes' black is a
+    // gray that can't be read on their green.
+    let name = Span::styled(" dotlens ", bold().fg(p.focus).reversed());
     let long = vec![
-        Span::styled(" dotlens ", bold().fg(Color::Black).bg(p.focus)),
+        name.clone(),
         Span::styled("  this machine: ", fg(p.muted)),
         Span::styled(header.machine.to_string(), bold()),
         Span::styled(
@@ -70,7 +73,7 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     ];
     // Tight: the labels go before the names or the counts do.
     let compact = vec![
-        Span::styled(" dotlens ", bold().fg(Color::Black).bg(p.focus)),
+        name,
         Span::raw("  "),
         Span::styled(header.machine.to_string(), bold()),
         Span::styled(" · ", fg(p.muted)),
