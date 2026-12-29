@@ -94,10 +94,13 @@ impl Fetcher {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct PullOutcome {
     /// Commits brought in, oldest first; empty when already up to date.
     pub commits: Vec<CommitInfo>,
+    /// Why files that already match couldn't be recorded as synced. The pull itself worked, and
+    /// the next one tries again.
+    pub unrecorded: Option<Error>,
 }
 
 impl Context {
@@ -190,7 +193,7 @@ impl Context {
             .ok_or_else(|| Error::NoUpstream(branch.clone()))?;
         git::run(&self.env, &self.repo, &["fetch", "-q", &remote])?;
         // Before the repo moves, for a match made since the last pull; after it, for a new one.
-        self.record_matches(&lock)?;
+        let unrecorded = self.record_matches(&lock).err();
         let counts = git::run(
             &self.env,
             &self.repo,
@@ -201,6 +204,7 @@ impl Context {
         if behind == 0 {
             return Ok(PullOutcome {
                 commits: Vec::new(),
+                unrecorded,
             });
         }
         if ahead > 0 && !rebase {
@@ -226,8 +230,11 @@ impl Context {
             return Err(Error::RebaseConflict(files));
         }
         self.refresh()?;
-        self.record_matches(&lock)?;
-        Ok(PullOutcome { commits })
+        let unrecorded = unrecorded.or(self.record_matches(&lock).err());
+        Ok(PullOutcome {
+            commits,
+            unrecorded,
+        })
     }
 
     /// Commits the upstream has that this machine doesn't, oldest first, as of the last fetch
@@ -1084,6 +1091,156 @@ mod tests {
             fx.status()[".zshrc"],
             State::ChangedHere { mode_only: true }
         );
+    }
+
+    const MODE_0600: &str = "[modes]\n\"base/.zshrc\" = \"0600\"\n";
+
+    // Two edits by hand, to the file's mode and to the manifest, then the manifest's undone.
+    #[test]
+    fn a_match_with_an_uncommitted_manifest_isnt_recorded() {
+        let after = [false, true].map(|refused| {
+            let (fx, other, _) = both_synced();
+            let live = fx.env.home.join(".zshrc");
+            chmod(&live, 0o600);
+            std::fs::write(
+                fx.repo.join("dotlens.toml"),
+                format!("{MANIFEST}{MODE_0600}"),
+            )
+            .unwrap();
+            if refused {
+                let manifest = format!("{MANIFEST}# theirs\n");
+                commit_file(&other, "dotlens.toml", &manifest, "manifest");
+                git(&other, &["push", "-q"]);
+            }
+
+            let pulled = Context::load(fx.env.clone()).unwrap().pull();
+
+            assert_eq!(pulled.is_err(), refused, "{pulled:?}");
+            git(&fx.repo, &["checkout", "-q", "dotlens.toml"]);
+            fx.status()[".zshrc"]
+        });
+        assert_eq!(
+            after,
+            [(); 2].map(|_| State::ChangedHere { mode_only: true })
+        );
+    }
+
+    // The full-screen view keeps a context open while another run captures.
+    #[test]
+    fn a_match_is_with_the_manifest_as_it_is_now() {
+        let (fx, _other, mut open) = both_synced();
+        let live = fx.env.home.join(".zshrc");
+        chmod(&live, 0o600);
+        let mut run = Context::load(fx.env.clone()).unwrap();
+        let pick = crate::Pick {
+            repo_path: ZSHRC.into(),
+            action: crate::Action::Capture,
+        };
+        let plan = run.plan_capture(&[pick]).unwrap();
+        run.apply_capture(plan).unwrap();
+        chmod(&live, 0o644);
+
+        open.pull().unwrap();
+
+        assert_eq!(
+            fx.status()[".zshrc"],
+            State::ChangedHere { mode_only: true }
+        );
+    }
+
+    #[test]
+    fn a_pull_keeps_records_another_run_saved_since_the_context_loaded() {
+        let (fx, other, _) = both_synced();
+        commit_file(&fx.repo, "base/.gitconfig", "x\n", "Capture");
+        fx.live(".gitconfig", "x\n").live(".zshrc", "same\n");
+        let mut open = pushed(&fx);
+        git(&other, &["pull", "-q"]);
+        push_from(&other, "same\n");
+        git(&fx.repo, &["pull", "-q", "--ff-only"]);
+        fx.base("base/.gitconfig", Some("x\n"));
+
+        open.pull().unwrap();
+
+        let saved = Context::load(fx.env.clone()).unwrap();
+        let base =
+            |path: &str| matches!(saved.state().base(path), crate::compare::Base::Present(_));
+        assert!(base("base/.gitconfig"), "the other run's");
+        fx.live(".zshrc", "newer\n");
+        assert_eq!(fx.status()[".zshrc"], HERE, "this pull's");
+    }
+
+    const FOLDER: &str =
+        "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n";
+
+    // Put in the data repo's folder by hand, where git doesn't have it.
+    #[test]
+    fn a_match_with_a_file_git_doesnt_have_isnt_recorded() {
+        let after = ["ignored", "nested/file", "cafe\u{301}"].map(|name| {
+            let (fx, _hub) = with_hub();
+            commit_file(&fx.repo, "dotlens.toml", FOLDER, "manifest");
+            commit_file(&fx.repo, ".gitignore", "ignored\n", "ignore");
+            let mut ctx = pushed(&fx);
+            let live = format!(".config/app/{name}");
+            let copy = format!("base/{live}");
+            fx.live(&live, "x\n").snapshot_uncommitted(&copy, "x\n");
+            if name.starts_with("nested") {
+                git(&fx.repo.join("base/.config/app/nested"), &["init", "-q"]);
+            }
+
+            ctx.pull().unwrap();
+
+            std::fs::remove_dir_all(fx.repo.join("base")).unwrap();
+            fx.status()[&live]
+        });
+        assert_eq!(after, [(); 3].map(|_| State::Untracked));
+    }
+
+    // Git on macOS spells the accent its own way, unlike the file's name in the folder.
+    #[test]
+    fn a_match_of_a_name_with_an_accent_is_recorded() {
+        let (fx, _hub) = with_hub();
+        commit_file(&fx.repo, "dotlens.toml", FOLDER, "manifest");
+        let live = ".config/app/cafe\u{301}";
+        let copy = format!("base/{live}");
+        commit_file(&fx.repo, &copy, "x\n", "Capture");
+        fx.live(live, "x\n");
+        let mut ctx = pushed(&fx);
+
+        ctx.pull().unwrap();
+
+        fx.live(live, "newer\n");
+        assert_eq!(fx.status()[live], HERE);
+    }
+
+    // The sync state is named after the root commit, and the lock with it.
+    #[test]
+    fn a_pull_that_changes_the_root_commit_goes_through() {
+        let (fx, other, mut ctx) = both_synced();
+        fx.live(".zshrc", "same\n");
+        push_from(&other, "same\n");
+        let root = ctx.state().repo.root_commit.clone();
+        // Of several roots the smallest hash counts.
+        git(&other, &["checkout", "-q", "--orphan", "side"]);
+        git(&other, &["rm", "-rfq", "."]);
+        for n in 0.. {
+            let message = format!("root {n}");
+            git(&other, &["commit", "-q", "--allow-empty", "-m", &message]);
+            if git(&other, &["rev-parse", "HEAD"]).trim() < root.as_str() {
+                break;
+            }
+            git(&other, &["update-ref", "-d", "HEAD"]);
+        }
+        git(&other, &["checkout", "-q", "main"]);
+        let merge = ["merge", "-q", "--allow-unrelated-histories", "side"];
+        git(&other, &merge);
+        git(&other, &["push", "-q"]);
+
+        ctx.pull().unwrap();
+
+        assert_ne!(ctx.state().repo.root_commit, root);
+        ctx.pull().unwrap();
+        fx.live(".zshrc", "newer\n");
+        assert_eq!(fx.status()[".zshrc"], HERE);
     }
 
     // The compare can't run on a pattern it can't read, and the pull may bring the fix.

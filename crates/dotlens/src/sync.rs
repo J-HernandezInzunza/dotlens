@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use dotlens_core::{Context, PushView, view};
+use dotlens_core::{Context, Error, PushView, view};
 
 use crate::render::count;
 use crate::{CliError, Terminal, status};
@@ -82,7 +82,7 @@ pub(crate) fn pull(ctx: &mut Context, term: &mut Terminal, rebase: bool) -> Resu
     };
     if outcome.commits.is_empty() {
         writeln!(term.out, "Already up to date.")?;
-        return Ok(());
+        return unrecorded(term, outcome.unrecorded);
     }
     writeln!(
         term.out,
@@ -104,8 +104,21 @@ pub(crate) fn pull(ctx: &mut Context, term: &mut Terminal, rebase: bool) -> Resu
             }
         )?;
     }
+    unrecorded(term, outcome.unrecorded)?;
     writeln!(term.out)?;
     status::status(ctx, term, false)
+}
+
+/// Says when files that already match couldn't be recorded as synced, and what may come of it.
+pub(crate) fn unrecorded(term: &mut Terminal, err: Option<Error>) -> Result<(), CliError> {
+    if let Some(err) = err {
+        writeln!(
+            term.out,
+            "Couldn't record which files already match: {}\nUntil a pull can, a change to one of them may show on the wrong side, or on both.",
+            CliError::from(err)
+        )?;
+    }
+    Ok(())
 }
 
 fn short(id: &str) -> &str {

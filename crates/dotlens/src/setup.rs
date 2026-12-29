@@ -10,7 +10,7 @@ use dotlens_core::{
 
 use crate::render::{count, rows};
 use crate::track::print_tracked;
-use crate::{CliError, Terminal, status};
+use crate::{CliError, Terminal, status, sync};
 
 pub(crate) fn init(
     env: Env,
@@ -110,7 +110,7 @@ pub(crate) fn clone(
     let manifest = clone_repo(&env, url, repo)?;
     let set_up = choose_profiles(term, &manifest, profiles)
         .and_then(|profiles| Ok(set_up_machine(env, repo, machine.clone(), profiles)?));
-    let ctx = match set_up {
+    let mut ctx = match set_up {
         Ok(ctx) => ctx,
         Err(err) => {
             // The clone is this run's own; leave nothing behind so the next try starts clean.
@@ -120,10 +120,12 @@ pub(crate) fn clone(
     };
     writeln!(
         term.out,
-        "Cloned {url} into {} for machine {}.\n",
+        "Cloned {url} into {} for machine {}.",
         shown(repo, &home),
         &*machine
     )?;
+    sync::unrecorded(term, ctx.record_matching().err())?;
+    writeln!(term.out)?;
     status::status(&ctx, term, false)
 }
 

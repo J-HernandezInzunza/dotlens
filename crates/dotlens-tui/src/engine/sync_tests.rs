@@ -1,5 +1,8 @@
 //! Push and pull from the screen, against a bare repo standing in for the remote.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
 use dotlens_core::Context;
 
 use super::tests::{confirm, notice, plan, plan_text};
@@ -196,6 +199,27 @@ fn p_when_up_to_date_says_so() {
     assert_eq!(
         notice(&app),
         (NoticeKind::Info, "Already up to date.".into())
+    );
+}
+
+#[test]
+fn a_pull_that_cant_save_its_records_warns_beside_what_came_in() {
+    let (_world, mut mini, _laptop) = one_to_pull();
+    set_live(&mini, ".zshrc", "export EDITOR=nvim\n");
+    let folder = mini.env().state_dir.clone();
+    let chmod = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    let (mut app, mut engine) = screen(&mut mini);
+
+    chmod(0o555);
+    keys(&mut app, &mut engine, "p");
+    chmod(0o755);
+
+    let shown = app.notice.clone().unwrap();
+    assert_eq!(shown.text, "Pulled 1 commit from laptop.");
+    let warning = shown.warning.unwrap();
+    assert!(
+        warning.starts_with("Couldn't record which files already match. Can't write `~/"),
+        "{warning}"
     );
 }
 

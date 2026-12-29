@@ -533,11 +533,15 @@ impl<'a> Engine<'a> {
             }
             Err(err) => return Msg::Notice(error(self.say(&err))),
         };
+        let warning = outcome.unrecorded.as_ref().map(|err| {
+            let err = self.say(err);
+            format!("Couldn't record which files already match. {err}")
+        });
         if outcome.commits.is_empty() {
             return Msg::Notice(Notice {
                 kind: NoticeKind::Info,
                 text: "Already up to date.".into(),
-                warning: None,
+                warning,
             });
         }
         let machines: BTreeSet<&str> = outcome
@@ -581,7 +585,7 @@ impl<'a> Engine<'a> {
                     notice: Notice {
                         kind: NoticeKind::Done,
                         text,
-                        warning: None,
+                        warning,
                     },
                 }
             }

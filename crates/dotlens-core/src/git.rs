@@ -1,5 +1,6 @@
 //! Git through the user's `git` CLI, so their config, credentials and hooks apply.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::path::Path;
@@ -103,6 +104,22 @@ pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<
     let mut dirty = uncommitted(env, repo, &[])?;
     dirty.retain(|path| paths.contains(path));
     Ok(dirty)
+}
+
+/// Which of `paths` HEAD has just as they are in the repo folder. An ignored file or one in a
+/// nested repo isn't among them, though git doesn't call it uncommitted.
+pub(crate) fn committed(env: &Env, repo: &Path, paths: &[&str]) -> Result<HashSet<String>> {
+    let head = run(env, repo, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
+    let mut committed: HashSet<&str> = head.split_terminator('\0').collect();
+    for path in &uncommitted(env, repo, &[])? {
+        committed.remove(path.as_str());
+    }
+    let stored = stored_names(env, repo, paths)?;
+    let pairs = paths.iter().zip(&stored);
+    Ok(pairs
+        .filter(|(_, stored)| committed.contains(stored.as_str()))
+        .map(|(path, _)| path.to_string())
+        .collect())
 }
 
 /// The most names one git call takes as arguments: macOS allows 1 MB for all of them, and a path

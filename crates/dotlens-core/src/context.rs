@@ -12,7 +12,7 @@ use crate::content::{Content, check_room, read_live};
 use crate::git::RepoState;
 use crate::history::last_touches;
 use crate::machine::MachineConfig;
-use crate::manifest::{Entry, Manifest};
+use crate::manifest::{Entry, MANIFEST_FILE, Manifest};
 use crate::paths::{HomePath, ProfileName};
 use crate::scan::{Issue, Item, ItemKind, scan, sha256_hex};
 use crate::state::{RepoId, StateLock, SyncState};
@@ -200,19 +200,45 @@ impl Context {
         Ok(())
     }
 
+    /// Records the files that already match the data repo as synced, for right after a clone.
+    pub fn record_matching(&mut self) -> Result<()> {
+        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        self.record_matches(&lock)
+    }
+
     /// Records each file this machine and the data repo agree on, and each one gone from both, as
     /// synced. Without it, an edit made the same on two machines keeps its older base, and the
     /// next change on either one reads as made on both, or on the wrong one.
+    ///
+    /// Only what's committed counts, the manifest and its modes included: anything else can be
+    /// undone without a trace, and would then read as changed there. An error means a match may
+    /// not be saved; the next call tries again.
     pub(crate) fn record_matches(&mut self, lock: &StateLock) -> Result<()> {
-        self.state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
-        // A bad pattern in `dotlens.toml`, say: status reports it, and a pull may bring the fix.
+        // What can't be read now is reported by whatever reads it next, and a pull may bring the
+        // fix (of a bad pattern in `dotlens.toml`, say).
+        if self.refresh().is_err() {
+            return Ok(());
+        }
         let Ok(status) = self.status() else {
             return Ok(());
         };
+        // Unrelated history came in and changed the root commit; the next pull has its lock.
+        if !lock.is_for(&self.env, &self.state.repo.root_commit) {
+            return Ok(());
+        }
+        let mut matches = adopts(&status);
+        let mut paths = vec![MANIFEST_FILE];
+        paths.extend(matches.iter().map(|adopt| adopt.repo_path.as_str()));
+        let committed = git::committed(&self.env, &self.repo, &paths)?;
+        if !committed.contains(MANIFEST_FILE) {
+            return Ok(());
+        }
+        matches.retain(|adopt| committed.contains(&adopt.repo_path));
+
         let mut state = self.state.clone();
         self.record_gone(&mut state)?;
         let at = self.env.clock.now();
-        record_adopts(&mut state, &adopts(&status), &self.head()?, at);
+        record_adopts(&mut state, &matches, &self.head()?, at);
         if state != self.state {
             state.save(&self.env, lock)?;
             self.state = state;

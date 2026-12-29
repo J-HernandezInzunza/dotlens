@@ -8,7 +8,6 @@ use crate::context::Context;
 use crate::machine::{MachineConfig, MachineName, RepoPath};
 use crate::manifest::{MANIFEST_FILE, Manifest, Profile};
 use crate::paths::ProfileName;
-use crate::state::StateLock;
 use crate::{Env, Error, Result, git};
 
 /// Creates a data repo at `repo` with one profile, commits its manifest, and sets this machine up
@@ -96,9 +95,8 @@ fn check_out(env: &Env, url: &str, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes this machine's config for the data repo at `repo` and loads it, recording the files
-/// here that already match the repo as synced. Refuses, writing nothing, when the profiles aren't
-/// in the manifest or overlap.
+/// Writes this machine's config for the data repo at `repo` and loads it. Refuses, writing
+/// nothing, when the profiles aren't in the manifest or overlap.
 pub fn set_up_machine(
     env: Env,
     repo: &Path,
@@ -118,16 +116,9 @@ pub fn set_up_machine(
     config.check_profiles(&Manifest::load(repo)?, &env)?;
     config.save(&env)?;
     let saved = MachineConfig::path(&env);
-    load_and_record(env).inspect_err(|_| {
+    Context::load(env).inspect_err(|_| {
         let _ = fs::remove_file(saved);
     })
-}
-
-fn load_and_record(env: Env) -> Result<Context> {
-    let mut ctx = Context::load(env)?;
-    let lock = StateLock::acquire(&ctx.env, &ctx.state.repo.root_commit)?;
-    ctx.record_matches(&lock)?;
-    Ok(ctx)
 }
 
 fn refuse_if_set_up(env: &Env) -> Result<()> {
@@ -327,7 +318,7 @@ mod tests {
 
     // With no record of the match, the first edit here would read as a conflict.
     #[test]
-    fn set_up_records_the_files_that_already_match_the_clone() {
+    fn the_files_that_already_match_a_clone_can_be_recorded() {
         let h = home();
         let there = h.dir.path().join("there");
         crate::git::tests::init_repo(&there);
@@ -343,8 +334,10 @@ mod tests {
         let repo = h.env.home.join("dotfiles");
         clone_repo(&h.env, there.to_str().unwrap(), &repo).unwrap();
 
-        let ctx =
+        let mut ctx =
             set_up_machine(h.env.clone(), &repo, name("laptop"), vec![profile("base")]).unwrap();
+
+        ctx.record_matching().unwrap();
 
         fs::write(&live, "newer\n").unwrap();
         assert_eq!(
