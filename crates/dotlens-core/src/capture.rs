@@ -4,19 +4,17 @@
 
 use std::fs;
 
-use std::time::SystemTime;
-
 use serde::Serialize;
 
 use crate::commit::{Change, CommitStage};
-use crate::compare::{Action, Base, FileState, State};
+use crate::compare::{Action, FileState, State};
 use crate::content::{Content, read_live};
 use crate::context::{Context, Status};
 use crate::fs_util;
 use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes, with_modes};
 use crate::paths::{HomePath, Mode};
 use crate::secrets::{Finding, scan_text};
-use crate::state::{Op, SyncState};
+use crate::state::Op;
 use crate::{Error, Result};
 
 /// Warn above this; the plan shows the size.
@@ -373,12 +371,11 @@ impl Context {
             txn.state
                 .record(&item.repo_path, live, &recorded_at, Op::Capture, at);
         }
-        record_adopts(&mut txn.state, &plan.adopt, &recorded_at, at);
         // Ignoring means not sharing: the removed snapshots' records go too.
         for repo_path in &removed {
             txn.state.entries.remove(*repo_path);
         }
-        self.finish(txn)?;
+        self.finish_recording(txn, &plan.adopt)?;
 
         Ok(CaptureOutcome {
             commit,
@@ -482,7 +479,7 @@ impl Context {
     }
 }
 
-/// Clean paths whose base should be recorded by the next pull or apply: adopt on first sync, or self-heal
+/// Clean paths whose base [`Context::record_adopts`] should record: adopt on first sync, or self-heal
 /// when live and snapshot agree but the base is stale.
 pub(crate) fn adopts(status: &Status) -> Vec<Adopt> {
     status
@@ -494,21 +491,6 @@ pub(crate) fn adopts(status: &Status) -> Vec<Adopt> {
             state: file.live.clone(),
         })
         .collect()
-}
-
-/// Records each adopt whose base isn't already what it would record. Another run may have
-/// recorded a capture or restore of the same content since the plan; that record stays.
-pub(crate) fn record_adopts(state: &mut SyncState, adopts: &[Adopt], commit: &str, at: SystemTime) {
-    for adopt in adopts {
-        let already = match (state.base(&adopt.repo_path), &adopt.state) {
-            (Base::Present(base), Some(adopt)) => base == adopt,
-            (Base::Missing, None) => true,
-            _ => false,
-        };
-        if !already {
-            state.record(&adopt.repo_path, adopt.state.clone(), commit, Op::Adopt, at);
-        }
-    }
 }
 
 const CAPTURE_ACTIONS: [Action; 4] = [

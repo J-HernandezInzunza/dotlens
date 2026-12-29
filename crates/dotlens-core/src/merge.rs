@@ -3,7 +3,7 @@
 //! apply. Producing the result (git, then a merge tool) is [`Context::merge`].
 
 use crate::backup::{self, BackupEntry, BackupKind};
-use crate::capture::{Adopt, LeftOut, Warning, adopts, file_count, record_adopts};
+use crate::capture::{Adopt, LeftOut, Warning, adopts, file_count};
 use crate::commit::Change;
 use crate::compare::{Action, FileState};
 use crate::content::{Content, Write, read_live, write_contents};
@@ -283,9 +283,7 @@ impl Context {
                 ),
             }
         }
-        let recorded_at = commit.as_deref().unwrap_or(&txn.head).to_string();
-        record_adopts(&mut txn.state, &plan.adopt, &recorded_at, at);
-        self.finish(txn)?;
+        self.finish_recording(txn, &plan.adopt)?;
         backup::prune(&self.env)?;
 
         Ok(MergeOutcome {

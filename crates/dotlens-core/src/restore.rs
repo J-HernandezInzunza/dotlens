@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::backup::{self, BackupEntry, BackupKind};
-use crate::capture::{Adopt, Pick, adopts, record_adopts};
+use crate::capture::{Adopt, Pick, adopts};
 use crate::compare::{Action, FileState};
 use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
@@ -242,8 +242,7 @@ impl Context {
                 at,
             );
         }
-        record_adopts(&mut txn.state, &plan.adopt, &txn.head, at);
-        self.finish(txn)?;
+        self.finish_recording(txn, &plan.adopt)?;
         backup::prune(&self.env)?;
 
         Ok(RestoreOutcome {
