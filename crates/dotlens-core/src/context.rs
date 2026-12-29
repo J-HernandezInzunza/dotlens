@@ -378,7 +378,7 @@ impl Context {
     /// Compares every path under this machine's entries. Reads only; recording a base that
     /// `Clean { record_base }` asks for is left to the next pull, capture or restore.
     pub fn status(&self) -> Result<Status> {
-        let mut status = Status::default();
+        let mut scanned = Vec::new();
         let entries = self
             .manifest
             .entries
@@ -389,6 +389,7 @@ impl Context {
             // The profile folder stands in for home, so snapshot paths line up with live ones.
             let snapshot_root = self.repo.join(entry.profile.as_str());
             let snapshot = scan(entry, &snapshot_root)?;
+            let mut issues = Vec::new();
             // Unreadable isn't missing: a path at or under one either side couldn't read gets no
             // state, so nothing offers to delete or restore it.
             let mut unreadable: Vec<PathBuf> = live
@@ -424,18 +425,12 @@ impl Context {
                     here.is_some_and(|here| synced == Base::Present(&FileState::from(&here.kind)))
                 };
                 if let Some(link) = link.filter(|link| !replaced(link)) {
-                    status
-                        .issues
-                        .push(Issue::LinkedFolder(link.under(&self.env.home)));
+                    issues.push(Issue::LinkedFolder(link.under(&self.env.home)));
                     unreadable.push(PathBuf::from(link.relative()));
                 }
             }
-            status.issues.extend(live.issues);
-            status.issues.extend(snapshot.issues);
-            // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
-            // crashed after its commit), so it gets no state either.
-            let entry_path = format!("{}/{}", entry.profile, entry.target.relative());
-            let uncommitted = git::uncommitted(&self.env, &self.repo, &[&entry_path])?;
+            issues.extend(live.issues);
+            issues.extend(snapshot.issues);
 
             let mut sides: BTreeMap<HomePath, Sides> = BTreeMap::new();
             for item in live.items {
@@ -445,7 +440,21 @@ impl Context {
                 let state = self.snapshot_state(&repo_path(entry, &item.path), &item.kind);
                 sides.entry(item.path).or_default().snapshot = Some(state);
             }
+            scanned.push((entry, issues, unreadable, sides));
+        }
 
+        // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
+        // crashed after its commit), so it gets no state either. Asked once for every entry, and
+        // after the scans, so an edit made meanwhile isn't taken for committed.
+        let uncommitted: HashSet<String> = match scanned.is_empty() {
+            true => HashSet::new(),
+            false => git::uncommitted(&self.env, &self.repo)?
+                .into_iter()
+                .collect(),
+        };
+        let mut status = Status::default();
+        for (entry, issues, unreadable, sides) in scanned {
+            status.issues.extend(issues);
             for (path, Sides { live, snapshot }) in sides {
                 if unreadable
                     .iter()
@@ -1205,6 +1214,65 @@ target = "~/.gitconfig"
         for path in ["base/.config/app/sub/a", "base/.config/app/b"] {
             assert!(matches!(ctx.state.base(path), Base::Present(_)), "{path}");
         }
+    }
+
+    // It reads the whole repo's files, so once per entry adds up.
+    #[test]
+    fn status_asks_git_what_isnt_committed_once_for_any_number_of_entries() {
+        let calls = |count: usize| {
+            let entries: String = (0..count)
+                .map(|k| format!("[[entry]]\nprofile = \"base\"\ntarget = \"~/.rc{k}\"\n"))
+                .collect();
+            let f = Fixture::new(
+                &format!("version = 1\n[profiles.base]\n{entries}"),
+                &["base"],
+            );
+            for k in 0..count {
+                f.snapshot_uncommitted(&format!("base/.rc{k}"), "x");
+            }
+            let log = f.dir.path().join("calls.txt");
+            let env = Env {
+                git: crate::git::tests::logging_git(f.dir.path(), &log),
+                ..f.env.clone()
+            };
+            let ctx = Context::load(env).unwrap();
+            fs::write(&log, "").unwrap();
+            assert_eq!(ctx.status().unwrap().issues.len(), count);
+            fs::read_to_string(log).unwrap().lines().count()
+        };
+
+        assert_eq!(calls(2), calls(20));
+    }
+
+    // Read together now, each still belongs to its own entry and profile.
+    #[test]
+    fn uncommitted_paths_are_found_in_every_entry_and_profile() {
+        const ODD: &str = "[a] *?";
+        let manifest = format!(
+            "version = 1\n[profiles.base]\n[profiles.work]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n[[entry]]\nprofile = \"work\"\ntarget = \"~/{ODD}\"\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.é\"\n"
+        );
+        let f = Fixture::new(&manifest, &["base", "work"]);
+        let paths = [
+            "base/.config/app/sub/x".to_string(),
+            format!("work/{ODD}"),
+            "work/.é".to_string(),
+        ];
+        for path in &paths {
+            f.snapshot(path, "x");
+        }
+        f.snapshot("base/.config/app/kept", "x");
+        // The same names in the other profile, which say nothing about these.
+        f.snapshot_uncommitted("work/.config/app/kept", "x");
+        for path in &paths {
+            f.snapshot_uncommitted(path, "edited");
+        }
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        let issues: Vec<&Path> = status.issues.iter().map(Issue::path).collect();
+        assert_eq!(issues, paths.each_ref().map(|path| f.repo.join(path)));
+        let compared: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
+        assert_eq!(compared, ["base/.config/app/kept"]);
     }
 
     // A refresh runs this on every change; a process per file made it take seconds.

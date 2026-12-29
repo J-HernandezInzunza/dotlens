@@ -101,7 +101,7 @@ pub(crate) fn head(env: &Env, repo: &Path) -> Result<String> {
 /// repo: `git status` takes paths only as arguments, which have a size limit.
 pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
     let paths = stored_names(env, repo, paths)?;
-    let mut dirty = uncommitted(env, repo, &[])?;
+    let mut dirty = uncommitted(env, repo)?;
     dirty.retain(|path| paths.contains(path));
     Ok(dirty)
 }
@@ -111,7 +111,7 @@ pub(crate) fn dirty_paths(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec<
 pub(crate) fn committed(env: &Env, repo: &Path, paths: &[&str]) -> Result<HashSet<String>> {
     let head = run(env, repo, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
     let mut committed: HashSet<&str> = head.split_terminator('\0').collect();
-    for path in &uncommitted(env, repo, &[])? {
+    for path in &uncommitted(env, repo)? {
         committed.remove(path.as_str());
     }
     let stored = stored_names(env, repo, paths)?;
@@ -152,18 +152,15 @@ pub(crate) fn stored_names(env: &Env, repo: &Path, paths: &[&str]) -> Result<Vec
     Ok(names)
 }
 
-/// Every path at or under `pathspecs` (all, when empty) with uncommitted changes, untracked files
-/// included.
-pub(crate) fn uncommitted(env: &Env, repo: &Path, pathspecs: &[&str]) -> Result<Vec<String>> {
-    let mut args = vec![
+/// Every path with uncommitted changes, untracked files included.
+pub(crate) fn uncommitted(env: &Env, repo: &Path) -> Result<Vec<String>> {
+    let args = [
         "status",
         "--porcelain",
         "-z",
         "--untracked-files=all",
         "--no-renames",
-        "--",
     ];
-    args.extend(pathspecs);
     // Entries are `XY path`, NUL-separated.
     Ok(run(env, repo, &args)?
         .split('\0')
