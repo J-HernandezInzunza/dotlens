@@ -19,19 +19,6 @@ sh demos/record.sh intro             # one
 | `secret` | A token held back from the data repo, with how to allow it |
 | `tour` | The whole loop on one machine: capture, push past the other machine's commit, apply, merge |
 
-## Images
-
-After a change to the screen, retake the README's images and the icon, then look at them:
-
-```sh
-sh demos/shots.sh                          # into assets/, light and dark
-sh demos/shots.sh --site target/site-shots # every image at twice the size, for the tools site
-```
-
-They come from the demos' worlds: `demos/<demo>/<name>.shots` has the keys, and each `Shot` line
-saves one image in both themes. The icon is drawn from `assets/icon.svg` with Chrome (or
-`CHROME_PATH`). The text uses the fonts on your machine, so retake them all on the same one.
-
 ## Adding one
 
 Make a folder with two files:
