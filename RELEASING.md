@@ -18,6 +18,11 @@ In the repository's **Settings → Environments**, create `release` with the sec
 fine-grained token with contents read and write on `homebrew-tap` only. When it expires, the tap
 job fails on push; make a new one and re-run the job.
 
+## Once: crates.io
+
+On crates.io, each of the three crates has this repository as a trusted publisher (**Settings →
+Trusted Publishing**): workflow `crates.yml`, environment `release`. There's no token to renew.
+
 ## Each release
 
 1. **The version PR.** On a branch from `main`, set `version` under `[workspace.package]` in
@@ -41,14 +46,10 @@ job fails on push; make a new one and re-run the job.
    brew update && brew install j-hernandezinzunza/tap/dotlens && dotlens --version
    ```
 
-4. **crates.io.** From the tagged commit, with a token from `cargo login`:
-
-   ```sh
-   cargo publish --workspace
-   ```
-
-   It publishes `dotlens-core`, `dotlens-tui` and `dotlens`, in that order. A published version
-   can't be replaced or deleted, only yanked, so this comes last. Pre-releases skip it.
+   Publishing also runs `.github/workflows/crates.yml`, which publishes `dotlens-core`, `dotlens-tui`
+   and `dotlens` to crates.io, in that order. A version there can't be replaced or deleted, only
+   yanked, so check the draft first. If the job stops partway, re-run it: it skips the crates that are
+   already there. Pre-releases skip both.
 
 ## Checking the formula template
 
