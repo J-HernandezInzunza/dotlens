@@ -160,6 +160,9 @@ pub(crate) fn uncommitted(env: &Env, repo: &Path) -> Result<Vec<String>> {
         "-z",
         "--untracked-files=all",
         "--no-renames",
+        // Git would open each submodule, and stop at a broken one. `all` would also hide a file
+        // that took a submodule's place.
+        "--ignore-submodules=dirty",
     ];
     // Entries are `XY path`, NUL-separated.
     Ok(run(env, repo, &args)?

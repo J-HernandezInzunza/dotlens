@@ -1240,6 +1240,55 @@ target = "~/.gitconfig"
         assert_eq!(calls(2), calls(20));
     }
 
+    /// Adds a one-file repo to the data repo as a submodule at `path`, and commits it.
+    fn add_submodule(f: &Fixture, path: &str) {
+        let source = f.dir.path().join("source");
+        init_repo(&source);
+        write(&source.join("file"), "s");
+        git(&source, &["add", "-A"]);
+        git(&source, &["commit", "-q", "-m", "file"]);
+        let from = source.to_str().unwrap();
+        let allow = "protocol.file.allow=always";
+        git(
+            &f.repo,
+            &["-c", allow, "submodule", "--quiet", "add", from, path],
+        );
+        git(&f.repo, &["commit", "-q", "-m", "submodule"]);
+    }
+
+    // Git is asked about the whole repo, and stops at a submodule it can't open.
+    #[test]
+    fn a_broken_submodule_outside_every_entry_doesnt_stop_status() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "A")
+            .snapshot("base/.config/app/a", "A")
+            .snapshot("base/.config/app/b", "B");
+        add_submodule(&f, "elsewhere");
+        f.snapshot_uncommitted("base/.config/app/b", "edited");
+        write(&f.repo.join("elsewhere/.git"), "gitdir: /nowhere\n");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert_eq!(status.files.len(), 1);
+        assert!(matches!(status.issues[..], [Issue::UncommittedInRepo(_)]));
+    }
+
+    // HEAD has something at that path, but not this file.
+    #[test]
+    fn a_file_in_place_of_a_submodule_is_uncommitted() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        const SUB: &str = "base/.config/app/sub";
+        add_submodule(&f, SUB);
+        fs::remove_dir_all(f.repo.join(SUB)).unwrap();
+        f.snapshot_uncommitted(SUB, "x")
+            .live(".config/app/sub", "x");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert_eq!(status.files, []);
+        assert!(matches!(status.issues[..], [Issue::UncommittedInRepo(_)]));
+    }
+
     // Read together now, each still belongs to its own entry and profile.
     #[test]
     fn uncommitted_paths_are_found_in_every_entry_and_profile() {
