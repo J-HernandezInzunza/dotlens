@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fs_util;
 use crate::paths::{HomePath, Mode, ProfileName};
-use crate::{Error, Problem, Result};
+use crate::{Env, Error, Problem, Result};
+use crate::{fs_util, git};
 
 pub const MANIFEST_FILE: &str = "dotlens.toml";
 pub const MANIFEST_VERSION: u32 = 1;
@@ -132,12 +132,22 @@ impl Manifest {
     pub fn load(repo: &Path) -> Result<Manifest> {
         let path = Manifest::path(repo);
         let text = fs_util::read(&path)?;
+        Manifest::parse(&text, path)
+    }
+
+    /// [`Manifest::load`] as of the last commit, whatever the file says now.
+    pub(crate) fn committed(env: &Env, repo: &Path) -> Result<Manifest> {
+        let text = git::run(env, repo, &["show", &format!("HEAD:{MANIFEST_FILE}")])?;
+        Manifest::parse(&text, Manifest::path(repo))
+    }
+
+    fn parse(text: &str, path: PathBuf) -> Result<Manifest> {
         let parse_error = |source| Error::Parse {
             path: path.clone(),
             source,
         };
 
-        let VersionOnly { version } = toml::from_str(&text).map_err(parse_error)?;
+        let VersionOnly { version } = toml::from_str(text).map_err(parse_error)?;
         if version != MANIFEST_VERSION {
             return Err(Error::UnsupportedVersion {
                 path,
@@ -146,7 +156,7 @@ impl Manifest {
             });
         }
 
-        let manifest: Manifest = toml::from_str(&text).map_err(parse_error)?;
+        let manifest: Manifest = toml::from_str(text).map_err(parse_error)?;
         let problems = manifest.problems();
         if problems.is_empty() {
             Ok(manifest)

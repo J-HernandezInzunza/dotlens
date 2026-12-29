@@ -12,7 +12,7 @@ use crate::content::{Content, check_room, read_live};
 use crate::git::RepoState;
 use crate::history::last_touches;
 use crate::machine::MachineConfig;
-use crate::manifest::{Entry, MANIFEST_FILE, Manifest};
+use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
 use crate::scan::{Issue, Item, ItemKind, scan, sha256_hex};
 use crate::state::{Op, RepoId, StateLock, SyncState};
@@ -236,21 +236,17 @@ impl Context {
     /// Records each of `adopts` as synced, unless its base already says so: another run may have
     /// recorded a capture or restore of the same content since, and that record stays.
     ///
-    /// Only what's committed now counts, the manifest and its modes included: anything else can
-    /// be undone without a trace, and would then read as changed there. So this is the only
+    /// Only what's committed now counts, the modes in the manifest included: anything else can be
+    /// undone without a trace, and would then read as changed there. So this is the only
     /// place that records a match, and a command's own files aren't matches: it records those.
     fn record_adopts(&self, state: &mut SyncState, adopts: &[Adopt]) -> Result<()> {
         if adopts.is_empty() {
             return Ok(());
         }
-        let mut paths = vec![MANIFEST_FILE];
-        paths.extend(adopts.iter().map(|adopt| adopt.repo_path.as_str()));
+        let paths: Vec<&str> = adopts.iter().map(|a| a.repo_path.as_str()).collect();
         let committed = git::committed(&self.env, &self.repo, &paths)?;
-        if !committed.contains(MANIFEST_FILE) {
-            return Ok(());
-        }
-        // The adopts may come from a plan made with another manifest.
-        let now = self.with_manifest(Manifest::load(&self.repo)?);
+        // The adopts may come from a manifest edited since, or one with edits not committed.
+        let now = self.with_manifest(Manifest::committed(&self.env, &self.repo)?);
         let commit = self.head()?;
         let at = self.env.clock.now();
         for Adopt {
