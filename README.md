@@ -257,7 +257,7 @@ To propose a recipe, see [its guide](crates/dotlens-core/recipes/README.md).
 | Leaves real files in your home, not links | Yes | No | Yes |
 | Merges against the version both sides last synced | No | No | Yes |
 | Offers config to track when you set up | No | No | No |
-| Has a full-screen view built in | No | No | No |
+| Has a terminal view built in | No | No | No |
 | Scans for secrets on capture and push | On add | No | No |
 | Undoes what it wrote to your home | No | Links | In git |
 
