@@ -18,7 +18,11 @@ done
 
 "$here/render-formula.sh" 1.2.3 "$work/sums" > "$work/dotlens.rb" || fail "a valid release was refused"
 grep -q '@' "$work/dotlens.rb" && fail "a placeholder was left: $(grep '@' "$work/dotlens.rb")"
-grep -q '^  version "1.2.3"$' "$work/dotlens.rb" || fail "version not filled in"
+for target in $targets; do
+  grep -q "/download/v1.2.3/dotlens-1.2.3-$target.tar.gz\"\$" "$work/dotlens.rb" || fail "no 1.2.3 download for $target"
+done
+# Homebrew reads the version from the URLs, and its audit fails on a line that repeats it.
+grep -q '^  version ' "$work/dotlens.rb" && fail "the formula repeats its version"
 grep -q '"0000000000000000000000000000000000000000000000000000000000000003" # aarch64-unknown-linux-gnu$' \
   "$work/dotlens.rb" || fail "a target's checksum isn't next to its own name"
 ruby -c "$work/dotlens.rb" > /dev/null || fail "the formula isn't valid Ruby"
