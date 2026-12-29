@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::capture::{adopts, record_adopts};
+use crate::capture::{Adopt, adopts};
 use crate::compare::{Base, FileState, State, classify};
 use crate::content::{Content, check_room, read_live};
 use crate::git::RepoState;
 use crate::history::last_touches;
 use crate::machine::MachineConfig;
-use crate::manifest::{Entry, MANIFEST_FILE, Manifest};
+use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
 use crate::scan::{Issue, Item, ItemKind, scan, sha256_hex};
-use crate::state::{RepoId, StateLock, SyncState};
+use crate::state::{Op, RepoId, StateLock, SyncState};
 use crate::{Env, Error, Result, git};
 
 /// Loaded once per run (or kept open by a TUI or desktop app, with [`Context::refresh`]).
@@ -209,10 +209,7 @@ impl Context {
     /// Records each file this machine and the data repo agree on, and each one gone from both, as
     /// synced. Without it, an edit made the same on two machines keeps its older base, and the
     /// next change on either one reads as made on both, or on the wrong one.
-    ///
-    /// Only what's committed counts, the manifest and its modes included: anything else can be
-    /// undone without a trace, and would then read as changed there. An error means a match may
-    /// not be saved; the next call tries again.
+    /// An error means a match may not be saved; the next call tries again.
     pub(crate) fn record_matches(&mut self, lock: &StateLock) -> Result<()> {
         // What can't be read now is reported by whatever reads it next, and a pull may bring the
         // fix (of a bad pattern in `dotlens.toml`, say).
@@ -226,22 +223,50 @@ impl Context {
         if !lock.is_for(&self.env, &self.state.repo.root_commit) {
             return Ok(());
         }
-        let mut matches = adopts(&status);
-        let mut paths = vec![MANIFEST_FILE];
-        paths.extend(matches.iter().map(|adopt| adopt.repo_path.as_str()));
-        let committed = git::committed(&self.env, &self.repo, &paths)?;
-        if !committed.contains(MANIFEST_FILE) {
-            return Ok(());
-        }
-        matches.retain(|adopt| committed.contains(&adopt.repo_path));
-
         let mut state = self.state.clone();
         self.record_gone(&mut state)?;
-        let at = self.env.clock.now();
-        record_adopts(&mut state, &matches, &self.head()?, at);
+        self.record_adopts(&mut state, &adopts(&status))?;
         if state != self.state {
             state.save(&self.env, lock)?;
             self.state = state;
+        }
+        Ok(())
+    }
+
+    /// Records each of `adopts` as synced, unless its base already says so: another run may have
+    /// recorded a capture or restore of the same content since, and that record stays.
+    ///
+    /// Only what's committed now counts, the modes in the manifest included: anything else can be
+    /// undone without a trace, and would then read as changed there. So this is the only
+    /// place that records a match, and a command's own files aren't matches: it records those.
+    fn record_adopts(&self, state: &mut SyncState, adopts: &[Adopt]) -> Result<()> {
+        if adopts.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<&str> = adopts.iter().map(|a| a.repo_path.as_str()).collect();
+        let committed = git::committed(&self.env, &self.repo, &paths)?;
+        // The adopts may come from a manifest edited since, or one with edits not committed.
+        let now = self.with_manifest(Manifest::committed(&self.env, &self.repo)?);
+        let commit = self.head()?;
+        let at = self.env.clock.now();
+        for Adopt {
+            repo_path,
+            state: live,
+        } in adopts
+        {
+            if !committed.contains(repo_path) {
+                continue;
+            }
+            let snapshot = self.read_snapshot(repo_path)?.state();
+            let snapshot = snapshot.map(|state| now.stored_state(repo_path, state));
+            let recorded = match (state.base(repo_path), live) {
+                (Base::Present(base), Some(live)) => base == live,
+                (Base::Missing, None) => true,
+                _ => false,
+            };
+            if snapshot == *live && !recorded {
+                state.record(repo_path, live.clone(), &commit, Op::Adopt, at);
+            }
         }
         Ok(())
     }
@@ -260,6 +285,13 @@ impl Context {
         self.save(&txn)?;
         drop(txn);
         self.refresh()
+    }
+
+    /// [`Context::finish`], recording the matches the plan came across too. What can't be
+    /// checked is left out: the command did its work, and the next pull tries again.
+    pub(crate) fn finish_recording(&mut self, mut txn: Txn, adopts: &[Adopt]) -> Result<()> {
+        let _ = self.record_adopts(&mut txn.state, adopts);
+        self.finish(txn)
     }
 
     /// Saves the sync state so far and keeps the lock.
@@ -342,7 +374,7 @@ impl Context {
     /// Compares every path under this machine's entries. Reads only; recording a base that
     /// `Clean { record_base }` asks for is left to the next pull, capture or restore.
     pub fn status(&self) -> Result<Status> {
-        let mut status = Status::default();
+        let mut scanned = Vec::new();
         let entries = self
             .manifest
             .entries
@@ -353,6 +385,7 @@ impl Context {
             // The profile folder stands in for home, so snapshot paths line up with live ones.
             let snapshot_root = self.repo.join(entry.profile.as_str());
             let snapshot = scan(entry, &snapshot_root)?;
+            let mut issues = Vec::new();
             // Unreadable isn't missing: a path at or under one either side couldn't read gets no
             // state, so nothing offers to delete or restore it.
             let mut unreadable: Vec<PathBuf> = live
@@ -388,18 +421,12 @@ impl Context {
                     here.is_some_and(|here| synced == Base::Present(&FileState::from(&here.kind)))
                 };
                 if let Some(link) = link.filter(|link| !replaced(link)) {
-                    status
-                        .issues
-                        .push(Issue::LinkedFolder(link.under(&self.env.home)));
+                    issues.push(Issue::LinkedFolder(link.under(&self.env.home)));
                     unreadable.push(PathBuf::from(link.relative()));
                 }
             }
-            status.issues.extend(live.issues);
-            status.issues.extend(snapshot.issues);
-            // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
-            // crashed after its commit), so it gets no state either.
-            let entry_path = format!("{}/{}", entry.profile, entry.target.relative());
-            let uncommitted = git::uncommitted(&self.env, &self.repo, &[&entry_path])?;
+            issues.extend(live.issues);
+            issues.extend(snapshot.issues);
 
             let mut sides: BTreeMap<HomePath, Sides> = BTreeMap::new();
             for item in live.items {
@@ -409,7 +436,21 @@ impl Context {
                 let state = self.snapshot_state(&repo_path(entry, &item.path), &item.kind);
                 sides.entry(item.path).or_default().snapshot = Some(state);
             }
+            scanned.push((entry, issues, unreadable, sides));
+        }
 
+        // Uncommitted content is half-written (a hand edit, a conflicted pull, a capture that
+        // crashed after its commit), so it gets no state either. Asked once for every entry, and
+        // after the scans, so an edit made meanwhile isn't taken for committed.
+        let uncommitted: HashSet<String> = match scanned.is_empty() {
+            true => HashSet::new(),
+            false => git::uncommitted(&self.env, &self.repo)?
+                .into_iter()
+                .collect(),
+        };
+        let mut status = Status::default();
+        for (entry, issues, unreadable, sides) in scanned {
+            status.issues.extend(issues);
             for (path, Sides { live, snapshot }) in sides {
                 if unreadable
                     .iter()
@@ -530,7 +571,7 @@ pub(crate) mod tests {
     use crate::git::tests::{git, init_repo};
     use crate::machine::{MachineName, RepoPath};
     use crate::paths::Mode;
-    use crate::state::{Op, StateLock};
+    use crate::state::StateLock;
     use crate::{Error, FixedClock};
 
     const MANIFEST: &str = r#"
@@ -1018,6 +1059,137 @@ target = "~/.gitconfig"
         }
     }
 
+    const TWO: &str = "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n";
+    const APP_A: &str = "base/.config/app/a";
+
+    /// Runs `command` on `a` (or tracks another file), with `between` called between its plan
+    /// and its apply.
+    fn run_on_a(f: &Fixture, command: &str, between: &dyn Fn()) -> Result<()> {
+        use crate::{Action, MergeTool, Pick};
+        let mut ctx = Context::load(f.env.clone())?;
+        let pick = |action| {
+            [Pick {
+                repo_path: APP_A.into(),
+                action,
+            }]
+        };
+        match command {
+            "capture" => {
+                let plan = ctx.plan_capture(&pick(Action::Capture))?;
+                between();
+                ctx.apply_capture(plan).map(|_| ())
+            }
+            "apply" => {
+                let plan = ctx.plan_restore(&pick(Action::Restore))?;
+                between();
+                ctx.apply_restore(plan).map(|_| ())
+            }
+            "merge" => {
+                let merged = ctx.merge(APP_A, &MergeTool::Command("exit 1".into()))?;
+                let plan = ctx.plan_merge(&[merged.unwrap()])?;
+                between();
+                ctx.apply_merge(plan).map(|_| ())
+            }
+            _ => {
+                let path = HomePath::try_from("~/.vimrc".to_string()).unwrap();
+                let plan = ctx.plan_track(&path, &ctx.profile_for(&path))?;
+                between();
+                ctx.apply_track(plan).map(|_| ())
+            }
+        }
+    }
+
+    /// `.zshrc` in sync, and `a` ready for `command`.
+    fn ready_for(command: &str) -> Fixture {
+        let f = Fixture::new(TWO, &["base"]);
+        f.live(".zshrc", "x\n").live(".vimrc", "v\n");
+        f.snapshot("base/.zshrc", "x\n")
+            .base("base/.zshrc", Some("x\n"));
+        let old = "one\ntwo\nthree\n";
+        f.live(".config/app/a", old)
+            .snapshot(APP_A, old)
+            .base(APP_A, Some(old));
+        // The base's commit, which a merge reads.
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+        let txn = ctx.begin(None).unwrap();
+        ctx.finish(txn).unwrap();
+        if command != "apply" {
+            f.live(".config/app/a", "ONE\ntwo\nthree\n");
+        }
+        if command != "capture" {
+            f.snapshot(APP_A, "one\ntwo\nTHREE\n");
+        }
+        f
+    }
+
+    const COMMANDS: [&str; 4] = ["capture", "apply", "merge", "track"];
+
+    #[test]
+    fn no_command_records_a_match_with_a_mode_that_isnt_committed() {
+        let zshrc_after = |command: &'static str, discarded_before_apply: bool| {
+            let f = ready_for(command);
+            chmod(&f.env.home.join(".zshrc"), 0o600);
+            let modes = format!("{TWO}[modes]\n\"base/.zshrc\" = \"0600\"\n");
+            f.snapshot_uncommitted("dotlens.toml", &modes);
+            let discard = || {
+                git(&f.repo, &["checkout", "-q", "dotlens.toml"]);
+            };
+            let ran = run_on_a(&f, command, &|| {
+                if discarded_before_apply {
+                    discard();
+                }
+            });
+            match command {
+                "track" => assert!(matches!(ran, Err(Error::RepoDirty(_))), "{ran:?}"),
+                _ => ran.unwrap(),
+            }
+            discard();
+            (command, f.status()[".zshrc"])
+        };
+        let here = State::ChangedHere { mode_only: true };
+
+        let after = COMMANDS.map(|command| zshrc_after(command, false));
+        assert_eq!(after, COMMANDS.map(|command| (command, here)));
+
+        // A track refuses this one, or commits the mode it was planned with.
+        let others = ["capture", "apply", "merge"];
+        let after = others.map(|command| zshrc_after(command, true));
+        assert_eq!(after, others.map(|command| (command, here)));
+    }
+
+    #[test]
+    fn no_command_records_a_match_with_a_file_git_doesnt_have() {
+        let after = COMMANDS.map(|command| {
+            let f = ready_for(command);
+            f.snapshot(".gitignore", "ignored\n");
+            let copy = "base/.config/app/ignored";
+            f.live(".config/app/ignored", "x\n")
+                .snapshot_uncommitted(copy, "x\n");
+
+            run_on_a(&f, command, &|| ()).unwrap();
+
+            fs::remove_file(f.repo.join(copy)).unwrap();
+            (command, f.status()[".config/app/ignored"])
+        });
+        assert_eq!(after, COMMANDS.map(|command| (command, State::Untracked)));
+    }
+
+    #[test]
+    fn every_command_records_the_matches_it_comes_across() {
+        let after = COMMANDS.map(|command| {
+            let f = ready_for(command);
+            f.live(".config/app/same", "x\n")
+                .snapshot("base/.config/app/same", "x\n");
+
+            run_on_a(&f, command, &|| ()).unwrap();
+
+            f.live(".config/app/same", "newer\n");
+            (command, f.status()[".config/app/same"])
+        });
+        let here = State::ChangedHere { mode_only: false };
+        assert_eq!(after, COMMANDS.map(|command| (command, here)));
+    }
+
     // A folder that can't be read, or a deletion in the repo nobody committed, says nothing.
     #[test]
     fn a_base_stays_while_its_file_may_still_be_there() {
@@ -1038,6 +1210,114 @@ target = "~/.gitconfig"
         for path in ["base/.config/app/sub/a", "base/.config/app/b"] {
             assert!(matches!(ctx.state.base(path), Base::Present(_)), "{path}");
         }
+    }
+
+    // It reads the whole repo's files, so once per entry adds up.
+    #[test]
+    fn status_asks_git_what_isnt_committed_once_for_any_number_of_entries() {
+        let calls = |count: usize| {
+            let entries: String = (0..count)
+                .map(|k| format!("[[entry]]\nprofile = \"base\"\ntarget = \"~/.rc{k}\"\n"))
+                .collect();
+            let f = Fixture::new(
+                &format!("version = 1\n[profiles.base]\n{entries}"),
+                &["base"],
+            );
+            for k in 0..count {
+                f.snapshot_uncommitted(&format!("base/.rc{k}"), "x");
+            }
+            let log = f.dir.path().join("calls.txt");
+            let env = Env {
+                git: crate::git::tests::logging_git(f.dir.path(), &log),
+                ..f.env.clone()
+            };
+            let ctx = Context::load(env).unwrap();
+            fs::write(&log, "").unwrap();
+            assert_eq!(ctx.status().unwrap().issues.len(), count);
+            fs::read_to_string(log).unwrap().lines().count()
+        };
+
+        assert_eq!(calls(2), calls(20));
+    }
+
+    /// Adds a one-file repo to the data repo as a submodule at `path`, and commits it.
+    fn add_submodule(f: &Fixture, path: &str) {
+        let source = f.dir.path().join("source");
+        init_repo(&source);
+        write(&source.join("file"), "s");
+        git(&source, &["add", "-A"]);
+        git(&source, &["commit", "-q", "-m", "file"]);
+        let from = source.to_str().unwrap();
+        let allow = "protocol.file.allow=always";
+        git(
+            &f.repo,
+            &["-c", allow, "submodule", "--quiet", "add", from, path],
+        );
+        git(&f.repo, &["commit", "-q", "-m", "submodule"]);
+    }
+
+    // Git is asked about the whole repo, and stops at a submodule it can't open.
+    #[test]
+    fn a_broken_submodule_outside_every_entry_doesnt_stop_status() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.live(".config/app/a", "A")
+            .snapshot("base/.config/app/a", "A")
+            .snapshot("base/.config/app/b", "B");
+        add_submodule(&f, "elsewhere");
+        f.snapshot_uncommitted("base/.config/app/b", "edited");
+        write(&f.repo.join("elsewhere/.git"), "gitdir: /nowhere\n");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert_eq!(status.files.len(), 1);
+        assert!(matches!(status.issues[..], [Issue::UncommittedInRepo(_)]));
+    }
+
+    // HEAD has something at that path, but not this file.
+    #[test]
+    fn a_file_in_place_of_a_submodule_is_uncommitted() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        const SUB: &str = "base/.config/app/sub";
+        add_submodule(&f, SUB);
+        fs::remove_dir_all(f.repo.join(SUB)).unwrap();
+        f.snapshot_uncommitted(SUB, "x")
+            .live(".config/app/sub", "x");
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert_eq!(status.files, []);
+        assert!(matches!(status.issues[..], [Issue::UncommittedInRepo(_)]));
+    }
+
+    // Read together now, each still belongs to its own entry and profile.
+    #[test]
+    fn uncommitted_paths_are_found_in_every_entry_and_profile() {
+        const ODD: &str = "[a] *?";
+        let manifest = format!(
+            "version = 1\n[profiles.base]\n[profiles.work]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n[[entry]]\nprofile = \"work\"\ntarget = \"~/{ODD}\"\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.é\"\n"
+        );
+        let f = Fixture::new(&manifest, &["base", "work"]);
+        let paths = [
+            "base/.config/app/sub/x".to_string(),
+            format!("work/{ODD}"),
+            "work/.é".to_string(),
+        ];
+        for path in &paths {
+            f.snapshot(path, "x");
+        }
+        f.snapshot("base/.config/app/kept", "x");
+        // The same names in the other profile, which say nothing about these.
+        f.snapshot_uncommitted("work/.config/app/kept", "x");
+        for path in &paths {
+            f.snapshot_uncommitted(path, "edited");
+        }
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        let issues: Vec<&Path> = status.issues.iter().map(Issue::path).collect();
+        assert_eq!(issues, paths.each_ref().map(|path| f.repo.join(path)));
+        let compared: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
+        assert_eq!(compared, ["base/.config/app/kept"]);
     }
 
     // A refresh runs this on every change; a process per file made it take seconds.

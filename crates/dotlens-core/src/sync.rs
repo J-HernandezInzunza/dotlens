@@ -1125,6 +1125,22 @@ mod tests {
         );
     }
 
+    // Editing `dotlens.toml` by hand is fine: only the modes it holds are part of a match.
+    #[test]
+    fn an_uncommitted_manifest_doesnt_stop_a_real_match_being_recorded() {
+        let (fx, other, mut ctx) = both_synced();
+        fx.live(".zshrc", "same\n");
+        push_from(&other, "same\n");
+        let modes = "[modes]\n\"base/.gitconfig\" = \"0600\"\n";
+        let edited = format!("{MANIFEST}# a comment\n{modes}");
+        std::fs::write(fx.repo.join("dotlens.toml"), edited).unwrap();
+
+        ctx.pull().unwrap();
+
+        fx.live(".zshrc", "newer\n");
+        assert_eq!(fx.status()[".zshrc"], HERE);
+    }
+
     // The full-screen view keeps a context open while another run captures.
     #[test]
     fn a_match_is_with_the_manifest_as_it_is_now() {

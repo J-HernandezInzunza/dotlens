@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::capture::{
-    CaptureItem, CapturePlan, IgnoreItem, Pick, StartFrom, file_count, file_lines, record_adopts,
+    CaptureItem, CapturePlan, IgnoreItem, Pick, StartFrom, file_count, file_lines,
 };
 use crate::commit::Change;
 use crate::compare::{Action, State};
@@ -599,7 +599,7 @@ impl Context {
 
     /// This machine's context with `manifest` in place of the repo's, for planning against a
     /// manifest not written yet.
-    fn with_manifest(&self, manifest: Manifest) -> Context {
+    pub(crate) fn with_manifest(&self, manifest: Manifest) -> Context {
         Context {
             env: self.env.clone(),
             config: self.config.clone(),
@@ -711,8 +711,7 @@ impl Context {
             txn.state
                 .record(&item.repo_path, item.live.clone(), &commit, Op::Capture, at);
         }
-        record_adopts(&mut txn.state, adopt, &commit, at);
-        self.finish(txn)?;
+        self.finish_recording(txn, adopt)?;
         Ok(TrackOutcome {
             entry: change.entry,
             commit,
