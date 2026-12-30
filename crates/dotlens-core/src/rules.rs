@@ -433,6 +433,11 @@ impl Rules {
         matches_any(&self.excludes, path, is_dir)
     }
 
+    /// True when the entry tracks the file or link at `path`, inside its folder.
+    pub(crate) fn takes(&self, path: &Path) -> bool {
+        !self.excludes(path, false) && self.includes(path)
+    }
+
     /// True when the entry has no `include` list, or the file matches it.
     pub(crate) fn includes(&self, path: &Path) -> bool {
         self.includes_path(path, false)

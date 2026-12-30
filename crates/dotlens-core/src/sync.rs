@@ -1167,6 +1167,9 @@ mod tests {
     #[test]
     fn a_pull_keeps_records_another_run_saved_since_the_context_loaded() {
         let (fx, other, _) = both_synced();
+        let entry = "\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.gitconfig\"\n";
+        let manifest = std::fs::read_to_string(fx.repo.join("dotlens.toml")).unwrap() + entry;
+        commit_file(&fx.repo, "dotlens.toml", &manifest, "Track");
         commit_file(&fx.repo, "base/.gitconfig", "x\n", "Capture");
         fx.live(".gitconfig", "x\n").live(".zshrc", "same\n");
         let mut open = pushed(&fx);
@@ -1187,6 +1190,47 @@ mod tests {
 
     const FOLDER: &str =
         "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n";
+
+    // An edit that isn't committed can be taken back, and the records have to be there then.
+    #[test]
+    fn a_pull_keeps_the_records_of_what_only_an_uncommitted_edit_stops_tracking() {
+        let ignored = FOLDER.to_string() + "ignore = [\"/*\"]\n";
+        for edited in ["version = 1\n[profiles.base]\n", &ignored] {
+            let (fx, _hub) = with_hub();
+            commit_file(&fx.repo, "dotlens.toml", FOLDER, "manifest");
+            for (name, here, there) in [
+                ("deleted-here", None, Some("a")),
+                ("deleted-there", Some("a"), None),
+                ("changed-here", Some("b"), Some("a")),
+                ("changed-there", Some("a"), Some("b")),
+            ] {
+                let path = format!(".config/app/{name}");
+                if let Some(contents) = here {
+                    fx.live(&path, contents);
+                }
+                if let Some(contents) = there {
+                    fx.snapshot(&format!("base/{path}"), contents);
+                }
+                fx.base(&format!("base/{path}"), Some("a"));
+            }
+            let states = || fx.status().into_values().collect::<Vec<_>>();
+            assert_eq!(
+                states(),
+                [HERE, THERE, State::DeletedHere, State::DeletedThere]
+            );
+            pushed(&fx);
+
+            fx.snapshot_uncommitted("dotlens.toml", edited);
+            Context::load(fx.env.clone()).unwrap().pull().unwrap();
+            fx.snapshot_uncommitted("dotlens.toml", FOLDER);
+
+            assert_eq!(
+                states(),
+                [HERE, THERE, State::DeletedHere, State::DeletedThere],
+                "{edited}"
+            );
+        }
+    }
 
     // Put in the data repo's folder by hand, where git doesn't have it.
     #[test]
