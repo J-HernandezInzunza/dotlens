@@ -120,10 +120,12 @@ impl Context {
     /// with nothing saved.
     fn status_after_switch(&self, name: &ProfileName) -> Result<Status> {
         let mut after = self.with_home(&self.env.home);
-        after.records_before_switch(None, name)?;
+        // As apply_use_profile does it, saving nothing.
+        let _ = after.record_matches_before_switch();
+        after.drop_outdated_records(name);
         after.config.profiles = vec![name.clone()];
         // The switch goes on without these records too.
-        let _ = after.records_after_switch(None, name, &self.config.profiles);
+        let _ = after.records_after_switch(name, &self.config.profiles);
         after.status()
     }
 
@@ -187,42 +189,37 @@ impl Context {
             return Err(Error::ChangedSincePlan(changed.into_iter().collect()));
         }
 
-        self.records_before_switch(Some(&lock), name)?;
+        // The switch goes on without this: a match that isn't recorded is asked about.
+        let _ = self.save_records(&lock, Context::record_matches_before_switch);
+        // Saved before the config is. If this run stops in between, nothing was switched; the other
+        // way around, an old record of `name` would make another profile's contents a change to
+        // capture.
+        self.save_records(&lock, |ctx| {
+            ctx.drop_outdated_records(name);
+            Ok(())
+        })?;
         MachineConfig::save_profile(&self.env, &lock, name)?;
         *self = Context::load_unchecked(self.env.clone())?;
-        let recorded = self.records_after_switch(Some(&lock), name, &plan.basis.profiles);
+        // If this run stops before these are saved, status asks about what it would apply.
+        let recorded = self.save_records(&lock, |ctx| {
+            ctx.records_after_switch(name, &plan.basis.profiles)
+        });
         Ok(recorded.err())
     }
 
-    /// Gets the records ready for this machine to use `name`, while it still uses the others. For
-    /// `lock`, here and in what follows, see [`Context::keep_records`].
-    fn records_before_switch(
-        &mut self,
-        lock: Option<&StateLock>,
-        name: &ProfileName,
-    ) -> Result<()> {
-        // So a match with no record yet has one to go by; one that can't be recorded is asked about.
-        // Only with a valid config: this drops the records of a profile that's gone.
-        if self.check_profiles().is_ok() {
-            let _ = self.record_loaded_matches(lock);
+    /// Records what matches under the profiles used until now, so each match has a record to go by.
+    /// Only with a valid config: this drops the records of a profile that's gone.
+    fn record_matches_before_switch(&mut self) -> Result<()> {
+        match self.check_profiles() {
+            Ok(()) => self.record_loaded_matches(),
+            Err(_) => Ok(()),
         }
-        // Used until now among others, its records are up to date; with an overlap, the file here
-        // may be another one's.
-        if !self.config.profiles.contains(name) || self.profiles_overlap() {
-            self.drop_outdated_records(lock, name)?;
-        }
-        Ok(())
     }
 
     /// Records what the switch from the `old` profiles leaves here, once this machine uses `name`.
-    fn records_after_switch(
-        &mut self,
-        lock: Option<&StateLock>,
-        name: &ProfileName,
-        old: &[ProfileName],
-    ) -> Result<()> {
-        self.record_switch(lock, name, old)?;
-        self.record_loaded_matches(lock)
+    fn records_after_switch(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
+        self.record_switch(name, old)?;
+        self.record_loaded_matches()
     }
 
     /// Records each file that's still what this machine last synced under one of the `old`
@@ -230,12 +227,7 @@ impl Context {
     /// person changed nothing in it, so it reads as changed there, and an apply finishes the
     /// switch. It goes by the records alone: the old profile may have changed since, or be gone.
     /// A file `name` has nothing for gets no record: it would read as deleted there.
-    fn record_switch(
-        &mut self,
-        lock: Option<&StateLock>,
-        name: &ProfileName,
-        old: &[ProfileName],
-    ) -> Result<()> {
+    fn record_switch(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
         // Each file's path in `name`'s folder, and what it holds here.
         let mut unchanged = Vec::new();
         for (repo_path, record) in &self.state.entries {
@@ -273,20 +265,21 @@ impl Context {
                 state.record(path, Some(here.clone()), root, Op::Adopt, at);
             }
         }
-        self.keep_records(lock, state)
+        self.state = state;
+        Ok(())
     }
 
     /// Drops the sync record of each of the profile's files that isn't here as last synced, or
     /// can't be read. While the profile wasn't used, another one may have written the file or an
     /// apply deleted it, and against the old record that would read as this machine's own change,
     /// for a plain capture to put in the profile.
-    fn drop_outdated_records(
-        &mut self,
-        lock: Option<&StateLock>,
-        name: &ProfileName,
-    ) -> Result<()> {
-        let state = self.without_outdated(name);
-        self.keep_records(lock, state)
+    ///
+    /// Used until now among others, the profile's records are up to date, so they stay; with an
+    /// overlap, the file here may be another profile's.
+    fn drop_outdated_records(&mut self, name: &ProfileName) {
+        if !self.config.profiles.contains(name) || self.profiles_overlap() {
+            self.state = self.without_outdated(name);
+        }
     }
 
     fn without_outdated(&self, name: &ProfileName) -> SyncState {
@@ -302,7 +295,7 @@ impl Context {
         state
     }
 
-    /// [`Context::drop_outdated_records`] for a machine that's being set up. With nothing to drop,
+    /// Drops the same records for a machine that's being set up. With nothing to drop,
     /// it needs no lock and writes nothing.
     pub(crate) fn forget_outdated_records(&mut self, name: &ProfileName) -> Result<()> {
         if self.without_outdated(name) == self.state {
@@ -310,7 +303,10 @@ impl Context {
         }
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
         self.refresh()?;
-        self.drop_outdated_records(Some(&lock), name)
+        self.save_records(&lock, |ctx| {
+            ctx.state = ctx.without_outdated(name);
+            Ok(())
+        })
     }
 }
 
@@ -323,8 +319,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::capture::Pick;
     use crate::compare::Action;
-    use crate::context::tests::{Fixture, chmod, write};
-    use crate::git::tests::git;
+    use crate::context::tests::{Fixture, chmod, while_read_only, write};
+    use crate::git::tests::{git, git_failing_on};
     use crate::profiles::tests::{
         CLEAN, FOLDERS, MANIFEST, ctx, everything, head, manifest_text, profile, refused, sync,
         two_versions, used,
@@ -1192,5 +1188,141 @@ pub(crate) mod tests {
 
         assert_eq!(f.status()[".zshrc"], CLEAN);
         assert_eq!(record(&f, "personal/.zshrc").unwrap().op, Op::Adopt);
+    }
+
+    // What's saved, and when
+
+    /// What the sync state file says, as it is on disk.
+    fn saved(f: &Fixture) -> String {
+        let root = ctx(f).state().repo.root_commit.clone();
+        fs::read_to_string(SyncState::path(&f.env, &root).unwrap()).unwrap()
+    }
+
+    /// `personal` in use, with one record of each kind that a switch to `work` changes: `gone` is
+    /// tracked by nothing, `match` has no record yet, and `work`'s of `old` isn't what's here.
+    fn each_kind_of_record() -> Fixture {
+        let f = Fixture::new(FOLDERS, &["personal"]);
+        f.base("personal/gone", Some("x\n"))
+            .base("work/.config/app/old", Some("older\n"));
+        for name in ["match", "old"] {
+            f.live(&format!(".config/app/{name}"), "a\n")
+                .snapshot(&format!("personal/.config/app/{name}"), "a\n")
+                .snapshot(&format!("work/.config/app/{name}"), "b\n");
+        }
+        f
+    }
+
+    #[test]
+    fn a_plan_writes_no_record_and_needs_no_lock() {
+        let f = each_kind_of_record();
+        let before = saved(&f);
+        let held = StateLock::acquire(&f.env, &ctx(&f).state().repo.root_commit).unwrap();
+
+        let planned = view(&f, "work").to_apply;
+
+        assert_eq!(planned.len(), 2, "it tried the changes out: {planned:?}");
+        assert_eq!(saved(&f), before);
+        drop(held);
+        switch(&f, "work");
+        let records = ctx(&f).state().entries.clone();
+        let app = |profile: &str, name: &str| format!("{profile}/.config/app/{name}");
+        assert_eq!(
+            records.into_keys().collect::<Vec<_>>(),
+            [
+                app("personal", "match"),
+                app("personal", "old"),
+                app("work", "match"),
+                app("work", "old"),
+            ]
+        );
+        assert_eq!(f.status()[".config/app/old"], THERE);
+    }
+
+    #[test]
+    fn whats_recorded_before_an_error_is_saved() {
+        let mut f = each_kind_of_record();
+        // In sync with `work`: a match to record once it's used.
+        f.live(".config/app/same", "s\n")
+            .snapshot("personal/.config/app/same", "s\n")
+            .snapshot("work/.config/app/same", "s\n")
+            .base("personal/.config/app/match", Some("a\n"));
+        // Asked for which matches are committed: the last thing before they're recorded.
+        f.env.git = git_failing_on(f.dir.path(), "*'--name-only HEAD'");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_use_profile(&profile("work")).unwrap();
+
+        let unrecorded = ctx.apply_use_profile(plan).unwrap();
+
+        assert!(
+            matches!(unrecorded, Some(Error::Git { .. })),
+            "{unrecorded:?}"
+        );
+        let paths: Vec<_> = ctx.state().entries.keys().collect();
+        assert_eq!(
+            paths,
+            ["personal/.config/app/match", "work/.config/app/match"]
+        );
+        assert_eq!(Context::load(f.env.clone()).unwrap().state(), ctx.state());
+    }
+
+    #[test]
+    fn a_switch_whose_records_cant_be_saved_asks_about_what_it_would_apply() {
+        // With a match to record first, or not.
+        for synced in [true, false] {
+            let f = two_versions();
+            if !synced {
+                f.live(".zshrc", "z\n").snapshot("personal/.zshrc", "z\n");
+            }
+            let mut ctx = ctx(&f);
+            let plan = ctx.plan_use_profile(&profile("work")).unwrap();
+
+            let applied = while_read_only(&f.env.state_dir, || ctx.apply_use_profile(plan));
+
+            let unrecorded = applied.unwrap();
+            assert!(
+                matches!(unrecorded, Some(Error::Write { .. })),
+                "synced: {synced}, {unrecorded:?}"
+            );
+            assert_eq!(used(&f), ["work"], "synced: {synced}");
+            assert_eq!(f.status()[".gitconfig"], ASKED, "synced: {synced}");
+            assert_eq!(Context::load(f.env.clone()).unwrap().state(), ctx.state());
+        }
+    }
+
+    // Kept, `work`'s old record would make `personal`'s contents a change to capture into `work`.
+    #[test]
+    fn a_switch_that_cant_drop_an_old_record_is_refused() {
+        let f = two_versions();
+        f.base("work/.gitconfig", Some("b\n"));
+        let before = (everything(&f), saved(&f));
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_use_profile(&profile("work")).unwrap();
+
+        let applied = while_read_only(&f.env.state_dir, || ctx.apply_use_profile(plan));
+
+        let err = applied.unwrap_err();
+        assert!(matches!(err, Error::Write { .. }), "{err:?}");
+        assert_eq!((everything(&f), saved(&f)), before);
+        assert_eq!(Context::load(f.env.clone()).unwrap().state(), ctx.state());
+    }
+
+    // As when the process dies there: the profile in use changes only once no old record is left.
+    #[test]
+    fn old_records_are_dropped_before_the_config_is_written() {
+        let f = two_versions();
+        f.base("work/.gitconfig", Some("b\n"));
+        let before = everything(&f);
+        let mut open = ctx(&f);
+        let plan = open.plan_use_profile(&profile("work")).unwrap();
+
+        let applied = while_read_only(&f.env.config_dir, || open.apply_use_profile(plan));
+
+        let err = applied.unwrap_err();
+        assert!(matches!(err, Error::Write { .. }), "{err:?}");
+        assert_eq!(everything(&f), before);
+        assert_eq!(record(&f, "work/.gitconfig"), None);
+        assert_eq!(f.status()[".gitconfig"], CLEAN);
+        switch(&f, "work");
+        assert_eq!(f.status()[".gitconfig"], THERE);
     }
 }

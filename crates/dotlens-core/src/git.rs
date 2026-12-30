@@ -387,6 +387,16 @@ pub(crate) mod tests {
         path
     }
 
+    /// A `git` for `Env::git` that fails when its arguments match `pattern`, one of the shell's.
+    pub(crate) fn git_failing_on(dir: &Path, pattern: &str) -> PathBuf {
+        let path = dir.join("failing-git");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in {pattern}) echo refused >&2; exit 1;; esac\nexec git \"$@\"\n"
+        );
+        write_script(&path, &script);
+        path
+    }
+
     /// A `git` for `Env::git` that adds each call's arguments to `log`, one line per call.
     pub(crate) fn logging_git(dir: &Path, log: &Path) -> PathBuf {
         let path = dir.join("logging-git");

@@ -257,40 +257,41 @@ impl Context {
     ///
     /// Only what's committed counts: an edit of `dotlens.toml` can be taken back, and the records
     /// couldn't. With nothing committed to read, they all stay.
-    fn drop_untracked_records(&mut self, lock: Option<&StateLock>) -> Result<()> {
+    fn drop_untracked_records(&mut self) {
         let Ok(manifest) = Manifest::committed(&self.env, &self.repo) else {
-            return Ok(());
+            return;
         };
-        let mut state = self.state.clone();
         let profiles = manifest.profiles.keys();
         let takers: Vec<_> = profiles
             .map(|name| (name.as_str(), taken_by(&manifest, name, &self.env.home)))
             .collect();
-        state.entries.retain(|repo_path, _| {
+        self.state.entries.retain(|repo_path, _| {
             repo_path.split_once('/').is_some_and(|(profile, path)| {
                 takers
                     .iter()
                     .any(|(name, takes)| *name == profile && takes(path))
             })
         });
-        drop(takers);
-        self.keep_records(lock, state)
     }
 
-    /// Makes `state` this machine's records. With no lock it's only tried out, for a plan: nothing
-    /// is saved.
-    pub(crate) fn keep_records(
+    /// Runs `change`, which changes the records in memory, then saves them. What it changed before
+    /// an error is saved too. If they can't be saved, they go back to what the file has.
+    ///
+    /// A plan runs the same changes on a copy of the context and never calls this.
+    pub(crate) fn save_records(
         &mut self,
-        lock: Option<&StateLock>,
-        state: SyncState,
+        lock: &StateLock,
+        change: impl FnOnce(&mut Context) -> Result<()>,
     ) -> Result<()> {
-        if state != self.state {
-            if let Some(lock) = lock {
-                state.save(&self.env, lock)?;
-            }
-            self.state = state;
+        let saved = self.state.clone();
+        let changed = change(self);
+        if self.state != saved
+            && let Err(err) = self.state.save(&self.env, lock)
+        {
+            self.state = saved;
+            return Err(err);
         }
-        Ok(())
+        changed
     }
 
     /// Records the files that already match the data repo as synced, for right after a clone.
@@ -313,20 +314,22 @@ impl Context {
         if !lock.is_for(&self.env, &self.state.repo.root_commit) {
             return Ok(());
         }
-        self.record_loaded_matches(Some(lock))
+        self.save_records(lock, Context::record_loaded_matches)
     }
 
-    /// [`Context::record_matches`] on what's loaded now; see [`Context::keep_records`].
-    pub(crate) fn record_loaded_matches(&mut self, lock: Option<&StateLock>) -> Result<()> {
+    /// [`Context::record_matches`] on what's loaded now, in memory only. Every pull does it, and
+    /// so does a switch of profiles, on both sides of the change.
+    pub(crate) fn record_loaded_matches(&mut self) -> Result<()> {
         // Before status, which one bad pattern makes fail.
-        self.drop_untracked_records(lock)?;
+        self.drop_untracked_records();
         let Ok(status) = self.status() else {
             return Ok(());
         };
         let mut state = self.state.clone();
         self.record_gone(&mut state)?;
         self.record_adopts(&mut state, &adopts(&status))?;
-        self.keep_records(lock, state)
+        self.state = state;
+        Ok(())
     }
 
     /// Records each of `adopts` as synced, unless its base already says so: another run may have
@@ -723,7 +726,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::git::tests::{git, init_repo};
+    use crate::git::tests::{git, git_failing_on, init_repo};
     use crate::machine::{MachineName, RepoPath};
     use crate::paths::Mode;
     use crate::state::StateLock;
@@ -855,6 +858,14 @@ target = "~/.gitconfig"
                 .map(|f| (f.path.relative().to_string(), f.state))
                 .collect()
         }
+    }
+
+    /// Runs `change` while nothing can be made or replaced in `folder`.
+    pub(crate) fn while_read_only<T>(folder: &Path, change: impl FnOnce() -> T) -> T {
+        chmod(folder, 0o555);
+        let result = change();
+        chmod(folder, 0o755);
+        result
     }
 
     pub(crate) fn write(path: &Path, contents: &str) {
@@ -1242,6 +1253,44 @@ target = "~/.gitconfig"
     }
 
     // A TUI or desktop app keeps one Context open while files and the repo change.
+    /// Two changes to the records: one to drop, since no entry takes its path, and a match to add.
+    fn with_records_to_change() -> Fixture {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.base("base/untracked", Some("x"))
+            .live(".config/app/a", "a")
+            .snapshot("base/.config/app/a", "a");
+        f
+    }
+
+    #[test]
+    fn a_record_dropped_before_an_error_stays_dropped() {
+        let mut f = with_records_to_change();
+        // Asked for which matches are committed, after the drop.
+        f.env.git = git_failing_on(f.dir.path(), "*'--name-only HEAD'");
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+
+        let err = ctx.record_matching().unwrap_err();
+
+        assert!(matches!(err, Error::Git { .. }), "{err:?}");
+        assert!(ctx.state.entries.is_empty(), "{:?}", ctx.state.entries);
+        let saved = Context::load(f.env.clone()).unwrap();
+        assert_eq!(saved.state, ctx.state);
+    }
+
+    #[test]
+    fn records_that_cant_be_saved_stay_as_the_file_has_them() {
+        let f = with_records_to_change();
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+
+        let err = while_read_only(&f.env.state_dir, || ctx.record_matching()).unwrap_err();
+
+        assert!(matches!(err, Error::Write { .. }), "{err:?}");
+        let paths: Vec<_> = ctx.state.entries.keys().collect();
+        assert_eq!(paths, ["base/untracked"]);
+        let saved = Context::load(f.env.clone()).unwrap();
+        assert_eq!(saved.state, ctx.state);
+    }
+
     #[test]
     fn refresh_picks_up_a_changed_manifest() {
         let f = Fixture::new(MANIFEST, &["base"]);
