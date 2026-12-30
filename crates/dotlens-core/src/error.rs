@@ -232,8 +232,9 @@ pub enum Error {
     Diverged { ahead: usize, behind: usize },
 
     // `-X` and not `-c merge.renames=false`: git forgets that one at `git rebase --continue`.
+    // `-s recursive` for git 2.34 to 2.49, whose default strategy ignores `no-renames`.
     #[error(
-        "both machines changed {} since they last shared, so git can't put this machine's commits after the remote's on its own; nothing changed. In the data repo, run `git pull --rebase -X no-renames` and resolve the conflict with git",
+        "both machines changed {} since they last shared, so git can't put this machine's commits after the remote's on its own; nothing changed. In the data repo, run `git pull --rebase -s recursive -X no-renames` and resolve the conflict with git",
         .0.join(", ")
     )]
     RebaseConflict(Vec<String>),

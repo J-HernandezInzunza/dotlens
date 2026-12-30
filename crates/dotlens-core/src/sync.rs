@@ -217,8 +217,17 @@ impl Context {
             &self.env,
             &self.repo,
             // Git would take a file deleted there and a similar one added for a rename, and move
-            // this machine's edit into a file it never touched, with no conflict.
-            &["-c", "merge.renames=false", "rebase", "-q", "@{u}"],
+            // this machine's edit into a file it never touched, with no conflict. `recursive` is
+            // for git 2.34 to 2.49: their default, `ort`, ignores `no-renames`.
+            &[
+                "rebase",
+                "-q",
+                "-s",
+                "recursive",
+                "-X",
+                "no-renames",
+                "@{u}",
+            ],
         ) {
             // Stopped on a conflict: name the files, then put everything back as it was.
             if git::repo_state(&self.env, &self.repo)? != RepoState::Rebasing {

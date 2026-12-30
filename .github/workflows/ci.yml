@@ -31,6 +31,21 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # The runners above have a new git. Debian 12 has 2.39, from the versions whose default merge
+  # strategy ignores some options.
+  older-git:
+    name: Older git
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v7
+      - run: git --version
+      # Not as root: some tests need a folder that can't be read.
+      - run: |
+          useradd --create-home tester
+          chown -R tester .
+          su tester -c "PATH=$PATH CARGO_HOME=$CARGO_HOME RUSTUP_HOME=$RUSTUP_HOME cargo test --workspace"
+
   release-scripts:
     name: Release scripts
     runs-on: ubuntu-latest
