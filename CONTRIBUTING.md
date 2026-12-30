@@ -39,6 +39,8 @@ cargo test --workspace
 - **Made-up config only.** No real config files, tokens or usernames in tests, screenshots or examples.
 - **One change per pull request**, on a branch from `main`. Say what you checked and what you didn't.
   It's merged with a merge commit once CI is green and it's been reviewed.
+- **Start the title with the kind of change** (`feat:`, `fix:`, `docs:`, `chore:`), and word the rest for
+  someone who uses dotlens: the release notes list the titles.
 - **If the full-screen view looks different**, say so in the pull request: the README's images need
   retaking.
 
