@@ -3,7 +3,7 @@
 use dotlens_core::view::{self, ProfileRow, UseProfileView};
 use dotlens_core::{Context, Env, HomePath, ProfileName, State};
 
-use crate::render::{count, rows, state};
+use crate::render::{count, joined, rows, short_list, state};
 use crate::{CliError, ProfileCommand, Terminal, status};
 
 pub(crate) fn profile(
@@ -58,22 +58,12 @@ fn list(ctx: &Context, term: &mut Terminal) -> Result<(), CliError> {
 pub(crate) fn tracked<'a>(
     profiles: impl IntoIterator<Item = &'a ProfileRow>,
 ) -> Vec<(String, String)> {
-    let row = |row: &ProfileRow| (row.name.to_string(), some(&row.targets));
-    profiles.into_iter().map(row).collect()
-}
-
-/// "~/.zshrc, ~/.claude, ~/.pi/agent and 2 more".
-pub(crate) fn some(targets: &[HomePath]) -> String {
-    match targets {
+    let targets = |row: &ProfileRow| match row.targets.as_slice() {
         [] => "nothing tracked yet".into(),
-        [a, b, c, _, _, ..] => format!("{a}, {b}, {c} and {} more", targets.len() - 3),
-        few => joined(few),
-    }
-}
-
-fn joined<T: ToString>(names: &[T]) -> String {
-    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
-    names.join(", ")
+        targets => short_list(targets),
+    };
+    let row = |row: &ProfileRow| (row.name.to_string(), targets(row));
+    profiles.into_iter().map(row).collect()
 }
 
 fn add(
@@ -89,7 +79,7 @@ fn add(
         .filter(|row| row.used)
         .flat_map(|row| row.targets)
         .collect();
-    let what = some(&targets);
+    let what = short_list(&targets);
     let copy = !targets.is_empty()
         && (copy
             || term.interactive
@@ -221,20 +211,20 @@ fn show_switch(term: &mut Terminal, view: &UseProfileView) -> Result<(), CliErro
         )?;
     }
     if !view.left_behind.is_empty() {
-        let left = some(&view.left_behind);
+        let left = short_list(&view.left_behind);
         writeln!(out, "\nLeft from {stops}; {name} doesn't have it: {left}")?;
     }
     if !view.to_choose.is_empty() {
         writeln!(
             out,
             "\nAfter the switch, `dotlens status` asks you to choose for each: {}",
-            some(&view.to_choose)
+            short_list(&view.to_choose)
         )?;
     }
     let will = |verb: &str, wanted: fn(&State) -> bool| {
         let files = view.to_apply.iter().filter(|file| wanted(&file.state));
         let files: Vec<HomePath> = files.map(|file| file.path.clone()).collect();
-        (!files.is_empty()).then(|| format!("{verb} {}", some(&files)))
+        (!files.is_empty()).then(|| format!("{verb} {}", short_list(&files)))
     };
     let will = [
         will("replaces", |s| matches!(s, State::ChangedThere { .. })),

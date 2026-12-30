@@ -9,7 +9,7 @@ use dotlens_core::{
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::{App, Panel, PanelRow, came_along};
+use crate::app::{App, Panel, PanelRow, left_to_choose};
 use crate::dialog::not_shown;
 use crate::theme::Palette;
 use crate::ui::{below, bold, fg, row_text};
@@ -312,7 +312,7 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
             .map_or("in the data repo".to_string(), |m| format!("on {m}"))
     };
     match row.file.state {
-        State::Untracked if came_along(row) => lines.extend(note(
+        State::Untracked if left_to_choose(row) => lines.extend(note(
             p,
             match &row.file.also_in {
                 Some(profile) => format!("New here, and {profile} has it too."),

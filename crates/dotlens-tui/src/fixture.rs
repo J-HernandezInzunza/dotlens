@@ -287,7 +287,7 @@ pub(crate) fn scenario() -> Data {
     let tracked = overview
         .rows()
         .into_iter()
-        .filter(|row| !crate::app::came_along(row))
+        .filter(|row| !crate::app::left_to_choose(row))
         .cloned()
         .collect();
     let inventory = Inventory {

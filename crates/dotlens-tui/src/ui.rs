@@ -12,7 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
-use crate::app::{App, NoticeKind, Panel, PanelRow, came_along};
+use crate::app::{App, NoticeKind, Panel, PanelRow, left_to_choose};
 use crate::dialog::{self, Dialog};
 use crate::layout::{self, Areas, Rule, Slot};
 use crate::pane;
@@ -83,7 +83,7 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     // in the panels (new ones that came with a folder aren't tracked yet) and the ones in sync.
     let overview = &app.data.overview;
     let synced = overview.in_sync.len();
-    let to_capture = overview.capture.iter().filter(|row| !came_along(row));
+    let to_capture = overview.capture.iter().filter(|row| !left_to_choose(row));
     let tracked = synced + to_capture.count() + overview.restore.len() + overview.conflicts.len();
     let cant = overview.cant_compare.len();
     let in_sync = match (synced, tracked) {

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use dotlens_core::{FileDiff, FileStatus, LineKind, Side, State};
+use dotlens_core::{FileDiff, FileStatus, HomePath, LineKind, Side, State};
 
 /// A file's state in words.
 pub(crate) fn state(file: &FileStatus) -> String {
@@ -56,6 +56,19 @@ pub(crate) fn count(count: usize, noun: &str) -> String {
     } else {
         format!("{count} {noun}s")
     }
+}
+
+/// "~/.zshrc, ~/.claude, ~/.pi/agent and 2 more".
+pub(crate) fn short_list(paths: &[HomePath]) -> String {
+    match paths {
+        [a, b, c, _, _, ..] => format!("{a}, {b}, {c} and {} more", paths.len() - 3),
+        few => joined(few),
+    }
+}
+
+pub(crate) fn joined<T: ToString>(names: &[T]) -> String {
+    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+    names.join(", ")
 }
 
 /// Rows of a path and a note, the notes lined up.

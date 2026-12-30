@@ -1592,11 +1592,11 @@ impl App {
             return;
         }
         let i = self.focus.index();
-        let (all, came_along): (Vec<&Row>, Vec<&Row>) = self
+        let (all, by_hand): (Vec<&Row>, Vec<&Row>) = self
             .rows(self.focus)
             .iter()
-            .partition(|row| !came_along(row));
-        let left = came_along
+            .partition(|row| !left_to_choose(row));
+        let left = by_hand
             .iter()
             .filter(|row| !self.marked[i].contains(&row.file.path));
         let shared = left
@@ -2420,9 +2420,9 @@ fn grouped<'a>(
     lines
 }
 
-/// A new file that only came with its folder, so a tool may have written it, or that another
-/// profile has too, so it may be that one's.
-pub(crate) fn came_along(row: &Row) -> bool {
+/// A new file that choosing all leaves for the person to choose: it only came with its folder, and
+/// a tool may have written it, or another profile has a copy, and it may belong only there.
+pub(crate) fn left_to_choose(row: &Row) -> bool {
     row.file.state == State::Untracked && row.capture.is_none()
 }
 

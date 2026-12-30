@@ -7,8 +7,7 @@ use dotlens_core::{
     Pick, Row, State, Warning,
 };
 
-use crate::profile::some;
-use crate::render::{self, count, everywhere};
+use crate::render::{self, count, everywhere, short_list};
 use crate::{CliError, Terminal};
 
 /// What the command line named.
@@ -193,7 +192,7 @@ pub(crate) fn capture(
         not_now.push(format!(
             "{} that {who} has too: {} ({hint})",
             count(paths.len(), "new file"),
-            some(&paths)
+            short_list(&paths)
         ));
     }
     if needs_choice > 0 {
@@ -250,8 +249,8 @@ pub(crate) fn capture(
     Ok(())
 }
 
-/// New files a capture of everything leaves out, together by the first folder below the tracked
-/// one; one directly in it, or tracked by itself, is by itself.
+/// The new files a capture of everything leaves out, grouped by the first folder below the tracked
+/// one. A file directly in the tracked folder, or tracked by itself, is a group of its own.
 fn new_files(overview: &Overview) -> Vec<(Option<&HomePath>, Vec<&Row>)> {
     let mut groups: Vec<(Option<&HomePath>, Vec<&Row>)> = Vec::new();
     let new = overview
