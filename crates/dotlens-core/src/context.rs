@@ -14,6 +14,7 @@ use crate::history::last_touches;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
 use crate::paths::{HomePath, ProfileName};
+use crate::rules::Rules;
 use crate::scan::{Issue, Item, ItemKind, scan, sha256_hex};
 use crate::state::{Op, RepoId, StateLock, SyncState};
 use crate::{Env, Error, Result, git};
@@ -200,6 +201,36 @@ impl Context {
         Ok(())
     }
 
+    /// Drops the record of each path no entry takes any more, of this machine's profiles or
+    /// another. `untrack` and `ignore` do it only on the machine they run on. If the path is
+    /// tracked again, a record kept here would make an older edit read as made since, for a plain
+    /// capture to put over what's shared.
+    ///
+    /// Only what's committed counts: an edit of `dotlens.toml` can be taken back, and the records
+    /// couldn't. With nothing committed to read, they all stay.
+    fn drop_untracked_records(&mut self, lock: &StateLock) -> Result<()> {
+        let Ok(manifest) = Manifest::committed(&self.env, &self.repo) else {
+            return Ok(());
+        };
+        let mut state = self.state.clone();
+        let profiles = manifest.profiles.keys();
+        let takers: Vec<_> = profiles
+            .map(|name| (name.as_str(), taken_by(&manifest, name, &self.env.home)))
+            .collect();
+        state.entries.retain(|repo_path, _| {
+            repo_path.split_once('/').is_some_and(|(profile, path)| {
+                takers
+                    .iter()
+                    .any(|(name, takes)| *name == profile && takes(path))
+            })
+        });
+        if state != self.state {
+            state.save(&self.env, lock)?;
+            self.state = state;
+        }
+        Ok(())
+    }
+
     /// Records the files that already match the data repo as synced, for right after a clone.
     pub fn record_matching(&mut self) -> Result<()> {
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
@@ -216,13 +247,15 @@ impl Context {
         if self.refresh().is_err() {
             return Ok(());
         }
-        let Ok(status) = self.status() else {
-            return Ok(());
-        };
         // Unrelated history came in and changed the root commit; the next pull has its lock.
         if !lock.is_for(&self.env, &self.state.repo.root_commit) {
             return Ok(());
         }
+        // Before status, which one bad pattern makes fail.
+        self.drop_untracked_records(lock)?;
+        let Ok(status) = self.status() else {
+            return Ok(());
+        };
         let mut state = self.state.clone();
         self.record_gone(&mut state)?;
         self.record_adopts(&mut state, &adopts(&status))?;
@@ -537,6 +570,28 @@ impl Context {
             }
             link => link,
         }
+    }
+}
+
+/// Whether an entry of `profile` takes a path, given without its `~/`. An entry whose patterns
+/// don't compile can't say, so it counts as taking all of its folder.
+pub(crate) fn taken_by<'m>(
+    manifest: &'m Manifest,
+    profile: &ProfileName,
+    home: &'m Path,
+) -> impl Fn(&str) -> bool + 'm {
+    let entries = manifest.entries.iter().filter(|e| e.profile == *profile);
+    let entries: Vec<(&Entry, Option<Rules>)> = entries
+        .map(|entry| (entry, Rules::for_entry(entry, home, true).ok()))
+        .collect();
+    move |path| {
+        entries.iter().any(|(entry, rules)| {
+            let takes = |rules: &Rules| rules.takes(&home.join(path));
+            let inside = path.strip_prefix(entry.target.relative());
+            inside.is_some_and(|inside| {
+                inside.is_empty() || inside.starts_with('/') && rules.as_ref().is_none_or(takes)
+            })
+        })
     }
 }
 
@@ -1031,6 +1086,56 @@ target = "~/.gitconfig"
             fs::read_to_string(&attributes).unwrap(),
             "*.png binary\n* -text -filter -eol -ident -working-tree-encoding\n"
         );
+    }
+
+    // `untrack` drops them only on the machine it runs on. Kept here, one would still count if the
+    // path is tracked again: this machine's older edit, captured over what's shared.
+    #[test]
+    fn a_record_goes_when_no_entry_takes_its_path_any_more() {
+        let manifest = MANIFEST.replacen(
+            "target = \"~/.config/app\"\n",
+            "target = \"~/.config/app\"\nignore = [\"/ignored\", \"!/ignored/kept\"]\n",
+            1,
+        );
+        let f = Fixture::new(&manifest, &["base"]);
+        for repo_path in [
+            "base/.config/app/a",
+            "base/.config/app/ignored/b",
+            "base/.config/app/ignored/kept",
+            "base/.config/application",
+            "base/.gitconfig",
+            "removed/.config/app/a",
+            // Not used here, and still tracked.
+            "work/.gitconfig",
+        ] {
+            f.base(repo_path, Some("x"));
+        }
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+
+        ctx.record_matching().unwrap();
+
+        assert_eq!(
+            ctx.state().entries.keys().collect::<Vec<_>>(),
+            [
+                "base/.config/app/a",
+                "base/.config/app/ignored/kept",
+                "work/.gitconfig"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_patterns_dont_compile_keeps_its_records() {
+        let manifest = format!(
+            "{MANIFEST}[[entry]]\nprofile = \"work\"\ntarget = \"~/.config/bad\"\nignore = [\"{{a\"]\n"
+        );
+        let f = Fixture::new(&manifest, &["base"]);
+        f.base("work/.config/bad/a", Some("x"));
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+
+        ctx.record_matching().unwrap();
+
+        assert!(ctx.state().entries.contains_key("work/.config/bad/a"));
     }
 
     // A TUI or desktop app keeps one Context open while files and the repo change.

@@ -142,16 +142,15 @@ pub(crate) fn takes_any(entry: &Entry, home: &Path, path: &HomePath) -> Result<b
         return Ok(false);
     };
     let rules = Rules::for_entry(entry, home, entry.target.under(home).is_dir())?;
-    let takes = |path: &Path| !rules.excludes(path, false) && rules.includes(path);
     if !metadata.is_dir() {
-        return Ok(takes(&root));
+        return Ok(rules.takes(&root));
     }
     Ok(WalkDir::new(&root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|dent| !rules.prunes(dent.path(), dent.file_type().is_dir()))
         .filter_map(|dent| dent.ok())
-        .any(|dent| !dent.file_type().is_dir() && takes(dent.path())))
+        .any(|dent| !dent.file_type().is_dir() && rules.takes(dent.path())))
 }
 
 impl Scan {
