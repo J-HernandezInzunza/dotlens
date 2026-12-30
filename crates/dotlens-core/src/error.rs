@@ -198,8 +198,9 @@ pub enum Error {
     )]
     Diverged { ahead: usize, behind: usize },
 
+    // `-X` and not `-c merge.renames=false`: git forgets that one at `git rebase --continue`.
     #[error(
-        "both machines changed {} since they last shared, so git can't put this machine's commits after the remote's on its own; nothing changed. In the data repo, run `git pull --rebase` and resolve the conflict with git",
+        "both machines changed {} since they last shared, so git can't put this machine's commits after the remote's on its own; nothing changed. In the data repo, run `git pull --rebase -X no-renames` and resolve the conflict with git",
         .0.join(", ")
     )]
     RebaseConflict(Vec<String>),
