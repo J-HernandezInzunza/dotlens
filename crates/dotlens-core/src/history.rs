@@ -49,12 +49,12 @@ impl Context {
 
         let mut made = HashMap::new();
         let mut names = HashMap::new();
-        for record in fields.chunks_exact(3) {
-            let (name, id) = (first_line(record[1]), first_line(record[2]));
+        for [commit, name, id] in fields.as_chunks().0 {
+            let (name, id) = (first_line(name), first_line(id));
             if let (Some(name), Some(id)) = (&name, &id) {
                 names.entry(id.clone()).or_insert_with(|| name.clone());
             }
-            made.insert(record[0], (name, id));
+            made.insert(*commit, (name, id));
         }
         let own = &self.state.machine;
         // Its config has the name before any commit does.
