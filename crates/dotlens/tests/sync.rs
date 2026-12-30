@@ -856,6 +856,34 @@ fn a_switch_there_and_back_shows_what_changes_and_one_apply_finishes_it() {
     assert_eq!(shared("personal/.gitconfig"), "personal\n");
 }
 
+// A pull records what matches, and never which files were left as the old profile had them.
+#[test]
+fn a_switch_that_cant_save_its_records_says_what_comes_of_it() {
+    let world = World::new();
+    mini_with_two(&world);
+    let laptop = laptop_with(&world, "personal");
+
+    let out = with_state_read_only(&laptop, || laptop.ok(&["profile", "use", "work", "--yes"]));
+
+    let (before, after) = out.split_once("This machine now uses work.\n").unwrap();
+    assert!(
+        before.contains("Then `dotlens apply` replaces ~/.gitconfig."),
+        "{out}"
+    );
+    assert!(
+        after.starts_with("Couldn't record the switch: can't write `[tmp]/laptop/"),
+        "{out}"
+    );
+    let says = "\nYou may have to choose for files that `dotlens apply` would have replaced.\n";
+    assert!(after.contains(says), "{out}");
+    let asks = "Differs from the data repo; choose for each:\n  ~/.gitconfig";
+    assert!(after.contains(asks), "{out}");
+    let pulled = laptop.ok(&["pull"]);
+    assert!(!pulled.contains(UNRECORDED), "{pulled}");
+    let status = laptop.ok(&["status"]);
+    assert!(status.contains(asks), "{status}");
+}
+
 /// A plain capture that must take nothing, then a plain apply that must leave `machine` with
 /// `profile`'s contents of `~/.gitconfig` and nothing to choose.
 fn finishes_the_switch_to(machine: &Machine, profile: &str) {

@@ -124,8 +124,7 @@ impl Context {
         let _ = after.record_matches_before_switch();
         after.drop_outdated_records(name);
         after.config.profiles = vec![name.clone()];
-        // The switch goes on without these records too.
-        let _ = after.records_after_switch(name, &self.config.profiles);
+        after.records_after_switch(name, &self.config.profiles)?;
         after.status()
     }
 
@@ -172,7 +171,8 @@ impl Context {
     /// Makes the profile the only one this machine uses. Writes nothing in home: what differs
     /// shows in status. Refuses if the config, the repo or a tracked file changed since the plan.
     ///
-    /// `Some` is why the files that match couldn't be recorded, once the profile is in use.
+    /// `Some` is why the switch couldn't be recorded, once the profile is in use: status may then
+    /// ask about files the plan said an apply would write. No later command records it.
     pub fn apply_use_profile(&mut self, plan: UseProfilePlan) -> Result<Option<Error>> {
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
         *self = Context::load_unchecked(self.env.clone())?;
@@ -483,6 +483,19 @@ pub(crate) mod tests {
         let why = view.to_apply_unknown.unwrap();
         assert!(why.starts_with("`{a` isn't a valid pattern"), "{why}");
         switch(&f, "work");
+    }
+
+    #[test]
+    fn a_switch_that_cant_be_tried_out_says_why_it_cant_say_what_an_apply_will_write() {
+        let mut f = two_versions();
+        // Asked for what `work` has in place of the files here.
+        f.env.git = git_failing_on(f.dir.path(), "*'HEAD -- work/'");
+
+        let view = view(&f, "work");
+
+        let why = view.to_apply_unknown.unwrap();
+        assert!(why.contains("refused"), "{why}");
+        assert_eq!((view.to_apply, view.to_choose), (vec![], vec![]));
     }
 
     #[test]

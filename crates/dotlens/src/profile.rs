@@ -4,7 +4,7 @@ use dotlens_core::view::{self, ProfileRow, UseProfileView};
 use dotlens_core::{Context, Env, HomePath, ProfileName, State};
 
 use crate::render::{count, rows, state};
-use crate::{CliError, ProfileCommand, Terminal, status, sync};
+use crate::{CliError, ProfileCommand, Terminal, status};
 
 pub(crate) fn profile(
     env: Env,
@@ -164,7 +164,13 @@ fn switch(
     }
     let unrecorded = ctx.apply_use_profile(plan)?;
     writeln!(term.out, "This machine now uses {name}.")?;
-    sync::unrecorded(term, unrecorded)?;
+    if let Some(err) = unrecorded {
+        writeln!(
+            term.out,
+            "Couldn't record the switch: {}\nYou may have to choose for files that `dotlens apply` would have replaced.",
+            CliError::from(err)
+        )?;
+    }
     writeln!(term.out)?;
     status::status(&ctx, term, false)
 }
