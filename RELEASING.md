@@ -23,13 +23,27 @@ job fails on push; make a new one and re-run the job.
 On crates.io, each of the three crates has this repository as a trusted publisher (**Settings →
 Trusted Publishing**): workflow `crates.yml`, environment `release`. There's no token to renew.
 
+## Labels
+
+Each pull request gets one label when it's opened. The release notes are grouped by it
+(`.github/release.yml`):
+
+| Label | For |
+| --- | --- |
+| `enhancement` | Something new or better for people who use dotlens (`feat`) |
+| `bug` | A fix they'd notice (`fix`) |
+| `documentation` | `docs` |
+| `chore` | Tests, CI, tooling, and releasing itself |
+| `skip-changelog` | Left out of the notes, such as a version PR |
+
 ## Each release
 
 1. **The version PR.** On a branch from `main`, set `version` under `[workspace.package]` in
    `Cargo.toml` and the same version for the two crates under `[workspace.dependencies]`, run
    `cargo build` so `Cargo.lock` follows, and open a PR. Merge it when CI is green and
-   `cargo publish --workspace --dry-run` passes. `assets/icon.png` has to stay at that path:
-   the tools website reads it from each release's tag.
+   `cargo publish --workspace --dry-run` passes. Label it `skip-changelog`, and check that every PR
+   merged since the last tag has a label: the notes are made once, when the tag creates the draft.
+   `assets/icon.png` has to stay at that path: the tools website reads it from each release's tag.
 2. **Tag.** From the merged `main`:
 
    ```sh
@@ -38,9 +52,9 @@ Trusted Publishing**): workflow `crates.yml`, environment `release`. There's no 
    git push origin v0.1.0
    ```
 
-3. **Publish.** When the release workflow finishes, open the draft under **Releases**, check the
-   notes and the eight files (four tarballs, four `.sha256`), and publish it. The tap workflow
-   updates the formula; check it with:
+3. **Publish.** When the release workflow finishes, open the draft under **Releases**, write a few
+   lines above the list on what's new for people who use dotlens, check the eight files (four
+   tarballs, four `.sha256`), and publish it. The tap workflow updates the formula; check it with:
 
    ```sh
    brew update && brew install j-hernandezinzunza/tap/dotlens && dotlens --version
