@@ -780,12 +780,7 @@ impl App {
                 self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::Undo { view, at }) => {
-                self.dialog = Some(Dialog::Plan(plans::undo(
-                    &self.palette,
-                    &view,
-                    &at,
-                    &machine,
-                )));
+                self.dialog = Some(Dialog::Plan(plans::undo(&self.palette, &view, &at)));
             }
             Ok(Planned::Push {
                 view,

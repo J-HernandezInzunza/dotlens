@@ -302,10 +302,9 @@ pub struct LastCapture {
 pub fn last_capture(ctx: &Context, repo_path: &str) -> Result<Option<LastCapture>> {
     // As written, never as a pattern: a path may hold `[` or `*`.
     let path = format!(":(literal){repo_path}");
-    let format = "--format=%ct%n%(trailers:key=Machine,valueonly)";
-    let said = git::run(ctx.env(), ctx.repo(), &["log", "-1", format, "--", &path])?;
-    let mut lines = said.lines();
-    let Some(seconds) = lines.next() else {
+    let args = ["log", "-1", "--format=%H %ct", "--", &path];
+    let said = git::run(ctx.env(), ctx.repo(), &args)?;
+    let Some((commit, seconds)) = said.trim().split_once(' ') else {
         return Ok(None);
     };
     let time = seconds
@@ -313,11 +312,8 @@ pub fn last_capture(ctx: &Context, repo_path: &str) -> Result<Option<LastCapture
         .ok()
         .and_then(|seconds| Timestamp::from_second(seconds).ok())
         .ok_or_else(|| Error::GitOutput(said.trim().to_string()))?;
-    let machine = lines.next().map(str::trim).filter(|m| !m.is_empty());
-    Ok(Some(LastCapture {
-        time,
-        machine: machine.map(String::from),
-    }))
+    let machine = ctx.makers(&[commit])?.pop().and_then(|maker| maker.name);
+    Ok(Some(LastCapture { time, machine }))
 }
 
 /// `None` when the branch has no upstream (never pushed) or the repo isn't on a branch.
@@ -751,6 +747,26 @@ ignore = []
         // One git made by hand has no machine.
         fx.snapshot("base/.config/app/b", "2");
         assert_eq!(last("base/.config/app/b").unwrap().machine, None);
+    }
+
+    #[test]
+    fn the_last_capture_is_from_the_machine_as_its_called_now() {
+        let fx = Fixture::new(MANIFEST, &["base"]);
+        fx.base("base/other", None);
+        fx.captured_on(
+            "old-name",
+            Some(&fx.saved_id()),
+            ("base/.config/app/a", "1"),
+        );
+        fx.captured_on("mini", Some("ID1"), ("base/.config/app/b", "2"));
+        fx.captured_on("studio", Some("ID1"), ("base/.config/app/c", "3"));
+        fx.rename("new-name");
+        let ctx = Context::load(fx.env.clone()).unwrap();
+        let from = |path: &str| last_capture(&ctx, path).unwrap().unwrap().machine;
+
+        // This machine hasn't committed under its new name yet.
+        assert_eq!(from("base/.config/app/a").as_deref(), Some("new-name"));
+        assert_eq!(from("base/.config/app/b").as_deref(), Some("studio"));
     }
 
     #[test]

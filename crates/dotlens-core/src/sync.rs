@@ -63,7 +63,7 @@ impl PushPlan {
 pub struct CommitInfo {
     pub id: String,
     pub subject: String,
-    /// The `Machine:` trailer, when the commit has one.
+    /// The machine that made it, as it's called now; `None` for a commit dotlens didn't make.
     pub machine: Option<String>,
     /// When the change was made (the author date).
     pub time: Timestamp,
@@ -316,8 +316,7 @@ impl Context {
     /// Commits selected by `range` (rev-list arguments), oldest first.
     fn commits(&self, range: &[&str]) -> Result<Vec<CommitInfo>> {
         // Each record: a separator, the fields, then the changed paths one per line.
-        let format =
-            "--format=%x1e%H%x1f%at%x1f%s%x1f%(trailers:key=Machine,valueonly,separator=%x2C)%x1f";
+        let format = "--format=%x1e%H%x1f%at%x1f%s%x1f";
         let mut args = vec![
             "-c",
             "core.quotePath=false",
@@ -329,7 +328,13 @@ impl Context {
         ];
         args.extend(range);
         let output = git::run(&self.env, &self.repo, &args)?;
-        parse_log(&output)
+        let mut commits = parse_log(&output)?;
+        let ids: Vec<&str> = commits.iter().map(|commit| commit.id.as_str()).collect();
+        let makers = self.makers(&ids)?;
+        for (commit, maker) in commits.iter_mut().zip(makers) {
+            commit.machine = maker.name;
+        }
+        Ok(commits)
     }
 
     /// Findings in the lines `commit` adds, against its first parent (a merge's resolution
@@ -396,7 +401,7 @@ impl Context {
 }
 
 /// Commits from `git log` in the format `commits` asks for: per record a 0x1e, then id, author
-/// time, subject and the `Machine:` trailer separated by 0x1f, then the changed paths one per line.
+/// time and subject each ended by 0x1f, then the changed paths one per line. The machine isn't in it.
 fn parse_log(output: &str) -> Result<Vec<CommitInfo>> {
     let mut commits = Vec::new();
     for record in output.split('\x1e') {
@@ -411,11 +416,6 @@ fn parse_log(output: &str) -> Result<Vec<CommitInfo>> {
             .and_then(|seconds| Timestamp::from_second(seconds).ok())
             .ok_or_else(|| Error::GitOutput(format!("{id} {seconds}")))?;
         let subject = fields.next().unwrap_or_default().to_string();
-        let machine = fields
-            .next()
-            .map(str::trim)
-            .filter(|machine| !machine.is_empty())
-            .map(String::from);
         let files = fields
             .next()
             .unwrap_or_default()
@@ -426,7 +426,7 @@ fn parse_log(output: &str) -> Result<Vec<CommitInfo>> {
         commits.push(CommitInfo {
             id: id.to_string(),
             subject,
-            machine,
+            machine: None,
             time,
             files,
         });
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn a_log_record_with_an_unreadable_time_is_an_error() {
-        let record = "\x1eabc123\x1fnot-a-time\x1fSubject\x1f\x1f\nbase/.zshrc\n";
+        let record = "\x1eabc123\x1fnot-a-time\x1fSubject\x1f\nbase/.zshrc\n";
 
         assert!(matches!(parse_log(record), Err(Error::GitOutput(_))));
         let good = record.replace("not-a-time", "1797517920");
@@ -1319,5 +1319,30 @@ mod tests {
         let (fx, _hub) = with_hub();
         let ctx = Context::load(fx.env.clone()).unwrap();
         assert!(ctx.fetcher().unwrap().is_none());
+    }
+
+    // Only what's coming in has the new name: nothing on this machine's branch says it yet.
+    #[test]
+    fn commits_coming_in_have_their_machines_newest_name() {
+        let (fx, hub) = with_hub();
+        let mini = |name: &str| format!("Capture\n\nMachine: {name}\nMachine-Id: ID1");
+        commit_file(&fx.repo, ZSHRC, "1\n", &mini("mini"));
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        commit_file(&other, ZSHRC, "2\n", &mini("mini"));
+        commit_file(&other, ZSHRC, "3\n", &mini("studio"));
+        commit_file(&other, ZSHRC, "4\n", "By hand");
+        git(&other, &["push", "-q"]);
+        ctx.fetcher().unwrap().unwrap().run().unwrap();
+        let names = |commits: Vec<CommitInfo>| -> Vec<Option<String>> {
+            commits.into_iter().map(|commit| commit.machine).collect()
+        };
+        let studio = Some("studio".to_string());
+        let expected = [studio.clone(), studio.clone(), None];
+
+        assert_eq!(names(ctx.incoming().unwrap()), expected);
+        let before = ctx.status().unwrap().files[0].changed_by.clone();
+        assert_eq!(before, studio, "the same name on every screen");
+        assert_eq!(names(ctx.pull().unwrap().commits), expected);
     }
 }

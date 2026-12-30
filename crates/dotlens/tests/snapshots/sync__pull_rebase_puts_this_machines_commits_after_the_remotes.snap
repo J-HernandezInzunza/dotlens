@@ -1,9 +1,9 @@
 ---
 source: crates/dotlens/tests/sync.rs
-expression: out
+expression: "without_ids(&out, &mini)"
 ---
 Pulled 1 commit:
-  33cafe4  Capture `~/.zshrc` from laptop
+  <commit>  Capture `~/.zshrc` from laptop
 This machine's commit now comes after them; share with `dotlens push`.
 
 Data repo ~/dotfiles · machine mini · profiles base

@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, FileState, State};
 use crate::content::{Content, read_live};
-use crate::context::{Context, Status};
+use crate::context::{Context, Status, Txn};
 use crate::fs_util;
 use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes, with_modes};
 use crate::paths::{HomePath, Mode};
@@ -75,6 +75,7 @@ impl CapturePlan {
         &self.ignores
     }
 
+    /// The commit's message, but for the `Machine-Id:` line it gets when it's made.
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -361,7 +362,7 @@ impl Context {
                 paths.push(MANIFEST_FILE);
             }
             self.check_repo_ready(&paths)?;
-            commit = Some(self.commit_then_write(&plan, &contents, fault)?);
+            commit = Some(self.commit_then_write(&txn, &plan, &contents, fault)?);
         }
 
         let at = self.env.clock.now();
@@ -455,6 +456,7 @@ impl Context {
     /// hooks see exactly what's staged.
     fn commit_then_write(
         &self,
+        txn: &Txn,
         plan: &CapturePlan,
         contents: &[Content],
         fault: &dyn Fn(CommitStage) -> Result<()>,
@@ -475,7 +477,7 @@ impl Context {
         if let Some(text) = &manifest {
             changes.push((MANIFEST_FILE, Change::Manifest(text)));
         }
-        self.commit_changes(&changes, &plan.message, fault)
+        self.commit_changes(txn, &changes, &plan.message, fault)
     }
 }
 
@@ -744,7 +746,10 @@ target = "~/.config/app"
         );
         assert_eq!(
             git(&f.repo, &["log", "-1", "--format=%B"]),
-            "Capture `~/.config/app/a` from test-mac; ignore ~/.config/app/new, ~/.config/app/scratch.toml\n\n- base/.config/app/a\n\nMachine: test-mac\n\n"
+            format!(
+                "Capture `~/.config/app/a` from test-mac; ignore ~/.config/app/new, ~/.config/app/scratch.toml\n\n- base/.config/app/a\n\nMachine: test-mac\nMachine-Id: {}\n\n",
+                f.saved_id()
+            )
         );
         let entry = crate::Manifest::load(&f.repo).unwrap().entries.remove(0);
         assert_eq!(entry.ignore, ["/new/", "/scratch.toml"]);
