@@ -56,7 +56,7 @@ const FILES: [&str; 3] = ["one", "two", "three"];
 /// What CI runs: the same sequences every time. With this seed they find both bugs known to need
 /// an unusual order, when their fixes are taken out: a pull that doesn't record what matches, and
 /// a rebase that lets git guess renames.
-const SEED: u64 = 40;
+const SEED: u64 = 20;
 const SEQUENCES: u32 = 12;
 const WORKERS: u64 = 4;
 
