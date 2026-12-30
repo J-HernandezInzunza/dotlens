@@ -76,8 +76,8 @@ impl Context {
         self.commit_profile(basis, name, &subject, &text, &files)
     }
 
-    /// `text`, the manifest as `self.manifest` stands, with all it says about `from` again for
-    /// `to`.
+    /// Repeats in `text` everything `self.manifest` says about the profile `from`, for the profile
+    /// `to`. `text` is a manifest that has `to` already.
     fn with_copy(&self, text: &str, from: &ProfileName, to: &ProfileName) -> Result<String> {
         let path = Manifest::path(&self.repo);
         let modes = self.manifest.modes.iter();
@@ -87,7 +87,8 @@ impl Context {
         let modes: Vec<_> = modes.iter().map(|(file, m)| (file.as_str(), *m)).collect();
         let text = edited_text(&path, text, |doc| {
             for entry in self.manifest.entries.iter().filter(|e| e.profile == *from) {
-                // With nothing captured from it yet, home says it's a folder, or its lists do.
+                // With nothing captured yet, a folder is known by what's in home, or by the entry's
+                // lists, which only a folder has.
                 let is_dir = self.repo.join(entry.snapshot_path()).is_dir()
                     || entry.target.under(&self.env.home).is_dir()
                     || !(entry.include.is_empty() && entry.ignore.is_empty());
@@ -180,7 +181,7 @@ impl Context {
         let files: Vec<_> = plan.removed.into_iter().map(gone).collect();
         let subject = format!("Remove profile {name}");
         let commit = self.commit_profile(plan.basis, name, &subject, &plan.text, &files)?;
-        // Only the folders its files were in are left; one with a file in it stays.
+        // The files are gone and their folders are left. A folder that still has a file stays.
         let _ = clear_empty_folder(&self.repo.join(name.as_str()));
         Ok(commit)
     }
@@ -215,7 +216,8 @@ impl Context {
     }
 }
 
-/// `file`, a path in `from`'s folder, in `to`'s; `None` for another profile's.
+/// Where a file in the folder of the profile `from` goes in the folder of `to`; `None` for a file
+/// of any other profile.
 pub(crate) fn renamed(file: &str, from: &ProfileName, to: &ProfileName) -> Option<String> {
     let relative = file.strip_prefix(from.as_str())?.strip_prefix('/')?;
     Some(format!("{to}/{relative}"))

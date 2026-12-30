@@ -1,4 +1,32 @@
 //! Switching this machine from one profile to another.
+//!
+//! A switch changes the profile in this machine's config, and nothing in home. After it, status
+//! compares home with the new profile, and `dotlens apply` finishes the switch. For a file the new
+//! profile tracks, status then says:
+//!
+//! | The file here                                                | Status    |
+//! | ------------------------------------------------------------ | --------- |
+//! | equals the new profile's copy                                | in sync   |
+//! | is missing, and the new profile has a copy                   | to apply  |
+//! | is as last synced here, under the old profile or the new one | to apply  |
+//! | was edited since, or never synced, and differs from the copy | to choose |
+//! | has no copy in the new profile                               | new here  |
+//!
+//! Without a copy, two kinds of unchanged file are to apply all the same, as a deletion: one the
+//! new profile had when this machine last synced it, and one that's in the way, where the new
+//! profile has a folder for a file or a file for a folder. And when this machine used the new
+//! profile already, beside others, an edited file stays "changed here".
+//!
+//! Status goes by the sync records: what each file held when this machine last synced it, kept for
+//! each profile. So the switch works by setting the records right, in three steps:
+//!
+//! 1. Record the files that match the old profile and have no record yet.
+//! 2. Drop each record of the new profile that isn't what's here now. Another profile may have
+//!    written the file since.
+//! 3. With the new profile in the config, record each file nobody edited under the old one as last
+//!    synced under the new one.
+//!
+//! The plan takes the same steps on a copy, to say beforehand what status will.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -32,46 +60,26 @@ impl UseProfilePlan {
 }
 
 impl Context {
-    /// What switching this machine to the profile changes, whatever it uses now. Reads only, and
-    /// works on [`Context::load_unchecked`]: it's how a config that names a missing profile, or
-    /// two that overlap, is repaired.
+    /// What switching this machine to the profile changes, whatever it uses now. Reads only. Also
+    /// for a context from [`Context::load_unchecked`]: a switch repairs a config that names a
+    /// missing profile, or two that overlap.
     pub fn plan_use_profile(&self, name: &ProfileName) -> Result<UseProfilePlan> {
         self.manifest.check_has(name)?;
         let from = &self.config.profiles;
         if from.as_slice() == std::slice::from_ref(name) {
             return Err(Error::ProfileAlreadyUsed(name.clone()));
         }
+        let stops: BTreeSet<&ProfileName> = from.iter().filter(|used| *used != name).collect();
         let (files, unchecked) = self.files_in_use();
+        let uncaptured = self.uncaptured(name, &files)?;
         let (after, to_apply_unknown) = match self.status_after_switch(name) {
             Ok(status) => (status.files, None),
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
-        let paths = |wanted: &dyn Fn(&FileStatus) -> bool| {
-            let files = after.iter().filter(|file| wanted(file));
-            files.map(|file| file.path.clone()).collect()
-        };
-        let had = files.iter().filter(|file| file.snapshot.is_some());
-        let had: BTreeSet<&str> = had.map(|file| file.path.relative()).collect();
-        let left = |file: &FileStatus| {
-            file.state == State::Untracked && had.contains(file.path.relative())
-        };
-        let mut uncaptured = Vec::new();
-        for file in files.iter().filter(|file| file.profile != *name) {
-            let at_stake = match file.state {
-                State::ChangedHere { .. } | State::DeletedHere | State::Conflict { .. } => true,
-                // A new file may be the new profile's own, from the last time it was used.
-                State::Untracked => {
-                    let path = format!("{name}/{}", file.path.relative());
-                    let theirs = self.read_snapshot(&path)?.state();
-                    theirs.map(|state| self.stored_state(&path, state)) != file.live
-                }
-                _ => false,
-            };
-            if at_stake {
-                uncaptured.push(file.clone());
-            }
-        }
-        let stops: BTreeSet<&ProfileName> = from.iter().filter(|used| *used != name).collect();
+        let to_apply = after.iter().filter(|file| default_restore(file).is_some());
+        let to_choose = after
+            .iter()
+            .filter(|file| matches!(file.state, State::Conflict { .. }));
         Ok(UseProfilePlan {
             basis: self.basis()?,
             manifest: self.manifest.clone(),
@@ -81,26 +89,23 @@ impl Context {
                 no_longer_synced: self.no_longer_synced(name, &files),
                 uncaptured,
                 unchecked,
-                left_behind: paths(&left),
-                to_choose: paths(&|file| matches!(file.state, State::Conflict { .. })),
-                to_apply: after
-                    .iter()
-                    .filter(|file| default_restore(file).is_some())
-                    .cloned()
-                    .collect(),
+                to_apply: to_apply.cloned().collect(),
+                to_choose: to_choose.map(|file| file.path.clone()).collect(),
+                left_behind: left_behind(&files, &after),
                 to_apply_unknown,
             },
             files,
         })
     }
 
-    /// Every file of the profiles in the config, and why some, or all, couldn't be checked.
+    /// Every file of the profiles in the config, and why some of them, or all, couldn't be checked
+    /// for changes.
     fn files_in_use(&self) -> (Vec<FileStatus>, Vec<String>) {
         let mut problems = self.config.profile_problems(&self.manifest);
         problems.retain(|problem| !matches!(problem, Problem::ProfileListedTwice(_)));
         let mut unchecked: Vec<String> = problems.iter().map(ToString::to_string).collect();
         let status = match self.profiles_overlap() {
-            // With two versions of one file, neither says what's changed here.
+            // With two copies of one file to compare with, nothing says what changed here.
             true => Ok(Status::default()),
             false => self.status(),
         };
@@ -116,13 +121,34 @@ impl Context {
         }
     }
 
-    /// What status will say once this machine uses `name`: the switch, on a copy of what's loaded,
-    /// with nothing saved.
+    /// Which of `files` have a change here that isn't captured in the profile that stops. A new
+    /// file doesn't count when `name` has the same copy: it's here from the last time this machine
+    /// used `name`.
+    fn uncaptured(&self, name: &ProfileName, files: &[FileStatus]) -> Result<Vec<FileStatus>> {
+        let mut uncaptured = Vec::new();
+        for file in files.iter().filter(|file| file.profile != *name) {
+            let at_stake = match file.state {
+                State::ChangedHere { .. } | State::DeletedHere | State::Conflict { .. } => true,
+                State::Untracked => {
+                    let path = format!("{name}/{}", file.path.relative());
+                    let copy = self.read_snapshot(&path)?.state();
+                    copy.map(|state| self.stored_state(&path, state)) != file.live
+                }
+                _ => false,
+            };
+            if at_stake {
+                uncaptured.push(file.clone());
+            }
+        }
+        Ok(uncaptured)
+    }
+
+    /// What status will say once this machine uses `name`. It takes the steps of
+    /// [`Context::apply_use_profile`] on a copy of what's loaded, and saves nothing.
     fn status_after_switch(&self, name: &ProfileName) -> Result<Status> {
         let mut after = self.with_home(&self.env.home);
-        // As apply_use_profile does it, saving nothing.
         let _ = after.record_matches_before_switch();
-        after.drop_outdated_records(name);
+        after.drop_mismatched_records(name);
         after.config.profiles = vec![name.clone()];
         after.records_after_switch(name, &self.config.profiles)?;
         after.status()
@@ -139,7 +165,7 @@ impl Context {
         })
     }
 
-    /// What the other profiles in the config track and `name` doesn't, going by `files`.
+    /// What the other profiles in the config track and `name` doesn't. `files` are theirs.
     fn no_longer_synced(&self, name: &ProfileName, files: &[FileStatus]) -> Vec<NotTaken> {
         let new = self.manifest.targets(name);
         let takes = taken_by(&self.manifest, name, &self.env.home);
@@ -157,19 +183,19 @@ impl Context {
                 .filter(|file| !takes(file.path.relative()))
                 .map(|file| file.path.clone())
                 .collect();
-            let some = new.iter().any(near);
-            if !some || !files.is_empty() {
+            let takes_some = new.iter().any(near);
+            if !takes_some || !files.is_empty() {
                 all.push(NotTaken {
                     target: target.clone(),
-                    files: if some { files } else { Vec::new() },
+                    files: if takes_some { files } else { Vec::new() },
                 });
             }
         }
         all
     }
 
-    /// Makes the profile the only one this machine uses. Writes nothing in home: what differs
-    /// shows in status. Refuses if the config, the repo or a tracked file changed since the plan.
+    /// Makes the profile the only one this machine uses. Writes nothing in home: status then says
+    /// what differs. Refuses if the config, the repo or a tracked file changed since the plan.
     ///
     /// `Some` is why the switch couldn't be recorded, once the profile is in use: status may then
     /// ask about files the plan said an apply would write. No later command records it.
@@ -189,26 +215,29 @@ impl Context {
             return Err(Error::ChangedSincePlan(changed.into_iter().collect()));
         }
 
-        // The switch goes on without this: a match that isn't recorded is asked about.
+        // An error here doesn't stop the switch: status asks about a match with no record.
         let _ = self.save_records(&lock, Context::record_matches_before_switch);
-        // Saved before the config is. If this run stops in between, nothing was switched; the other
-        // way around, an old record of `name` would make another profile's contents a change to
-        // capture.
+        // This has to be saved before the config. With `name` in use and its old records still
+        // there, another profile's contents would read as a change made here, and a plain capture
+        // would put them in `name`.
         self.save_records(&lock, |ctx| {
-            ctx.drop_outdated_records(name);
+            ctx.drop_mismatched_records(name);
             Ok(())
         })?;
         MachineConfig::save_profile(&self.env, &lock, name)?;
         *self = Context::load_unchecked(self.env.clone())?;
-        // If this run stops before these are saved, status asks about what it would apply.
+        // If dotlens is killed before these are saved, status asks about the files it would have
+        // called ready to apply.
         let recorded = self.save_records(&lock, |ctx| {
             ctx.records_after_switch(name, &plan.basis.profiles)
         });
         Ok(recorded.err())
     }
 
-    /// Records what matches under the profiles used until now, so each match has a record to go by.
-    /// Only with a valid config: this drops the records of a profile that's gone.
+    /// Step 1: records the files that match the profiles used until now.
+    ///
+    /// It does nothing while something is wrong with those profiles. One may be gone from
+    /// `dotlens.toml`: recording matches would drop its records, and step 3 needs them.
     fn record_matches_before_switch(&mut self) -> Result<()> {
         match self.check_profiles() {
             Ok(()) => self.record_loaded_matches(),
@@ -216,20 +245,24 @@ impl Context {
         }
     }
 
-    /// Records what the switch from the `old` profiles leaves here, once this machine uses `name`.
+    /// Step 3, once the config has `name` in place of the `old` profiles: records the unedited
+    /// files, then the ones that match `name` already.
     fn records_after_switch(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
-        self.record_switch(name, old)?;
+        self.record_unedited(name, old)?;
         self.record_loaded_matches()
     }
 
-    /// Records each file that's still what this machine last synced under one of the `old`
-    /// profiles as what `name` last synced too, where `name` has something else in its place. The
-    /// person changed nothing in it, so it reads as changed there, and an apply finishes the
-    /// switch. It goes by the records alone: the old profile may have changed since, or be gone.
-    /// A file `name` has nothing for gets no record: it would read as deleted there.
-    fn record_switch(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
-        // Each file's path in `name`'s folder, and what it holds here.
-        let mut unchanged = Vec::new();
+    /// Finds the files that are still as this machine last synced them under one of the `old`
+    /// profiles, and records the same contents as last synced under `name`. The person edited none
+    /// of them, so where `name` has other contents, status says the file changed in the data repo,
+    /// and it's ready to apply.
+    ///
+    /// Only the records of the `old` profiles count, not their files in the data repo: those may
+    /// have changed since, or be gone. A file `name` has nothing in place of gets no record.
+    /// With one, status would say it was deleted in the data repo, and an apply would delete it.
+    fn record_unedited(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
+        // Each file's path in `name`'s folder, and what the file here holds.
+        let mut unedited = Vec::new();
         for (repo_path, record) in &self.state.entries {
             let path = old.iter().find_map(|from| renamed(repo_path, from, name));
             let (Some(path), Some(synced)) = (path, &record.state) else {
@@ -238,30 +271,24 @@ impl Context {
             let relative = &path[name.as_str().len() + 1..];
             let here = read_live(&self.env.home.join(relative));
             if here.is_ok_and(|here| here.state().as_ref() == Some(synced)) {
-                unchanged.push((path, synced.clone()));
+                unedited.push((path, synced.clone()));
             }
         }
-        let theirs = self.committed_under(&format!("{name}/"))?;
-        let theirs: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-        // The file itself, one where it has a folder, or files in a folder where it's a file.
-        let in_place = |path: &str| {
-            let folder = format!("{path}/");
-            let mut inside = theirs.range(folder.as_str()..);
-            let mut at_or_above = Path::new(path).ancestors().filter_map(Path::to_str);
-            at_or_above.any(|above| theirs.contains(above))
-                || inside.next().is_some_and(|file| file.starts_with(&folder))
-        };
+        let committed = self.committed_under(&format!("{name}/"))?;
+        let committed: BTreeSet<&str> = committed.iter().map(String::as_str).collect();
         let mut state = self.state.clone();
-        // In a repo `init` made, the root commit is from before any file was captured, so a merge
-        // finds no base there, also in dotlens 0.1.0, which doesn't check what a recorded commit
-        // holds. In one made by hand it may hold files, and there 0.1.0 can take one as the base.
+        // A record names the commit a merge takes its base from, and here no commit has these
+        // contents under `name`. The root commit makes a merge find no base: `init` makes that
+        // commit before any file is captured. This version also checks what the commit holds, but
+        // 0.1.0 doesn't, and in a repo made by hand, where the root commit may hold files, it can
+        // take one of those as the base.
         let (root, at) = (&self.state.repo.root_commit, self.env.clock.now());
-        let paths: Vec<&str> = unchanged.iter().map(|(path, _)| path.as_str()).collect();
+        let paths: Vec<&str> = unedited.iter().map(|(path, _)| path.as_str()).collect();
         let stored = git::stored_names(&self.env, &self.repo, &paths)?;
-        for ((path, here), stored) in unchanged.iter().zip(&stored) {
+        for ((path, here), stored) in unedited.iter().zip(&stored) {
             let snapshot = self.read_snapshot(path)?.state();
             let same = snapshot.map(|s| self.stored_state(path, s)).as_ref() == Some(here);
-            if !same && !state.entries.contains_key(path) && in_place(stored) {
+            if !same && !state.entries.contains_key(path) && has_in_place(&committed, stored) {
                 state.record(path, Some(here.clone()), root, Op::Adopt, at);
             }
         }
@@ -269,20 +296,22 @@ impl Context {
         Ok(())
     }
 
-    /// Drops the sync record of each of the profile's files that isn't here as last synced, or
-    /// can't be read. While the profile wasn't used, another one may have written the file or an
-    /// apply deleted it, and against the old record that would read as this machine's own change,
-    /// for a plain capture to put in the profile.
+    /// Step 2: drops the records of `name` that [`Context::without_mismatched`] leaves out.
     ///
-    /// Used until now among others, the profile's records are up to date, so they stay; with an
-    /// overlap, the file here may be another profile's.
-    fn drop_outdated_records(&mut self, name: &ProfileName) {
+    /// They all stay when this machine has been using `name`, beside other profiles: a file that
+    /// differs from its record was edited here. When two of those profiles track the same path,
+    /// that isn't certain, since the other one may have written the file.
+    fn drop_mismatched_records(&mut self, name: &ProfileName) {
         if !self.config.profiles.contains(name) || self.profiles_overlap() {
-            self.state = self.without_outdated(name);
+            self.state = self.without_mismatched(name);
         }
     }
 
-    fn without_outdated(&self, name: &ProfileName) -> SyncState {
+    /// The sync records without the mismatched ones of `name`: the file here isn't what the record
+    /// says, or can't be read. While this machine didn't use `name`, an apply of another profile
+    /// may have written or deleted the file. Compared with the old record, that would read as a
+    /// change made here, and a plain capture would put it in `name`.
+    fn without_mismatched(&self, name: &ProfileName) -> SyncState {
         let folder = format!("{name}/");
         let home = &self.env.home;
         let mut state = self.state.clone();
@@ -295,19 +324,42 @@ impl Context {
         state
     }
 
-    /// Drops the same records for a machine that's being set up. With nothing to drop,
-    /// it needs no lock and writes nothing.
-    pub(crate) fn forget_outdated_records(&mut self, name: &ProfileName) -> Result<()> {
-        if self.without_outdated(name) == self.state {
+    /// Drops the mismatched records of `name` on a machine that's being set up, which may have
+    /// been set up before. With nothing to drop, it takes no lock and writes nothing.
+    pub(crate) fn forget_mismatched_records(&mut self, name: &ProfileName) -> Result<()> {
+        if self.without_mismatched(name) == self.state {
             return Ok(());
         }
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
         self.refresh()?;
         self.save_records(&lock, |ctx| {
-            ctx.state = ctx.without_outdated(name);
+            ctx.state = ctx.without_mismatched(name);
             Ok(())
         })
     }
+}
+
+/// The files the old profiles had a copy of, by `before`, and that are new here in `after`: the
+/// new profile takes them and has no copy.
+fn left_behind(before: &[FileStatus], after: &[FileStatus]) -> Vec<HomePath> {
+    let had = before.iter().filter(|file| file.snapshot.is_some());
+    let had: BTreeSet<&str> = had.map(|file| file.path.relative()).collect();
+    let new = after.iter().filter(|file| file.state == State::Untracked);
+    new.filter(|file| had.contains(file.path.relative()))
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+/// Whether the data repo has something where `path` goes: a file at `path`, a file where `path`
+/// needs a folder, or a folder of files at `path`.
+fn has_in_place(committed: &BTreeSet<&str>, path: &str) -> bool {
+    let mut at_or_above = Path::new(path).ancestors().filter_map(Path::to_str);
+    let folder = format!("{path}/");
+    let mut from_folder = committed.range(folder.as_str()..);
+    at_or_above.any(|above| committed.contains(above))
+        || from_folder
+            .next()
+            .is_some_and(|file| file.starts_with(&folder))
 }
 
 #[cfg(test)]

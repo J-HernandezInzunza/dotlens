@@ -79,8 +79,8 @@ pub struct FileStatus {
     /// that made the last commit that touched the snapshot, unless it's this one (a merge since
     /// undone, say), when there's no other machine to name.
     pub changed_by: Option<String>,
-    /// For a new file: a profile this machine doesn't use that has a copy. It may be that one's,
-    /// here since this machine used it.
+    /// For a new file: a profile this machine doesn't use that has a copy. The file may be here
+    /// only because this machine used that profile.
     pub also_in: Option<ProfileName>,
 }
 
@@ -596,8 +596,8 @@ impl Context {
         Ok(status)
     }
 
-    /// Fills in `also_in`, from one listing of what's committed for the other profiles, whatever
-    /// their entries say.
+    /// Fills in `also_in`, from one listing of what's committed for the other profiles. A copy
+    /// counts also when its profile no longer tracks the file.
     fn find_in_other_profiles(&self, files: &mut [FileStatus]) -> Result<()> {
         let mine = &self.config.profiles;
         let others = self.manifest.profiles.keys().filter(|p| !mine.contains(p));

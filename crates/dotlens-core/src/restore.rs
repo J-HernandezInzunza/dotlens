@@ -390,10 +390,11 @@ impl Context {
         }))
     }
 
-    /// The base's bytes from the commit the last sync recorded, or `None` without one (a merge is
-    /// two-way then): on a first sync, or when that commit doesn't have what the record says, as
-    /// after a switch of profiles, which records what the other profile had. The recorded commit
-    /// comes back too when git no longer has it, so the merge can say it went two-way.
+    /// The base's bytes from the commit the last sync recorded. `None` when there's no base, and a
+    /// merge is two-way: on a first sync, or when that commit doesn't hold what the record says. A
+    /// switch of profiles makes such records, for files that are as the old profile had them. The
+    /// recorded commit comes back too when git no longer has it, so the merge can say it went
+    /// two-way.
     pub(crate) fn base_content(
         &self,
         repo_path: &str,

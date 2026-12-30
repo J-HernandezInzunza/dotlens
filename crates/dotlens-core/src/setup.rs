@@ -100,9 +100,9 @@ fn check_out(env: &Env, url: &str, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes this machine's config for the data repo at `repo` and loads it, without the records an
-/// earlier set up left that no longer say what's here. Refuses, writing nothing, when the profile
-/// isn't in the manifest.
+/// Writes this machine's config for the data repo at `repo` and loads it. If this machine was set
+/// up before, the old records that don't say what's here now are dropped. Refuses, writing
+/// nothing, when the profile isn't in the manifest.
 pub fn set_up_machine(
     env: Env,
     repo: &Path,
@@ -123,7 +123,7 @@ pub fn set_up_machine(
     let saved = MachineConfig::path(&env);
     let load = || {
         let mut ctx = Context::load(env)?;
-        ctx.forget_outdated_records(&profile)?;
+        ctx.forget_mismatched_records(&profile)?;
         Ok(ctx)
     };
     load().inspect_err(|_| {

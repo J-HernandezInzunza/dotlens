@@ -2,9 +2,10 @@
 //! offered actions and what a capture or restore run does with it by default. No display
 //! strings; the CLI, the TUI and the desktop app word it themselves.
 //!
-//! Sorting a status into panels reads nothing more. What costs git calls (the commits to push
-//! and pull, what other profiles hold) is a separate call, made by the frontends that show it,
-//! so a command that doesn't can't fail on it.
+//! Sorting a status into panels reads nothing more: the status already says which new files another
+//! profile has a copy of. The commits to push and pull, and the list of every file other profiles
+//! hold, take git calls of their own. Only the frontends that show them ask for them, so a command
+//! that doesn't can't fail on them.
 
 use std::path::PathBuf;
 
@@ -35,7 +36,8 @@ pub struct Overview {
     pub capture: Vec<Row>,
     /// Changed, deleted or new on another machine.
     pub restore: Vec<Row>,
-    /// Changed on both sides; the user always chooses.
+    /// Changed on both sides, or different with nothing to say which side is newer; the user always
+    /// chooses.
     pub conflicts: Vec<Row>,
     pub in_sync: Vec<Row>,
     /// Paths that are in no panel because nothing can be said about them, in path order.
@@ -86,14 +88,14 @@ pub struct Row {
     pub file: FileStatus,
     /// What the frontend offers for the row, in order.
     pub actions: Vec<Action>,
-    /// What a capture of everything does with the row; `None` leaves it out, as a new file that
-    /// only came with its folder: a tool may have written it, so it's chosen by itself. So is one
-    /// another profile has a copy of.
+    /// What a capture of everything does with the row; `None` leaves it out. That includes two
+    /// kinds of new file the person chooses one by one: a file that only came with its folder,
+    /// which a tool may have written, and a file another profile has a copy of.
     pub capture: Option<Action>,
     /// What a restore of everything does with the row; `None` leaves it out.
     pub restore: Option<Action>,
-    /// For a new file that only came with a tracked folder: the first folder below that one, to
-    /// show many as one. `None` for a file directly in it.
+    /// For a new file that `capture` leaves out: the first folder below the tracked one it's in,
+    /// to show many as one. `None` for a file directly in the tracked folder.
     pub folder: Option<HomePath>,
 }
 
@@ -113,13 +115,15 @@ impl Overview {
         };
         for file in &status.files {
             let capture = default_capture(ctx, file);
-            let came_along = file.state == State::Untracked && capture.is_none();
+            let left_to_choose = file.state == State::Untracked && capture.is_none();
             let row = Row {
                 file: file.clone(),
                 actions: file.state.actions().to_vec(),
                 capture,
                 restore: default_restore(file),
-                folder: came_along.then(|| first_folder(ctx, &file.path)).flatten(),
+                folder: left_to_choose
+                    .then(|| first_folder(ctx, &file.path))
+                    .flatten(),
             };
             let panel = match file.state {
                 State::Clean { .. } => &mut view.in_sync,
@@ -195,8 +199,9 @@ fn first_folder(ctx: &Context, path: &HomePath) -> Option<HomePath> {
 }
 
 /// A new file is captured with everything else when it was named itself: it's its entry's whole
-/// target, or its entry's list names it (a recipe's, or a pick), not only a folder it's in. One
-/// that another profile has a copy of may be here only since this machine used that one.
+/// target, or its entry's list names it (a recipe's, or a pick), not only a folder it's in. But a
+/// file another profile has a copy of is left out: it may be here only because this machine used
+/// that profile.
 fn default_capture(ctx: &Context, file: &FileStatus) -> Option<Action> {
     match file.state {
         State::ChangedHere { .. } => Some(Action::Capture),
@@ -342,29 +347,36 @@ pub fn profile_rows(manifest: &Manifest, used: &[ProfileName]) -> Vec<ProfileRow
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UseProfileView {
     pub profile: ProfileName,
-    /// The profiles this machine stops using.
+    /// The profiles this machine stops using: "the old profiles" below.
     pub stops: Vec<ProfileName>,
-    /// What those track and the new one doesn't. The files stay as they are.
+
+    // Before the switch: what the old profiles have here.
+    /// What the old profiles track and the new one doesn't. The files stay as they are.
     pub no_longer_synced: Vec<NotTaken>,
-    /// Files with a change here that isn't captured in the profile that stops.
+    /// Files with a change here that isn't captured in the old profile.
     pub uncaptured: Vec<FileStatus>,
-    /// Files of the profile that stops that the new one takes and has no copy of: new here, then.
-    pub left_behind: Vec<HomePath>,
-    /// Why some files, or all, couldn't be checked for such a change.
+    /// Why some files, or all, couldn't be checked for a change that isn't captured.
     pub unchecked: Vec<String>,
-    /// What an apply of everything will then replace, add or delete here.
+
+    // After the switch: what status will say.
+    /// What an apply of everything will replace, add or delete here.
     pub to_apply: Vec<FileStatus>,
-    /// The files status will then ask the person to choose for.
+    /// The files status will ask the person to choose for.
     pub to_choose: Vec<HomePath>,
-    /// Why what comes after the switch can't be told, and those three are empty.
+    /// Files the old profile had a copy of and the new one takes without having one. Status will
+    /// call them new here.
+    pub left_behind: Vec<HomePath>,
+    /// Why the plan can't tell what status will say. `to_apply`, `to_choose` and `left_behind` are
+    /// empty then.
     pub to_apply_unknown: Option<String>,
 }
 
-/// A tracked file or folder another profile doesn't take, or not all of it.
+/// A file or folder the old profile tracks, and the new one doesn't, or not all of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NotTaken {
     pub target: HomePath,
-    /// The files in the folder it doesn't take; empty when it takes none of it.
+    /// The files in the folder that the new profile doesn't take; empty when it takes none of the
+    /// folder.
     pub files: Vec<HomePath>,
 }
 
