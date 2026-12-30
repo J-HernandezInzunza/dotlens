@@ -37,18 +37,26 @@ Or with a recent stable Rust: `cargo install dotlens`. Either way, it needs `git
 On your first machine, with an empty **private** repo to share through:
 
 ```sh
-dotlens init                 # creates ~/dotfiles and offers the config files it finds
-dotlens capture              # copies them into that repo and commits
+dotlens init
+dotlens capture
 git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git
-dotlens push                 # scans what's outgoing, then pushes
+dotlens push
 ```
+
+- `dotlens init` creates `~/dotfiles` and offers the config files it finds.
+- `dotlens capture` copies them into that repo and commits.
+- `git remote add` points it at your private repo.
+- `dotlens push` scans what's outgoing, then pushes.
 
 On every other machine:
 
 ```sh
 dotlens clone git@github.com:you/dotfiles.git
-dotlens apply                # shows what lands here, backs up, writes
+dotlens apply
 ```
+
+- `dotlens clone` gets your data repo and sets this machine up.
+- `dotlens apply` shows what lands here, backs up, then writes.
 
 After that, run `dotlens` to open the full-screen view.
 
@@ -237,11 +245,9 @@ history together. A recipe is a short list of the config files worth sharing.
 Tracking `~/.claude` takes `CLAUDE.md`, `settings.json` and `keybindings.json`, and never
 `.credentials.json`, `projects/` or `history.jsonl`. To change that:
 
-```sh
-dotlens track ~/.claude/skills    # add a folder
-dotlens ignore ~/.claude/skills   # take it back
-dotlens track ~/.claude --all     # take the whole folder, without the recipe
-```
+- `dotlens track ~/.claude/skills` adds a folder.
+- `dotlens ignore ~/.claude/skills` takes it back.
+- `dotlens track ~/.claude --all` takes the whole folder, without the recipe.
 
 With `--all`, new files in the folder wait in Capture. `dotlens rules claude` shows a recipe in full, and
 `dotlens rules` what's left out of every folder: secrets, logs, caches, `node_modules/` and state files.
@@ -274,10 +280,8 @@ What dotlens does, and whether the others do too:
 <details>
 <summary><a id="updating"></a>Updating, or building from source</summary>
 
-```sh
-brew upgrade dotlens     # installed with Homebrew
-cargo install dotlens    # installed with cargo
-```
+- Installed with Homebrew: `brew upgrade dotlens`
+- Installed with cargo: `cargo install dotlens`
 
 To build it from source, with a recent stable Rust:
 
@@ -294,13 +298,14 @@ To update that build, from inside the clone: `git pull && cargo install --path c
 <summary><a id="uninstall"></a>Uninstall</summary>
 
 ```sh
-brew uninstall dotlens     # or: cargo uninstall dotlens
+brew uninstall dotlens
 rm -r ~/.config/dotlens ~/.local/state/dotlens
 ```
 
-The second line removes this machine's settings, sync state and backups, so `dotlens undo` can't put
-anything back after it. If you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`, they're in `dotlens` folders
-there.
+- The first line removes dotlens. If you installed it with cargo, use `cargo uninstall dotlens`.
+- The second removes this machine's settings, sync state and backups. `dotlens undo` can't put anything back
+  after it.
+- If you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`, they're in `dotlens` folders there.
 
 Your config files stay as they are. So does the data repo (`~/dotfiles`, unless you chose another
 folder): it's yours, to keep or delete.
