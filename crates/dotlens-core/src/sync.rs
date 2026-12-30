@@ -135,7 +135,7 @@ impl Context {
 
     /// Pushes exactly the planned commit. Refuses if the plan has findings or HEAD moved since.
     /// A first push sets the upstream.
-    pub fn push(&self, plan: &PushPlan) -> Result<()> {
+    pub fn push(&mut self, plan: &PushPlan) -> Result<()> {
         if !plan.findings.is_empty() {
             return Err(Error::SecretsInOutgoing(plan.findings.len()));
         }
@@ -165,6 +165,11 @@ impl Context {
                 &self.repo,
                 &["branch", "-q", "--set-upstream-to", &upstream, &plan.branch],
             )?;
+        }
+        // Another machine can answer what's shared now, and a `git pull` by hand would bring that
+        // in with nothing recorded. It's pushed either way, and the next pull tries again.
+        if let Ok(lock) = StateLock::acquire(&self.env, &self.state.repo.root_commit) {
+            let _ = self.record_matches(&lock);
         }
         Ok(())
     }
@@ -485,7 +490,7 @@ mod tests {
     }
 
     fn pushed(fx: &Fixture) -> Context {
-        let ctx = Context::load(fx.env.clone()).unwrap();
+        let mut ctx = Context::load(fx.env.clone()).unwrap();
         let plan = ctx.plan_push().unwrap();
         ctx.push(&plan).unwrap();
         ctx
@@ -586,7 +591,7 @@ mod tests {
             &format!("a=1\nexport GITHUB_TOKEN={}\n", token()),
             "Hand edit\n\nMachine: mini",
         );
-        let ctx = Context::load(fx.env.clone()).unwrap();
+        let mut ctx = Context::load(fx.env.clone()).unwrap();
 
         let plan = ctx.plan_push().unwrap();
 
@@ -721,7 +726,7 @@ mod tests {
     #[test]
     fn push_refuses_when_head_moved_since_the_plan() {
         let (fx, hub) = with_hub();
-        let ctx = Context::load(fx.env.clone()).unwrap();
+        let mut ctx = Context::load(fx.env.clone()).unwrap();
         let plan = ctx.plan_push().unwrap();
         commit_file(&fx.repo, "base/.zshrc", "late\n", "late");
 
@@ -807,7 +812,7 @@ mod tests {
     #[test]
     fn push_refuses_when_the_remote_has_commits_this_machine_doesnt() {
         let (fx, hub) = with_hub();
-        let ctx = pushed(&fx);
+        let mut ctx = pushed(&fx);
         let other = other_machine(&fx, &hub);
         commit_file(&other, "base/.zshrc", "theirs\n", "theirs");
         git(&other, &["push", "-q"]);

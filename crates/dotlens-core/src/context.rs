@@ -2,6 +2,7 @@
 //! the sync state, loaded and checked together. `status` is the main screen's data.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -13,7 +14,7 @@ use crate::git::RepoState;
 use crate::history::last_touches;
 use crate::machine::MachineConfig;
 use crate::manifest::{Entry, Manifest};
-use crate::paths::{HomePath, ProfileName};
+use crate::paths::{HomePath, Mode, ProfileName};
 use crate::scan::{Issue, Item, ItemKind, scan, sha256_hex};
 use crate::state::{Op, RepoId, StateLock, SyncState};
 use crate::{Env, Error, Result, git};
@@ -171,6 +172,7 @@ impl Context {
         let mut state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
         self.heal_bases(&mut state)?;
         self.record_gone(&mut state)?;
+        self.record_modes(&mut state)?;
         Ok(Txn { lock, head, state })
     }
 
@@ -236,6 +238,56 @@ impl Context {
         Ok(())
     }
 
+    /// Records the mode of each file synced before that has the same one here and in the last
+    /// commit, when its contents differ too: the mode is agreed on, the contents aren't, so those
+    /// and their commit stay as recorded. Without it, a mode changed back on one side later would
+    /// match the older record, and read as never changed there.
+    fn record_modes(&self, state: &mut SyncState) -> Result<()> {
+        let live = |repo_path: &str| {
+            let (_, relative) = repo_path.split_once('/')?;
+            let metadata = std::fs::symlink_metadata(self.env.home.join(relative)).ok()?;
+            let mode = metadata.permissions().mode();
+            metadata.is_file().then(|| Mode::from_bits(mode))
+        };
+        // Usually none, and then nothing is compared.
+        let changed = state.entries.iter().any(|(repo_path, record)| {
+            matches!(&record.state, Some(FileState::File { mode, .. })
+                if live(repo_path).is_some_and(|live| live != *mode))
+        });
+        if !changed {
+            return Ok(());
+        }
+        // Only files it can compare, so nothing below a folder that's a link here. What can't be
+        // read is left as it is, as in `record_matches`.
+        let (Ok(status), Ok(committed)) =
+            (self.status(), Manifest::committed(&self.env, &self.repo))
+        else {
+            return Ok(());
+        };
+        let now = self.with_manifest(committed);
+        let paths: Vec<&str> = status.files.iter().map(|f| f.repo_path.as_str()).collect();
+        let committed = git::committed(&self.env, &self.repo, &paths)?;
+        for file in &status.files {
+            let (Some(record), Some(FileState::File { mode: live, .. })) =
+                (state.entries.get_mut(&file.repo_path), &file.live)
+            else {
+                continue;
+            };
+            let Some(FileState::File { mode, .. }) = &mut record.state else {
+                continue;
+            };
+            if mode == live || !committed.contains(&file.repo_path) {
+                continue;
+            }
+            let snapshot = self.read_snapshot(&file.repo_path)?.state();
+            let snapshot = snapshot.map(|state| now.stored_state(&file.repo_path, state));
+            if matches!(snapshot, Some(FileState::File { mode: there, .. }) if there == *live) {
+                *mode = *live;
+            }
+        }
+        Ok(())
+    }
+
     /// Records the files that already match the data repo as synced, for right after a clone.
     pub fn record_matching(&mut self) -> Result<()> {
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
@@ -261,6 +313,7 @@ impl Context {
         }
         let mut state = self.state.clone();
         self.record_gone(&mut state)?;
+        self.record_modes(&mut state)?;
         self.record_adopts(&mut state, &adopts(&status))?;
         if state != self.state {
             state.save(&self.env, lock)?;
@@ -637,7 +690,7 @@ fn repo_path(entry: &Entry, path: &HomePath) -> String {
 pub(crate) mod tests {
     use std::ffi::OsString;
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
@@ -648,7 +701,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::git::tests::{git, init_repo};
     use crate::machine::{MachineName, RepoPath};
-    use crate::paths::Mode;
     use crate::state::StateLock;
     use crate::{Error, FixedClock};
 
@@ -1508,6 +1560,121 @@ target = "~/.gitconfig"
         });
         let here = State::ChangedHere { mode_only: false };
         assert_eq!(after, COMMANDS.map(|command| (command, here)));
+    }
+
+    /// `.zshrc` with its contents edited here, and the same new mode here and in the last commit.
+    /// Its record is from before both.
+    fn mode_agreed(command: &str) -> Fixture {
+        let f = ready_for(command);
+        let modes = format!("{TWO}[modes]\n\"base/.zshrc\" = \"0600\"\n");
+        f.snapshot("dotlens.toml", &modes).live(".zshrc", "mine\n");
+        chmod(&f.env.home.join(".zshrc"), 0o600);
+        f
+    }
+
+    fn zshrc_record(f: &Fixture) -> Option<crate::Record> {
+        let ctx = Context::load(f.env.clone()).unwrap();
+        ctx.state.entries.get("base/.zshrc").cloned()
+    }
+
+    #[test]
+    fn every_command_that_writes_records_a_mode_both_sides_have() {
+        let home = |path: &str| HomePath::try_from(path.to_string()).unwrap();
+        for command in OWN
+            .into_iter()
+            .chain(["track", "ignore", "untrack", "undo"])
+        {
+            let f = mode_agreed(if OWN.contains(&command) {
+                command
+            } else {
+                "track"
+            });
+            let before = zshrc_record(&f).unwrap();
+            let mut ctx = Context::load(f.env.clone()).unwrap();
+            match command {
+                "ignore" => ctx.ignore(&home("~/.config/app/a")).map(|_| ()).unwrap(),
+                "untrack" => {
+                    let plan = ctx.plan_untrack(&home("~/.config/app")).unwrap();
+                    ctx.apply_untrack(plan).map(|_| ()).unwrap()
+                }
+                "undo" => {
+                    run_on_a(&f, "take snapshot", &|| ()).unwrap();
+                    // As it was before the apply, which put it right.
+                    let mut txn = ctx.begin(None).unwrap();
+                    txn.state
+                        .entries
+                        .insert("base/.zshrc".into(), before.clone());
+                    ctx.finish(txn).unwrap();
+                    let id = ctx.backups().unwrap()[0].id.clone();
+                    ctx.undo_restore(&id).map(|_| ()).unwrap()
+                }
+                _ => run_on_a(&f, command, &|| ()).unwrap(),
+            }
+
+            let after = zshrc_record(&f).unwrap();
+            assert_eq!(after.state, Some(file("x\n", 0o600)), "{command}");
+            let base = git(&f.repo, &["show", &format!("{}:base/.zshrc", after.commit)]);
+            assert_eq!(base, "x\n", "{command}: what a merge starts from");
+            let changed = State::ChangedHere { mode_only: false };
+            assert_eq!(f.status()[".zshrc"], changed, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_mode_both_sides_have_leaves_contents_changed_on_both_a_conflict() {
+        let f = mode_agreed("capture");
+        f.snapshot("base/.zshrc", "theirs\n");
+
+        run_on_a(&f, "capture", &|| ()).unwrap();
+
+        assert_eq!(zshrc_record(&f).unwrap().state, Some(file("x\n", 0o600)));
+        let conflict = State::Conflict {
+            first_sync: false,
+            mode_only: false,
+            mergeable: true,
+        };
+        assert_eq!(f.status()[".zshrc"], conflict);
+        // Loosened there since: still both.
+        f.snapshot("dotlens.toml", TWO);
+        assert_eq!(f.status()[".zshrc"], conflict);
+    }
+
+    #[test]
+    fn only_a_file_synced_before_and_on_both_sides_gets_the_mode_both_have() {
+        // Never synced: its first sync stays a choice.
+        let f = mode_agreed("capture");
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+        let mut txn = ctx.begin(None).unwrap();
+        txn.state.entries.remove("base/.zshrc");
+        ctx.finish(txn).unwrap();
+        run_on_a(&f, "capture", &|| ()).unwrap();
+        assert_eq!(zshrc_record(&f), None);
+
+        // Deleted on one side, or on both and made again on one.
+        for (gone, state) in [("here", State::DeletedHere), ("there", State::DeletedThere)] {
+            let f = ready_for("capture");
+            match gone {
+                "here" => fs::remove_file(f.env.home.join(".zshrc")).unwrap(),
+                _ => {
+                    git(&f.repo, &["rm", "-q", "base/.zshrc"]);
+                    git(&f.repo, &["commit", "-qm", "gone"]);
+                }
+            }
+            let before = zshrc_record(&f);
+            run_on_a(&f, "capture", &|| ()).unwrap();
+            assert_eq!(zshrc_record(&f), before, "{gone}");
+            assert_eq!(f.status()[".zshrc"], state, "{gone}");
+        }
+
+        // A mode in the manifest that isn't committed.
+        let f = ready_for("capture");
+        f.live(".zshrc", "mine\n");
+        chmod(&f.env.home.join(".zshrc"), 0o600);
+        let modes = format!("{TWO}[modes]\n\"base/.zshrc\" = \"0600\"\n");
+        f.snapshot_uncommitted("dotlens.toml", &modes);
+        let before = zshrc_record(&f);
+        run_on_a(&f, "capture", &|| ()).unwrap();
+        assert_eq!(zshrc_record(&f), before);
     }
 
     // A folder that can't be read, or a deletion in the repo nobody committed, says nothing.

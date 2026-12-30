@@ -338,7 +338,7 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
         Command::Init { .. } | Command::Clone { .. } | Command::Rules { .. } => {
             unreachable!("handled above")
         }
-        Command::Push { yes } => sync::push(&ctx, term, yes),
+        Command::Push { yes } => sync::push(&mut ctx, term, yes),
         Command::Pull { rebase } => sync::pull(&mut ctx, term, rebase),
         Command::Tui { theme } => Ok(dotlens_tui::run(&mut ctx, theme.map(Into::into))?),
         Command::Status { all } => status::status(&ctx, term, all),

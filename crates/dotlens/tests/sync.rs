@@ -765,15 +765,20 @@ impl Machine<'_> {
         row.trim_start_matches("  ~/.gitconfig").trim().to_string()
     }
 
-    /// Changes the file's permission by hand and in the manifest, with an edit, and captures it:
-    /// before the manifest is committed, and after.
-    fn loosen_by_hand(&self) {
+    /// Changes the file's permission by hand and in the manifest, with an edit; a capture leaves
+    /// it out. Then commits the manifest, and does `next`.
+    fn loosen_by_hand(&self, next: Next) {
         self.chmod(".gitconfig", 0o644)
             .live(".gitconfig", &lines("one", "five", "nine, laptop's"))
             .edit_manifest(PRIVATE, "");
         self.run(&["capture", "--yes"]);
+        self.run(&["capture", "--yes", "--keep-live", ".gitconfig"]);
         self.git(&["commit", "-qam", "By hand"]);
-        self.run(&["capture", "--yes"]);
+        match next {
+            Next::CaptureAgain => self.ok(&["capture", "--yes"]),
+            Next::Pull => self.ok(&["pull"]),
+            Next::Nothing => String::new(),
+        };
         assert_eq!(self.mode(".gitconfig"), 0o644);
     }
 
@@ -788,6 +793,14 @@ impl Machine<'_> {
         self.ok(&["capture", "--yes"]);
         self.ok(&["push", "--yes"]);
     }
+}
+
+/// What comes right after a hand edit to the manifest is committed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Next {
+    CaptureAgain,
+    Pull,
+    Nothing,
 }
 
 /// A file whose first, fifth and ninth lines are far enough apart for git to merge.
@@ -810,88 +823,153 @@ fn private_on_both(world: &World) -> (Machine<'_>, Machine<'_>) {
     (mini, laptop)
 }
 
+// The message says to commit the manifest. Nothing makes anyone capture the file again before the
+// other machine changes its permission back.
+#[test]
+fn a_permission_committed_by_hand_doesnt_undo_one_tightened_elsewhere_since() {
+    for how in ["pull", "pull --rebase", "pull, then merge"] {
+        let world = World::new();
+        let (mini, laptop) = private_on_both(&world);
+        laptop.loosen_by_hand(Next::Nothing);
+        laptop.ok(&["push", "--yes"]);
+        mini.make_private_again((how == "pull, then merge").then_some(MINIS));
+        if how == "pull --rebase" {
+            laptop.git(&["commit", "-q", "--allow-empty", "-m", "Not pushed"]);
+            laptop.ok(&["pull", "--rebase"]);
+        } else {
+            laptop.ok(&["pull"]);
+        }
+
+        assert_eq!(laptop.says(), "changed here and on mini", "{how}");
+        laptop.ok(&["capture", "--yes"]);
+        if how == "pull, then merge" {
+            laptop.ok(&["apply", "--merge", ".gitconfig", "--yes"]);
+            assert_eq!(laptop.mode(".gitconfig"), 0o600, "{how}");
+        }
+
+        assert!(laptop.manifest().contains(PRIVATE), "{how}");
+        laptop.ok(&["push", "--yes"]);
+        mini.ok(&["pull"]);
+        mini.ok(&["apply", "--yes"]);
+        assert_eq!(mini.mode(".gitconfig"), 0o600, "{how}");
+    }
+}
+
+/// `lines` with mini's edit to the first.
+const MINIS: &str = "one, mini's\n2\n3\n4\nfive\n6\n7\n8\nnine\n";
+
 #[test]
 fn a_permission_tightened_elsewhere_survives_one_loosened_by_hand_before_it() {
-    let world = World::new();
-    let (mini, laptop) = private_on_both(&world);
-    laptop.loosen_by_hand();
-    laptop.ok(&["push", "--yes"]);
-    mini.make_private_again(None);
+    for next in [Next::CaptureAgain, Next::Pull, Next::Nothing] {
+        let world = World::new();
+        let (mini, laptop) = private_on_both(&world);
+        laptop.loosen_by_hand(next);
+        laptop.ok(&["push", "--yes"]);
+        mini.make_private_again(None);
 
-    laptop.live(".gitconfig", "laptop's newer\n");
-    laptop.ok(&["pull"]);
+        laptop.live(".gitconfig", "laptop's newer\n");
+        laptop.ok(&["pull"]);
 
-    assert_eq!(laptop.says(), "changed here and in the data repo");
-    laptop.ok(&["capture", "--yes"]);
-    assert!(laptop.manifest().contains(PRIVATE));
+        let expected = match next {
+            Next::CaptureAgain => "changed here and in the data repo",
+            _ => "changed here and on mini",
+        };
+        assert_eq!(laptop.says(), expected, "{next:?}");
+        laptop.ok(&["capture", "--yes"]);
+        assert!(laptop.manifest().contains(PRIVATE));
+    }
 }
 
 #[test]
 fn a_permission_tightened_here_survives_one_loosened_by_hand_before_it() {
-    let world = World::new();
-    let (_mini, laptop) = private_on_both(&world);
-    laptop.loosen_by_hand();
+    for next in [Next::CaptureAgain, Next::Pull, Next::Nothing] {
+        let world = World::new();
+        let (_mini, laptop) = private_on_both(&world);
+        laptop.loosen_by_hand(next);
 
-    laptop.chmod(".gitconfig", 0o600);
+        laptop.chmod(".gitconfig", 0o600);
 
-    assert_eq!(laptop.says(), "mode changed here");
-    laptop.ok(&["apply", "--yes"]);
-    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+        // Its contents wait too, unless they were captured.
+        let expected = match next {
+            Next::CaptureAgain => "mode changed here",
+            Next::Pull => "changed here",
+            Next::Nothing => "changed here and on mini",
+        };
+        assert_eq!(laptop.says(), expected, "{next:?}");
+        laptop.ok(&["apply", "--yes"]);
+        assert_eq!(laptop.mode(".gitconfig"), 0o600);
+    }
 }
 
 #[test]
 fn a_change_after_a_permission_changed_by_hand_is_no_conflict() {
-    let world = World::new();
-    let (_mini, laptop) = private_on_both(&world);
-    laptop.loosen_by_hand();
+    for next in [Next::CaptureAgain, Next::Pull] {
+        let world = World::new();
+        let (_mini, laptop) = private_on_both(&world);
+        laptop.loosen_by_hand(next);
 
-    laptop.chmod(".gitconfig", 0o640);
-    assert_eq!(laptop.says(), "mode changed here");
-    laptop.live(".gitconfig", "newer\n");
-    assert_eq!(laptop.says(), "changed here");
-    fs::remove_file(laptop.env.home.join(".gitconfig")).unwrap();
-    assert_eq!(laptop.says(), "deleted here");
+        laptop.chmod(".gitconfig", 0o640);
+        let expected = match next {
+            Next::CaptureAgain => "mode changed here",
+            _ => "changed here",
+        };
+        assert_eq!(laptop.says(), expected, "{next:?}");
+        laptop.live(".gitconfig", "newer\n");
+        assert_eq!(laptop.says(), "changed here");
+        fs::remove_file(laptop.env.home.join(".gitconfig")).unwrap();
+        assert_eq!(laptop.says(), "deleted here");
+    }
 }
 
 #[test]
 fn a_merge_keeps_a_permission_tightened_elsewhere_after_one_loosened_by_hand() {
-    let world = World::new();
-    let (mini, laptop) = private_on_both(&world);
-    laptop.loosen_by_hand();
-    laptop.ok(&["push", "--yes"]);
-    mini.make_private_again(Some(&lines("one, mini's", "five", "nine, laptop's")));
-    laptop.live(
-        ".gitconfig",
-        &lines("one", "five, laptop's", "nine, laptop's"),
-    );
-    laptop.ok(&["pull"]);
+    for next in [Next::CaptureAgain, Next::Pull, Next::Nothing] {
+        let world = World::new();
+        let (mini, laptop) = private_on_both(&world);
+        laptop.loosen_by_hand(next);
+        laptop.ok(&["push", "--yes"]);
+        mini.make_private_again(Some(&lines("one, mini's", "five", "nine, laptop's")));
+        laptop.live(
+            ".gitconfig",
+            &lines("one", "five, laptop's", "nine, laptop's"),
+        );
+        laptop.ok(&["pull"]);
 
-    laptop.ok(&["apply", "--merge", ".gitconfig", "--yes"]);
+        laptop.ok(&["apply", "--merge", ".gitconfig", "--yes"]);
 
-    assert_eq!(
-        laptop.read_live(".gitconfig"),
-        Some(lines("one, mini's", "five, laptop's", "nine, laptop's"))
-    );
-    assert_eq!(laptop.mode(".gitconfig"), 0o600);
-    assert!(laptop.manifest().contains(PRIVATE));
+        assert_eq!(
+            laptop.read_live(".gitconfig"),
+            Some(lines("one, mini's", "five, laptop's", "nine, laptop's"))
+        );
+        assert_eq!(laptop.mode(".gitconfig"), 0o600);
+        assert!(laptop.manifest().contains(PRIVATE));
+    }
 }
 
-// Nothing dotlens runs sees this pull, so nothing can catch up with it first.
+// Nothing dotlens runs sees this pull, so the push before it is the last that can catch up.
 #[test]
 fn a_permission_tightened_elsewhere_comes_with_a_git_pull_by_hand_too() {
-    let world = World::new();
-    let (mini, laptop) = private_on_both(&world);
-    laptop.loosen_by_hand();
-    laptop.ok(&["push", "--yes"]);
-    mini.make_private_again(None);
+    for next in [Next::CaptureAgain, Next::Pull, Next::Nothing] {
+        let world = World::new();
+        let (mini, laptop) = private_on_both(&world);
+        laptop.loosen_by_hand(next);
+        laptop.ok(&["push", "--yes"]);
+        mini.make_private_again(None);
 
-    laptop.git(&["pull", "-q"]);
+        laptop.git(&["pull", "-q"]);
 
-    assert_eq!(laptop.says(), "mode changed in the data repo");
-    laptop.ok(&["capture", "--yes"]);
-    assert!(laptop.manifest().contains(PRIVATE));
-    laptop.ok(&["apply", "--yes"]);
-    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+        let expected = match next {
+            Next::CaptureAgain => "mode changed in the data repo",
+            _ => "changed here and on mini",
+        };
+        assert_eq!(laptop.says(), expected, "{next:?}");
+        laptop.ok(&["capture", "--yes"]);
+        assert!(laptop.manifest().contains(PRIVATE));
+        if next == Next::CaptureAgain {
+            laptop.ok(&["apply", "--yes"]);
+            assert_eq!(laptop.mode(".gitconfig"), 0o600);
+        }
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@ use dotlens_core::{Context, Error, PushView, view};
 use crate::render::count;
 use crate::{CliError, Terminal, status};
 
-pub(crate) fn push(ctx: &Context, term: &mut Terminal, yes: bool) -> Result<(), CliError> {
+pub(crate) fn push(ctx: &mut Context, term: &mut Terminal, yes: bool) -> Result<(), CliError> {
     let plan = ctx.plan_push()?;
     let view = PushView::new(&plan);
     let target = format!("{}/{}", view.remote, view.branch);

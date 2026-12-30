@@ -223,6 +223,7 @@ pub(crate) fn capture_on_track(ctx: Context, on: bool) -> Context {
 }
 
 pub(crate) fn push(ctx: &Context) {
+    let mut ctx = Context::load(ctx.env().clone()).unwrap();
     let plan = ctx.plan_push().unwrap();
     ctx.push(&plan).unwrap();
 }
