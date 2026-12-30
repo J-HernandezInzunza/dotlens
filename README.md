@@ -198,6 +198,8 @@ machine picks the profiles it uses: `base` everywhere, `work` on the work laptop
 ```
 
 **`dotlens.toml`** lists what's tracked. You can edit it by hand, and dotlens keeps your comments.
+To change a file's permission, use `chmod` and then `dotlens capture`, rather than editing `[modes]`:
+capture writes that part and commits it with the file.
 
 ```toml
 version = 1
