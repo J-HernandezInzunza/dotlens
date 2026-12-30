@@ -213,6 +213,8 @@ fn mode_only(a: Option<&FileState>, b: Option<&FileState>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use proptest::prelude::*;
 
     use super::*;
@@ -368,6 +370,179 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// What dotlens says of one file, for every way its two copies can differ from the version
+    /// recorded at the last sync. This is what it does today. The row and the column say what
+    /// happened; the cell is the answer.
+    ///
+    /// - `here`, `there`: changed on this machine, changed in the data repo.
+    /// - `(mode)`: only the permission differs, so there are no lines to show.
+    /// - `conflict`: both changed. `+ merge` when a merge is offered too.
+    /// - `+ record`: the version both sides have is saved as the last sync.
+    /// - `*`: cautious. Both sides made one change alike and only one side made the other, so
+    ///   taking that side would lose nothing. dotlens calls it a conflict all the same.
+    const MATRIX: &str = "
+        contents       | mode the same    | mode changed here | mode changed there | mode changed alike | mode changed apart
+        the same       | in sync          | here (mode)       | there (mode)       | in sync + record   | conflict (mode)
+        changed here   | here             | here              | conflict + merge   | conflict + merge * | conflict + merge
+        changed there  | there            | conflict + merge  | there              | conflict + merge * | conflict + merge
+        changed alike  | in sync + record | conflict (mode) * | conflict (mode) *  | in sync + record   | conflict (mode)
+        changed apart  | conflict + merge | conflict + merge  | conflict + merge   | conflict + merge   | conflict + merge
+
+        deleted        | other side the same | its contents changed | its mode changed | both changed | deleted too
+        here           | deleted here        | conflict             | conflict         | conflict     | in sync + record
+        there          | deleted there       | conflict             | conflict         | conflict     | (the row above)
+
+        last sync      | on neither side  | only here | only there   | on both, the same | on both, other mode   | on both, other contents | on both, other in both
+        a deletion     | in sync          | here      | there        | in sync + record  | conflict (mode)       | conflict + merge        | conflict + merge
+        never          | in sync + record | new here  | not here yet | in sync + record  | first conflict (mode) | first conflict + merge  | first conflict + merge
+    ";
+
+    /// Where the matrix has the answer for these three versions: its row and column.
+    fn cell(
+        live: Option<&FileState>,
+        snapshot: Option<&FileState>,
+        base: Base,
+    ) -> (&'static str, &'static str) {
+        fn parts(state: &FileState) -> (&str, Mode) {
+            match state {
+                FileState::File { sha256, mode } => (sha256, *mode),
+                FileState::Symlink { .. } => unreachable!("the matrix is about files"),
+            }
+        }
+        fn changed<T: PartialEq>(base: T, here: T, there: T) -> usize {
+            match (here != base, there != base) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) if here == there => 3,
+                (true, true) => 4,
+            }
+        }
+        let base = match base {
+            Base::Present(base) => parts(base),
+            Base::Missing | Base::Unknown => {
+                let last_sync = match base {
+                    Base::Missing => "a deletion",
+                    _ => "never",
+                };
+                let sides = match (live.map(parts), snapshot.map(parts)) {
+                    (None, None) => "on neither side",
+                    (Some(_), None) => "only here",
+                    (None, Some(_)) => "only there",
+                    (Some(here), Some(there)) if here == there => "on both, the same",
+                    (Some(here), Some(there)) if here.0 == there.0 => "on both, other mode",
+                    (Some(here), Some(there)) if here.1 == there.1 => "on both, other contents",
+                    (Some(_), Some(_)) => "on both, other in both",
+                };
+                return (last_sync, sides);
+            }
+        };
+        let left = |other: &FileState| match (parts(other).0 != base.0, parts(other).1 != base.1) {
+            (false, false) => "other side the same",
+            (true, false) => "its contents changed",
+            (false, true) => "its mode changed",
+            (true, true) => "both changed",
+        };
+        match (live, snapshot) {
+            (None, None) => ("here", "deleted too"),
+            (None, Some(there)) => ("here", left(there)),
+            (Some(here), None) => ("there", left(here)),
+            (Some(here), Some(there)) => {
+                let (here, there) = (parts(here), parts(there));
+                let contents = [
+                    "the same",
+                    "changed here",
+                    "changed there",
+                    "changed alike",
+                    "changed apart",
+                ];
+                let modes = [
+                    "mode the same",
+                    "mode changed here",
+                    "mode changed there",
+                    "mode changed alike",
+                    "mode changed apart",
+                ];
+                (
+                    contents[changed(base.0, here.0, there.0)],
+                    modes[changed(base.1, here.1, there.1)],
+                )
+            }
+        }
+    }
+
+    fn answer(words: &str) -> State {
+        let words = words.trim_end_matches(" *");
+        let mode_only = words.ends_with(" (mode)");
+        match words.trim_end_matches(" (mode)") {
+            "in sync" => State::Clean { record_base: false },
+            "in sync + record" => State::Clean { record_base: true },
+            "here" => State::ChangedHere { mode_only },
+            "there" => State::ChangedThere { mode_only },
+            "deleted here" => State::DeletedHere,
+            "deleted there" => State::DeletedThere,
+            "new here" => State::Untracked,
+            "not here yet" => State::MissingHere,
+            conflict => State::Conflict {
+                first_sync: match conflict.trim_end_matches(" + merge") {
+                    "conflict" => false,
+                    "first conflict" => true,
+                    other => panic!("unknown answer {other}"),
+                },
+                mode_only,
+                mergeable: conflict.ends_with(" + merge"),
+            },
+        }
+    }
+
+    /// Goes through every three versions there are with three contents and three modes, so a
+    /// combination the matrix leaves out has no cell, and fails.
+    #[test]
+    fn every_change_to_contents_and_mode_matches_the_matrix() {
+        let mut matrix = BTreeMap::new();
+        for section in MATRIX.trim().split("\n\n") {
+            let mut rows = section.lines().map(|line| line.split('|').map(str::trim));
+            let columns: Vec<&str> = rows.next().unwrap().skip(1).collect();
+            for mut row in rows {
+                let name = row.next().unwrap();
+                for (column, words) in columns.iter().zip(row) {
+                    if words != "(the row above)" {
+                        matrix.insert((name, *column), words);
+                    }
+                }
+            }
+        }
+        assert_eq!(matrix.len(), 25 + 9 + 14);
+
+        let mut versions = vec![None];
+        for contents in ["A", "B", "C"] {
+            versions.extend([0o644, 0o600, 0o755].map(|mode| Some(file(contents, mode))));
+        }
+        let mut bases = vec![Base::Unknown];
+        bases.extend((versions.iter()).map(|v| v.as_ref().map_or(Base::Missing, Base::Present)));
+
+        let (mut found, mut wrong) = (BTreeSet::new(), BTreeSet::new());
+        for live in &versions {
+            for snapshot in &versions {
+                for base in &bases {
+                    let (live, snapshot) = (live.as_ref(), snapshot.as_ref());
+                    let cell = cell(live, snapshot, *base);
+                    let got = classify(live, snapshot, *base);
+                    match matrix.get(&cell) {
+                        Some(words) if answer(words) == got => {}
+                        words => {
+                            wrong.insert(format!("{cell:?}: {words:?} in the matrix, got {got:?}"));
+                        }
+                    }
+                    found.insert(cell);
+                }
+            }
+        }
+        let wrong: Vec<String> = wrong.into_iter().collect();
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+        assert!(matrix.keys().eq(&found), "a cell nothing leads to");
     }
 
     #[test]
