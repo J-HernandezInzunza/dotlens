@@ -461,8 +461,8 @@ mod tests {
         set_up().unwrap();
     }
 
-    // Against a record from an earlier time here, what another profile wrote since would read as
-    // this machine's own change, for a plain capture to put in this one.
+    // Another profile may have written a file since this machine used this one. Compared with the
+    // old record, that would read as a change made here, for a plain capture to put in this profile.
     #[test]
     fn set_up_again_drops_the_records_that_say_something_else_than_whats_here() {
         let h = home();
@@ -490,7 +490,7 @@ mod tests {
         let saved = Context::load(h.env.clone()).unwrap();
         assert_eq!(saved.state(), ctx.state());
 
-        // One it can't drop would do the harm, so it isn't set up.
+        // An old record it can't drop would do that harm, so the machine isn't set up.
         fs::remove_dir_all(&moved).unwrap();
         fs::write(h.env.home.join(".bashrc"), "another profile's").unwrap();
         let _held = StateLock::acquire(&h.env, &saved.state().repo.root_commit).unwrap();

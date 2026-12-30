@@ -389,33 +389,54 @@ pub(crate) mod tests {
         mergeable: true,
     };
 
+    /// Switches to `name`, and checks that the plan said what status says after it.
+    #[track_caller]
     pub(crate) fn switch(f: &Fixture, name: &str) {
         let mut ctx = ctx(f);
         let plan = ctx.plan_use_profile(&profile(name)).unwrap();
         let said = plan.view().clone();
         let unrecorded = ctx.apply_use_profile(plan).unwrap();
-        assert!(unrecorded.is_none(), "{unrecorded:?}");
-        // Every switch here says beforehand what an apply will find.
-        match ctx.status() {
-            Ok(mut status) => {
-                let asked = status.files.iter();
-                let asked = asked.filter(|file| matches!(file.state, State::Conflict { .. }));
-                let asked: Vec<_> = asked.map(|file| file.path.clone()).collect();
-                assert_eq!(said.to_choose, asked);
-                status.files.retain(|file| default_restore(file).is_some());
-                assert_eq!(said.to_apply, status.files);
-                assert_eq!(said.to_apply_unknown, None);
+        assert!(
+            unrecorded.is_none(),
+            "the switch to {name} wasn't recorded: {unrecorded:?}"
+        );
+        let mut status = match ctx.status() {
+            Ok(status) => status,
+            Err(err) => {
+                assert_eq!(
+                    said.to_apply_unknown,
+                    Some(err.to_string()),
+                    "status fails after the switch to {name}, and the plan didn't say why"
+                );
+                return;
             }
-            Err(err) => assert_eq!(said.to_apply_unknown, Some(err.to_string())),
-        }
+        };
+        assert_eq!(
+            said.to_apply_unknown, None,
+            "status works after the switch to {name}, and the plan said it can't tell"
+        );
+        let asked = status.files.iter();
+        let asked = asked.filter(|file| matches!(file.state, State::Conflict { .. }));
+        let asked: Vec<_> = asked.map(|file| file.path.clone()).collect();
+        assert_eq!(
+            said.to_choose, asked,
+            "the plan's to_choose differs from status after the switch to {name}"
+        );
+        status.files.retain(|file| default_restore(file).is_some());
+        assert_eq!(
+            said.to_apply, status.files,
+            "the plan's to_apply differs from status after the switch to {name}"
+        );
     }
 
+    #[track_caller]
     fn view(f: &Fixture, name: &str) -> UseProfileView {
         let plan = ctx(f).plan_use_profile(&profile(name)).unwrap();
         plan.view().clone()
     }
 
     /// Applies everything a plain `apply` takes.
+    #[track_caller]
     fn apply(f: &Fixture) -> Option<String> {
         let mut ctx = ctx(f);
         let status = ctx.status().unwrap();
@@ -461,9 +482,11 @@ pub(crate) mod tests {
 
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
-                config.replace(r#"["personal"]"#, r#"["work"]"#)
+                config.replace(r#"["personal"]"#, r#"["work"]"#),
+                "from {before}"
             );
-            assert_eq!(f.read_live(".gitconfig").as_deref(), Some("a\n"));
+            let here = f.read_live(".gitconfig");
+            assert_eq!(here.as_deref(), Some("a\n"), "from {before}");
         }
     }
 
@@ -582,7 +605,7 @@ pub(crate) mod tests {
         assert_eq!(f.status()[".gitconfig"], ASKED);
     }
 
-    // Removed with its profile, the entry is gone, and the record is all that says it.
+    // The profile's entries are gone with it. Only the record still says what was synced here.
     #[test]
     fn a_file_edited_since_its_profile_was_removed_is_asked_about() {
         for (here, state) in [("a\n", THERE), ("edited\n", ASKED)] {
@@ -593,7 +616,7 @@ pub(crate) mod tests {
 
             switch(&f, "work");
 
-            assert_eq!(f.status()[".gitconfig"], state);
+            assert_eq!(f.status()[".gitconfig"], state, "{here:?} here");
         }
     }
 
@@ -609,7 +632,7 @@ pub(crate) mod tests {
         assert_eq!(f.status()[".gitconfig"], THERE);
     }
 
-    // It matches the old profile's copy only as long as that copy isn't committed.
+    // The old profile's copy matches the file, but it isn't committed, so an edit could undo it.
     #[test]
     fn a_match_with_a_copy_that_isnt_committed_is_asked_about() {
         let f = two_versions();
@@ -667,7 +690,7 @@ pub(crate) mod tests {
         assert_eq!(files, ["~/.config/app/ignored"]);
     }
 
-    // Recorded, it would read as deleted there, and an apply would delete it here.
+    // With a record in `work`, status would say `a` was deleted there, and an apply would delete it.
     #[test]
     fn a_file_the_new_profiles_folder_takes_and_doesnt_have_is_new_here() {
         let f = Fixture::new(FOLDERS, &["personal"]);
@@ -684,7 +707,23 @@ pub(crate) mod tests {
         assert_eq!(f.read_live(".config/app/a").as_deref(), Some("a\n"));
     }
 
-    // Left over from the profile this machine goes back to, which has it.
+    // Synced under `work` earlier, and nobody edited the file here since.
+    #[test]
+    fn a_file_the_new_profile_deleted_since_it_was_used_here_is_to_delete() {
+        let f = Fixture::new(FOLDERS, &["work"]);
+        f.live(".config/app/a", "a\n")
+            .snapshot("work/.config/app/a", "a\n");
+        sync(&f);
+        switch(&f, "personal");
+        fs::remove_file(f.repo.join("work/.config/app/a")).unwrap();
+        git(&f.repo, &["commit", "-qam", "Deleted on another machine"]);
+
+        switch(&f, "work");
+
+        assert_eq!(f.status()[".config/app/a"], State::DeletedThere);
+    }
+
+    // The machine used `work` before, and the file is still here from then.
     #[test]
     fn a_new_file_the_new_profile_has_as_it_is_here_isnt_named() {
         let f = Fixture::new(FOLDERS, &["personal"]);
@@ -736,7 +775,8 @@ pub(crate) mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    // What's in the way of the new profile's files goes first, or nothing could be applied.
+    // An apply deletes what's in the way of the new profile's files first, or it could write none.
+    // The file or link in the way is recorded, so that it's one of the changes to apply.
     #[test]
     fn a_link_or_a_file_in_one_profile_and_a_folder_in_the_other_apply_both_ways() {
         for link in [true, false] {
@@ -758,12 +798,21 @@ pub(crate) mod tests {
             switch(&f, "personal");
             apply(&f);
             let app = home.join(".config/app");
-            assert_eq!((app.is_symlink(), app.is_file()), (link, !link));
+            assert_eq!(
+                (app.is_symlink(), app.is_file()),
+                (link, !link),
+                "link: {link}"
+            );
 
             switch(&f, "work");
             apply(&f);
-            assert_eq!(f.read_live(".config/app/a").as_deref(), Some("a\n"));
-            assert!(f.status().into_values().all(|state| state == CLEAN));
+            let inside = f.read_live(".config/app/a");
+            assert_eq!(inside.as_deref(), Some("a\n"), "link: {link}");
+            let status = f.status();
+            assert!(
+                status.values().all(|state| *state == CLEAN),
+                "link: {link}, {status:?}"
+            );
         }
     }
 
@@ -794,7 +843,7 @@ pub(crate) mod tests {
         assert_eq!(diff.base, crate::BaseKind::FirstSync);
     }
 
-    // Written before the check of its contents, or by hand.
+    // However the record came to be there, by hand for one.
     #[test]
     fn a_recorded_commit_that_holds_something_else_is_no_base() {
         let f = two_versions();
@@ -862,7 +911,7 @@ pub(crate) mod tests {
         assert_eq!(merged.unwrap().content, b"here\n2\nthere\n");
     }
 
-    // Git on a Mac lists it with the accent as one character, whatever its name here has.
+    // Git on a Mac lists the name with the accent as one character, whatever the name here has.
     #[test]
     fn a_file_with_a_decomposed_accent_in_its_name_is_to_apply() {
         let f = Fixture::new(FOLDERS, &["personal"]);
@@ -891,7 +940,8 @@ pub(crate) mod tests {
         assert_eq!(f.status()[".gitconfig"], THERE);
     }
 
-    // Its record would make the older contents read as a change to capture into `work`.
+    // Compared with the record of `work`, the older contents would read as a change made here, for
+    // a plain capture to put in `work`.
     #[test]
     fn undoing_an_apply_from_the_old_profile_is_asked_about_in_the_new_one() {
         let f = two_versions();
@@ -907,7 +957,7 @@ pub(crate) mod tests {
         assert_eq!(f.status()[".gitconfig"], THERE);
     }
 
-    // With no record of the match, the edit would read as made on both sides.
+    // With no record of the match, status couldn't tell which side changed.
     #[test]
     fn a_file_that_matches_the_new_profile_too_reads_as_changed_here_after_an_edit() {
         let f = two_versions();
@@ -989,16 +1039,22 @@ pub(crate) mod tests {
             use_by_hand(&f, profiles);
 
             let view = view(&f, "work");
-            assert_eq!(view.unchecked.len(), 1, "{:?}", view.unchecked);
+            assert_eq!(
+                view.unchecked.len(),
+                1,
+                "{profiles:?}: {:?}",
+                view.unchecked
+            );
             assert!(
                 view.unchecked[0].starts_with(unchecked),
-                "{:?}",
+                "{profiles:?}: {:?}",
                 view.unchecked
             );
             switch(&f, "work");
 
-            assert!(Context::load(f.env.clone()).is_ok());
-            assert_eq!(used(&f), ["work"]);
+            let loaded = Context::load(f.env.clone());
+            assert!(loaded.is_ok(), "{profiles:?}: {loaded:?}");
+            assert_eq!(used(&f), ["work"], "{profiles:?}");
         }
     }
 
@@ -1032,18 +1088,21 @@ pub(crate) mod tests {
     fn use_refuses_what_changed_since_the_plan() {
         type Change = fn(&Fixture);
         type Refusal = fn(&Error) -> bool;
-        let changes: [(Change, Refusal); 5] = [
+        let changes: [(&str, Change, Refusal); 5] = [
             (
+                "the config",
                 |f| use_by_hand(f, &["personal", "work"]),
                 |err| matches!(err, Error::ProfilesChanged(_)),
             ),
             (
+                "a commit",
                 |f| {
                     f.snapshot("work/.gitconfig", "newer\n");
                 },
                 |err| matches!(err, Error::RepoMovedSincePlan { .. }),
             ),
             (
+                "dotlens.toml, not committed",
                 |f| {
                     let edited = MANIFEST.replacen("~/.zshrc", "~/.bashrc", 1);
                     f.snapshot_uncommitted("dotlens.toml", &edited);
@@ -1051,17 +1110,19 @@ pub(crate) mod tests {
                 |err| matches!(err, Error::ManifestChanged(_)),
             ),
             (
+                "a file edited",
                 |f| {
                     f.live(".gitconfig", "edited since\n");
                 },
                 |err| matches!(err, Error::ChangedSincePlan(paths) if paths[..] == ["personal/.gitconfig"]),
             ),
             (
+                "a file deleted",
                 |f| fs::remove_file(f.env.home.join(".gitconfig")).unwrap(),
                 |err| matches!(err, Error::ChangedSincePlan(_)),
             ),
         ];
-        for (n, (change, expected)) in changes.into_iter().enumerate() {
+        for (what, change, expected) in changes {
             let f = two_versions();
             let mut open = ctx(&f);
             let plan = open.plan_use_profile(&profile("work")).unwrap();
@@ -1070,8 +1131,8 @@ pub(crate) mod tests {
 
             let err = open.apply_use_profile(plan).unwrap_err();
 
-            assert!(expected(&err), "{n}: {err:?}");
-            assert_eq!(everything(&f), before);
+            assert!(expected(&err), "{what}: {err:?}");
+            assert_eq!(everything(&f), before, "{what}");
         }
     }
 
@@ -1111,14 +1172,17 @@ pub(crate) mod tests {
         let before = everything(&f);
 
         let text = "this machine's profiles changed since dotlens read them (now work); try again";
-        for err in [
-            open.apply_capture(capture).unwrap_err(),
-            open.apply_restore(restore).unwrap_err(),
-            open.apply_untrack(untrack).unwrap_err(),
-            open.undo_restore(&backup).unwrap_err(),
-            open.commit_manifest(MANIFEST, "Older").unwrap_err(),
+        for (write, err) in [
+            ("capture", open.apply_capture(capture).unwrap_err()),
+            ("restore", open.apply_restore(restore).unwrap_err()),
+            ("untrack", open.apply_untrack(untrack).unwrap_err()),
+            ("undo", open.undo_restore(&backup).unwrap_err()),
+            (
+                "dotlens.toml",
+                open.commit_manifest(MANIFEST, "Older").unwrap_err(),
+            ),
         ] {
-            assert_eq!(err.to_string(), text);
+            assert_eq!(err.to_string(), text, "{write}");
         }
 
         assert_eq!(everything(&f), before);
@@ -1170,6 +1234,7 @@ pub(crate) mod tests {
 
     /// `~/.zshrc`, which only `personal` tracks, synced as `a`; then `personal` is left, and used
     /// again after `meanwhile`.
+    #[track_caller]
     fn used_again(meanwhile: impl FnOnce(&Fixture)) -> Fixture {
         let f = Fixture::new(MANIFEST, &["personal"]);
         f.live(".zshrc", "a\n")
@@ -1199,7 +1264,7 @@ pub(crate) mod tests {
         assert_eq!(f.status()[".zshrc"], THERE);
     }
 
-    // Another profile may have written it, so capturing it by itself could put that one's
+    // Another profile may have written the file, and a plain capture would put that profile's
     // contents in this one.
     #[test]
     fn a_file_edited_while_its_profile_wasnt_used_is_asked_about() {
@@ -1350,7 +1415,8 @@ pub(crate) mod tests {
             );
             assert_eq!(used(&f), ["work"], "synced: {synced}");
             assert_eq!(f.status()[".gitconfig"], ASKED, "synced: {synced}");
-            assert_eq!(Context::load(f.env.clone()).unwrap().state(), ctx.state());
+            let on_disk = Context::load(f.env.clone()).unwrap();
+            assert_eq!(on_disk.state(), ctx.state(), "synced: {synced}");
         }
     }
 

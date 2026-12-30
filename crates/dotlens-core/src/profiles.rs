@@ -275,10 +275,12 @@ target = "~/.config/app"
         ProfileName::try_from(name.to_string()).unwrap()
     }
 
+    #[track_caller]
     pub(crate) fn ctx(f: &Fixture) -> Context {
         Context::load_unchecked(f.env.clone()).unwrap()
     }
 
+    #[track_caller]
     fn remove(f: &Fixture, name: &str) -> RemoveProfileView {
         let mut ctx = ctx(f);
         let plan = ctx.plan_remove_profile(&profile(name)).unwrap();
@@ -288,6 +290,7 @@ target = "~/.config/app"
     }
 
     /// Records what matches, as a pull does.
+    #[track_caller]
     pub(crate) fn sync(f: &Fixture) {
         ctx(f).record_matching().unwrap();
     }
@@ -316,6 +319,7 @@ target = "~/.config/app"
     }
 
     /// Runs `change`, which must be refused with `text` and change nothing.
+    #[track_caller]
     pub(crate) fn refused<T: std::fmt::Debug>(
         f: &Fixture,
         text: &str,
@@ -324,7 +328,7 @@ target = "~/.config/app"
         let before = everything(f);
         let err = change(&mut ctx(f)).unwrap_err();
         assert_eq!(err.to_string(), text);
-        assert_eq!(everything(f), before);
+        assert_eq!(everything(f), before, "refused, and changed something");
     }
 
     /// `~/.gitconfig` in sync with `personal` as `a`, and `b` in `work`.
@@ -380,7 +384,8 @@ target = "~/.config/app"
             remove(&f, "work");
             assert_eq!(
                 manifest_text(&f).trim_end(),
-                format!("version = 1\n{profiles}").trim_end()
+                format!("version = 1\n{profiles}").trim_end(),
+                "{profiles}"
             );
         }
     }

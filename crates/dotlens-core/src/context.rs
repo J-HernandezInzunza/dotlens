@@ -849,6 +849,7 @@ target = "~/.gitconfig"
             self
         }
 
+        #[track_caller]
         pub(crate) fn status(&self) -> BTreeMap<String, State> {
             let status = Context::load(self.env.clone()).unwrap().status().unwrap();
             assert!(status.issues.is_empty(), "{:?}", status.issues);

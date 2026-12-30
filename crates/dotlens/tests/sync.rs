@@ -91,18 +91,21 @@ impl Machine<'_> {
         )
     }
 
+    #[track_caller]
     fn ok(&self, args: &[&str]) -> String {
         let run = self.run(args);
-        assert_eq!(run.err, None, "{}", run.out);
+        assert_eq!(run.err, None, "dotlens {}\n{}", args.join(" "), run.out);
         run.out
     }
 
     /// Init with a remote, capture what's tracked, and push.
+    #[track_caller]
     fn publish(&self) {
         self.publish_as("base");
     }
 
     /// [`Machine::publish`] with a name for the profile.
+    #[track_caller]
     fn publish_as(&self, profile: &str) {
         self.ok(&["init", "--machine", "mini", "--profile", profile, "--yes"]);
         git(
@@ -745,6 +748,7 @@ impl Machine<'_> {
         config.save(&self.env).unwrap();
     }
 
+    #[track_caller]
     fn capture_and_push(&self, relative: &str, contents: &str) {
         self.live(relative, contents);
         self.ok(&["capture", "--yes"]);
@@ -797,6 +801,7 @@ fn undo_names_another_machine_that_has_this_ones_name() {
 // Profiles
 
 /// `mini`, which uses `personal`: `~/.zshrc`, and a `~/.gitconfig` that `work` has too, pushed.
+#[track_caller]
 fn mini_with_two(world: &World) -> Machine<'_> {
     let mini = world.machine("mini");
     mini.live(".zshrc", "z\n").live(".gitconfig", "personal\n");
@@ -812,6 +817,7 @@ fn mini_with_two(world: &World) -> Machine<'_> {
 }
 
 /// `laptop`, a clone of the data repo that uses `profile` and has applied it.
+#[track_caller]
 fn laptop_with<'w>(world: &'w World, profile: &str) -> Machine<'w> {
     let laptop = world.machine("laptop");
     let machine = ["--machine", "laptop", "--profile", profile];
@@ -886,6 +892,7 @@ fn a_switch_that_cant_save_its_records_says_what_comes_of_it() {
 
 /// A plain capture that must take nothing, then a plain apply that must leave `machine` with
 /// `profile`'s contents of `~/.gitconfig` and nothing to choose.
+#[track_caller]
 fn finishes_the_switch_to(machine: &Machine, profile: &str) {
     let head = git(&machine.repo(), &["rev-parse", "HEAD"]);
     machine.ok(&["capture", "--yes"]);
@@ -1093,13 +1100,14 @@ fn a_profile_removed_on_one_machine_is_replaced_on_the_other() {
 
 /// `mini`, with `~/.claude` in both `personal` and `work`, and a `settings.json` that only
 /// `personal` has captured.
+#[track_caller]
 fn mini_with_claude(world: &World) -> Machine<'_> {
     let mini = world.machine("mini");
     mini.live(".claude/CLAUDE.md", "hi\n");
     mini.publish_as("personal");
     mini.ok(&["profile", "add", "work", "--copy"]);
     mini.live(SETTINGS, "{}\n");
-    // `work` takes it too, and doesn't have it: nothing says it's another profile's.
+    // `work` tracks the file too, but has no copy, so a plain capture takes it.
     mini.ok(&["capture", "--yes"]);
     assert!(mini.repo().join("personal").join(SETTINGS).exists());
     mini
@@ -1107,7 +1115,7 @@ fn mini_with_claude(world: &World) -> Machine<'_> {
 
 const SETTINGS: &str = ".claude/settings.json";
 
-// By its records alone, a file the other profile left here is new, as one made here is.
+// The records can't tell a file the other profile left here from one made here: both are new.
 #[test]
 fn a_plain_capture_after_a_switch_leaves_the_other_profiles_new_file_until_its_named() {
     let world = World::new();
@@ -1194,8 +1202,9 @@ fn a_profile_copied_before_the_first_capture_doesnt_hold_it_back() {
 }
 
 /// `mini`, about to go from `work` to `personal`, with a file of each kind in `~/.config/app`:
-/// one with another version there, one only there, one only `work` has, one edited, and one that's
-/// a folder there.
+/// `other` has another version in `personal`, `new` is only there, `left` is only in `work`,
+/// `edited` has a change that isn't captured, and `folder` is a folder in `personal`.
+#[track_caller]
 fn mini_with_each_kind(world: &World) -> Machine<'_> {
     let mini = world.machine("mini");
     mini.ok(&["init", "--machine", "mini", "--profile", "work"]);
@@ -1229,8 +1238,8 @@ fn a_switch_says_what_happens_to_each_kind_of_file() {
     insta::assert_snapshot!(switched.out);
 }
 
-// The records are from the last time this machine used the profile, and `personal` has written
-// the file since: against them, its contents would be a change to capture into `work`.
+// This machine's records of `work` are old, and `personal` has written the file since. Compared
+// with them, the contents of `personal` would read as a change to capture into `work`.
 #[test]
 fn a_machine_set_up_again_with_another_profile_doesnt_trust_its_old_records() {
     let world = World::new();
@@ -1392,6 +1401,7 @@ fn clone_with_a_profile_that_isnt_there_names_the_ones_that_are() {
 }
 
 /// A plain capture on `mini`, which must leave what's shared at `repo_path` alone.
+#[track_caller]
 fn assert_capture_leaves(mini: &Machine, repo_path: &str) {
     let status = mini.ok(&["status"]);
     let differs = "Differs from the data repo; choose for each:\n  ~/.gitconfig";
@@ -1401,8 +1411,8 @@ fn assert_capture_leaves(mini: &Machine, repo_path: &str) {
     assert_eq!(shared, "personal\n");
 }
 
-// `untrack` drops the sync record only on the machine it runs on. Kept on the other, it would
-// make that one's older edit read as made since the file was tracked again.
+// `untrack` drops the sync record only on the machine it runs on. If the other machine kept its
+// record, an older edit there would read as made since the file was tracked again.
 #[test]
 fn a_file_untracked_and_tracked_again_elsewhere_keeps_the_shared_version() {
     let world = World::new();
@@ -1466,11 +1476,9 @@ fn init_asks_for_the_first_profiles_name_and_says_what_its_for() {
         let machine = world.machine(machine);
         let run = machine.answer(args, answers);
         assert_eq!(run.err, None, "{}", run.out);
-        assert!(
-            machine
-                .manifest()
-                .contains(&format!("[profiles.{profile}]"))
-        );
+        let manifest = machine.manifest();
+        let named = format!("[profiles.{profile}]");
+        assert!(manifest.contains(&named), "{args:?}: {manifest}");
         assert_eq!(run.out.contains('['), answers == "\n", "{}", run.out);
     }
     let script = world.machine("script");
