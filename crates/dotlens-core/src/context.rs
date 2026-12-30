@@ -278,7 +278,7 @@ impl Context {
     /// an error is saved too. If they can't be saved, they go back to what the file has.
     ///
     /// A plan runs the same changes on a copy of the context and never calls this.
-    pub(crate) fn save_records(
+    pub(crate) fn change_records(
         &mut self,
         lock: &StateLock,
         change: impl FnOnce(&mut Context) -> Result<()>,
@@ -314,7 +314,7 @@ impl Context {
         if !lock.is_for(&self.env, &self.state.repo.root_commit) {
             return Ok(());
         }
-        self.save_records(lock, Context::record_loaded_matches)
+        self.change_records(lock, Context::record_loaded_matches)
     }
 
     /// [`Context::record_matches`] on what's loaded now, in memory only. Every pull does it, and
@@ -1253,7 +1253,6 @@ target = "~/.gitconfig"
         assert!(ctx.state().entries.contains_key("work/.config/bad/a"));
     }
 
-    // A TUI or desktop app keeps one Context open while files and the repo change.
     /// Two changes to the records: one to drop, since no entry takes its path, and a match to add.
     fn with_records_to_change() -> Fixture {
         let f = Fixture::new(MANIFEST, &["base"]);
@@ -1292,6 +1291,7 @@ target = "~/.gitconfig"
         assert_eq!(saved.state, ctx.state);
     }
 
+    // A TUI or desktop app keeps one Context open while files and the repo change.
     #[test]
     fn refresh_picks_up_a_changed_manifest() {
         let f = Fixture::new(MANIFEST, &["base"]);

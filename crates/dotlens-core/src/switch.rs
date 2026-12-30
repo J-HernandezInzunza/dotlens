@@ -4,18 +4,16 @@
 //! compares home with the new profile, and `dotlens apply` finishes the switch. For a file the new
 //! profile tracks, status then says:
 //!
-//! | The file here                                                | Status    |
-//! | ------------------------------------------------------------ | --------- |
-//! | equals the new profile's copy                                | in sync   |
-//! | is missing, and the new profile has a copy                   | to apply  |
-//! | is as last synced here, under the old profile or the new one | to apply  |
-//! | was edited since, or never synced, and differs from the copy | to choose |
-//! | has no copy in the new profile                               | new here  |
+//! | The file here                                             | Status    |
+//! | --------------------------------------------------------- | --------- |
+//! | the new profile has no copy of it                         | new here  |
+//! | equals the new profile's copy                             | in sync   |
+//! | is missing                                                | to apply  |
+//! | differs, and is as last synced here, under either profile | to apply  |
+//! | differs, and was edited since or never synced             | to choose |
 //!
-//! Without a copy, two kinds of unchanged file are to apply all the same, as a deletion: one the
-//! new profile had when this machine last synced it, and one that's in the way, where the new
-//! profile has a folder for a file or a file for a folder. And when this machine used the new
-//! profile already, beside others, an edited file stays "changed here".
+//! The exceptions are at `record_unedited` (an unedited file to delete) and at
+//! `drop_mismatched_records` (a new profile this machine already used, beside others).
 //!
 //! Status goes by the sync records: what each file held when this machine last synced it, kept for
 //! each profile. So the switch works by setting the records right, in three steps:
@@ -216,11 +214,11 @@ impl Context {
         }
 
         // An error here doesn't stop the switch: status asks about a match with no record.
-        let _ = self.save_records(&lock, Context::record_matches_before_switch);
+        let _ = self.change_records(&lock, Context::record_matches_before_switch);
         // This has to be saved before the config. With `name` in use and its old records still
         // there, another profile's contents would read as a change made here, and a plain capture
         // would put them in `name`.
-        self.save_records(&lock, |ctx| {
+        self.change_records(&lock, |ctx| {
             ctx.drop_mismatched_records(name);
             Ok(())
         })?;
@@ -228,7 +226,7 @@ impl Context {
         *self = Context::load_unchecked(self.env.clone())?;
         // If dotlens is killed before these are saved, status asks about the files it would have
         // called ready to apply.
-        let recorded = self.save_records(&lock, |ctx| {
+        let recorded = self.change_records(&lock, |ctx| {
             ctx.records_after_switch(name, &plan.basis.profiles)
         });
         Ok(recorded.err())
@@ -245,6 +243,34 @@ impl Context {
         }
     }
 
+    /// Step 2: drops the records of `name` that [`Context::without_mismatched`] leaves out.
+    ///
+    /// They all stay when this machine has been using `name`, beside other profiles: a file that
+    /// differs from its record was edited here. When two of those profiles track the same path,
+    /// that isn't certain, since the other one may have written the file.
+    fn drop_mismatched_records(&mut self, name: &ProfileName) {
+        if !self.config.profiles.contains(name) || self.profiles_overlap() {
+            self.state = self.without_mismatched(name);
+        }
+    }
+
+    /// The sync records without the mismatched ones of `name`: the file here isn't what the record
+    /// says, or can't be read. While this machine didn't use `name`, an apply of another profile
+    /// may have written or deleted the file. Compared with the old record, that would read as a
+    /// change made here, and a plain capture would put it in `name`.
+    fn without_mismatched(&self, name: &ProfileName) -> SyncState {
+        let folder = format!("{name}/");
+        let home = &self.env.home;
+        let mut state = self.state.clone();
+        state.entries.retain(|repo_path, record| {
+            let Some(relative) = repo_path.strip_prefix(&folder) else {
+                return true;
+            };
+            read_live(&home.join(relative)).is_ok_and(|here| here.state() == record.state)
+        });
+        state
+    }
+
     /// Step 3, once the config has `name` in place of the `old` profiles: records the unedited
     /// files, then the ones that match `name` already.
     fn records_after_switch(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
@@ -258,8 +284,12 @@ impl Context {
     /// and it's ready to apply.
     ///
     /// Only the records of the `old` profiles count, not their files in the data repo: those may
-    /// have changed since, or be gone. A file `name` has nothing in place of gets no record.
-    /// With one, status would say it was deleted in the data repo, and an apply would delete it.
+    /// have changed since, or be gone.
+    ///
+    /// A file `name` has nothing in place of gets no record: with one, status would say it was
+    /// deleted in the data repo, and an apply would delete it. That's only right for a file in the
+    /// way, where `name` has a folder for a file or a file for a folder, and for one `name` had when
+    /// this machine last synced it, whose record is already there.
     fn record_unedited(&mut self, name: &ProfileName, old: &[ProfileName]) -> Result<()> {
         // Each file's path in `name`'s folder, and what the file here holds.
         let mut unedited = Vec::new();
@@ -296,34 +326,6 @@ impl Context {
         Ok(())
     }
 
-    /// Step 2: drops the records of `name` that [`Context::without_mismatched`] leaves out.
-    ///
-    /// They all stay when this machine has been using `name`, beside other profiles: a file that
-    /// differs from its record was edited here. When two of those profiles track the same path,
-    /// that isn't certain, since the other one may have written the file.
-    fn drop_mismatched_records(&mut self, name: &ProfileName) {
-        if !self.config.profiles.contains(name) || self.profiles_overlap() {
-            self.state = self.without_mismatched(name);
-        }
-    }
-
-    /// The sync records without the mismatched ones of `name`: the file here isn't what the record
-    /// says, or can't be read. While this machine didn't use `name`, an apply of another profile
-    /// may have written or deleted the file. Compared with the old record, that would read as a
-    /// change made here, and a plain capture would put it in `name`.
-    fn without_mismatched(&self, name: &ProfileName) -> SyncState {
-        let folder = format!("{name}/");
-        let home = &self.env.home;
-        let mut state = self.state.clone();
-        state.entries.retain(|repo_path, record| {
-            let Some(relative) = repo_path.strip_prefix(&folder) else {
-                return true;
-            };
-            read_live(&home.join(relative)).is_ok_and(|here| here.state() == record.state)
-        });
-        state
-    }
-
     /// Drops the mismatched records of `name` on a machine that's being set up, which may have
     /// been set up before. With nothing to drop, it takes no lock and writes nothing.
     pub(crate) fn forget_mismatched_records(&mut self, name: &ProfileName) -> Result<()> {
@@ -332,7 +334,7 @@ impl Context {
         }
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
         self.refresh()?;
-        self.save_records(&lock, |ctx| {
+        self.change_records(&lock, |ctx| {
             ctx.state = ctx.without_mismatched(name);
             Ok(())
         })

@@ -247,12 +247,10 @@ impl Context {
         }
         if backup.root_commit == txn.state.repo.root_commit {
             for entry in &undo {
-                // This machine may have switched profiles since the backup. The file then goes back
-                // to what the old profile had, and the profile in use now has a record that says
-                // something else. Compared with that record, the file would read as a change made
-                // here, and a plain capture would put the old profile's contents in the new one.
-                // So the record goes. When the backup is from the profile in use, the lines below
-                // put back the record from before the apply.
+                // After a switch, the profile in use may have a record of its own for this file.
+                // Compared with it, what goes back would read as a change made here, so that
+                // record goes. For a backup from the same profile, the lines below put the older
+                // record back.
                 for profile in &self.config.profiles {
                     let now = format!("{profile}/{}", entry.path.relative());
                     txn.state.entries.remove(&now);
