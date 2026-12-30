@@ -18,7 +18,7 @@ stay ordinary files, under their own names, with no template language to learn a
 
 - **Which machine changed what.** Each machine remembers what it last synced, so a file is "changed here", "changed on laptop" or changed on both, not just "different".
 - **Only what's worth sharing.** Setup suggests the shell, git, VS Code and Claude Code settings it finds, and leaves out their caches and history. You pick the rest from a view of your home folder.
-- **Plain files in your repo.** It holds `base/.zshrc`, not an encoded name or a template. You can open it and read your config.
+- **Plain files in your repo.** It holds `personal/.zshrc`, not an encoded name or a template. You can open it and read your config.
 
 It's early. It's used daily on macOS; on Linux it's only built and tested, and doesn't know yet where every
 app keeps its settings. There are no templates or encryption: if you need them,
@@ -43,7 +43,7 @@ git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git
 dotlens push
 ```
 
-- `dotlens init` creates `~/dotfiles` and offers the config files it finds.
+- `dotlens init` asks for a [profile](#profiles) name, creates `~/dotfiles` and offers the config files it finds.
 - `dotlens capture` copies them into that repo and commits.
 - `git remote add` points it at your private repo.
 - `dotlens push` scans what's outgoing, then pushes.
@@ -94,14 +94,15 @@ track, and the selected file's diff sits beside them.
 
 - **Capture**: changed, deleted or new here. `c` copies it into the data repo; `i` ignores a new file.
   New files that only came with a tracked folder fold into one line, and choosing everything leaves
-  them out, since a tool may have written them.
+  them out, since a tool may have written them. It also leaves out a new file another
+  [profile](#profiles) has too, since it may be that one's.
 - **Apply**: changed, deleted or new on another machine. `a` writes it here after a backup; `c` keeps
   this machine's version instead.
-- **Conflicts**: changed on both sides. `c` keeps this machine's version, `a` takes the other
-  machine's, `m` merges the two.
+- **Conflicts**: changed on both sides, or different with nothing to say which is newer. `c` keeps this
+  machine's version, `a` takes the other machine's, `m` merges the two.
 - **Tracked**: every file this machine tracks, by folder, and whether it's in sync. Select one to see when it was
   last captured, from which machine, and what it holds. Below them are app folders dotlens has a
-  recipe for and you don't track yet, then what other machines' profiles hold.
+  recipe for and you don't track yet, then what the profiles this machine doesn't use hold.
 
 | Key | What it does |
 | --- | --- |
@@ -137,12 +138,85 @@ What the view does is also a command, for scripts and for a quick look.
 | `dotlens ignore <path>` | Leave a path inside a tracked folder out from now on, and remove its copy from the repo |
 | `dotlens untrack <path>` | Stop tracking a whole file or folder. Its copies leave the repo; the files here stay |
 | `dotlens undo` | Put back what the last apply or merge replaced, or the links the last `track` did. `--list` shows the backups |
+| `dotlens profile` | List the [profiles](#profiles), and which one this machine uses |
+| `dotlens profile use <name>` | Switch this machine to another profile. Nothing in your home changes until you apply |
+| `dotlens profile add <name>` | Create a profile. `--copy` starts it as a copy of the one this machine uses |
+| `dotlens profile remove <name>` | Take a profile and its files out of the repo. The files in home stay |
 | `dotlens rules [recipe]` | Show what's always left out, and the recipes |
 
-Capture, apply, track, untrack, undo and the first push ask before they write. In scripts, pass `--yes`:
-without it and without a terminal, they stop. Later pushes, `pull` and `ignore` don't ask.
+- **Ask before they write:** `capture`, `apply`, `track`, `untrack`, `undo`, `profile use`, `profile remove`
+  and the first `push`.
+- **Don't ask:** later pushes, `pull` and `ignore`. `profile add` only asks whether to copy.
+- **In scripts**, pass `--yes` to the ones that ask. Without it and without a terminal, they stop.
 
 To track without capturing, set `capture_on_track = false` in `~/.config/dotlens/config.toml`.
+
+</details>
+
+<details>
+<summary><a id="profiles"></a>Different config on each machine</summary>
+
+A **profile** is a complete set of config files.
+
+- Each machine uses one profile.
+- Machines that use the same profile stay in sync.
+- Nothing carries over between profiles. A change you want in two of them is made in both.
+
+`init` asks what to call the first one. Name it for how you'll use it, like `personal` or `work`.
+
+### Only a few lines differ
+
+Keep one profile. Have the shared file read a second one that you don't track, and put these lines at the
+end, since the last value counts.
+
+In `~/.gitconfig`:
+
+```ini
+[include]
+    path = ~/.gitconfig.local
+```
+
+In `~/.zshrc`:
+
+```sh
+if [ -f ~/.zshrc.local ]; then source ~/.zshrc.local; fi
+```
+
+A machine without the second file skips it.
+
+### The setups differ
+
+Give the work laptop a profile of its own, starting from the one it uses now:
+
+```sh
+dotlens profile add work --copy
+dotlens profile use work
+dotlens push
+```
+
+- `profile add work --copy` creates `work` as a copy.
+- `profile use work` shows what changes, asks, and switches this machine.
+- Make your changes for `work` after the switch, then capture them.
+
+### Switch another machine
+
+```sh
+dotlens pull
+dotlens profile use work
+dotlens apply
+```
+
+- `profile use` doesn't change any file in your home.
+- `apply` writes the files of `work`, after a backup.
+- A file you changed and didn't capture isn't replaced. `dotlens status` lists it for you to choose.
+
+### Good to know
+
+- **New files:** `capture --yes` leaves out a new file that another profile has too. To take it, name it:
+  `dotlens capture ~/.npmrc`
+- **New machines:** `dotlens clone` asks which profile to use.
+- **Renaming:** run `dotlens profile add <new> --copy` and push. On each machine, pull and run
+  `dotlens profile use <new>`. Then run `dotlens profile remove <old>`.
 
 </details>
 
@@ -154,7 +228,7 @@ dotlens never picks for you. `dotlens status` lists the file with your three cho
 ```
 Changed on both sides; choose for each:
   ~/.zshrc  changed here and on laptop
-  Keep this machine's:  dotlens capture --keep-live <path>
+  Keep this machine's:  dotlens capture --keep-live <path>  (for every machine that uses personal)
   Take the data repo's: dotlens apply --take-snapshot <path>
   Merge the two:        dotlens apply --merge <path>
 ```
@@ -192,17 +266,18 @@ every machine and you want the link itself there, use `dotlens track --keep-link
 <details>
 <summary><a id="how-it-works"></a>How it works</summary>
 
-**The data repo** is an ordinary git repo with `dotlens.toml` at the top and one folder per profile. A
-machine picks the profiles it uses: `base` everywhere, `work` on the work laptop.
+**The data repo** is an ordinary git repo with `dotlens.toml` at the top and one folder per profile. Each
+machine uses one of them; [Different config on each machine](#profiles) says when you need a second.
 
 ```
 ~/dotfiles/
   dotlens.toml
-  base/.zshrc
-  base/.gitconfig
-  base/.claude/CLAUDE.md
-  base/.claude/settings.json
-  work/.config/git/profile
+  personal/.zshrc
+  personal/.gitconfig
+  personal/.claude/CLAUDE.md
+  personal/.claude/settings.json
+  work/.zshrc
+  work/.gitconfig
 ```
 
 **`dotlens.toml`** lists what's tracked. You can edit it by hand, and dotlens keeps your comments.
@@ -212,14 +287,14 @@ capture writes that part and commits it with the file.
 ```toml
 version = 1
 
-[profiles.base]
+[profiles.personal]
 
 [[entry]]
-profile = "base"
+profile = "personal"
 target = "~/.zshrc"
 
 [[entry]]
-profile = "base"
+profile = "personal"
 target = "~/.claude"
 recipe = { name = "claude", version = 1 } # lists from the claude recipe; see it with `dotlens rules claude`
 include = ["CLAUDE.md", "settings.json", "keybindings.json"]
