@@ -50,7 +50,8 @@ pub struct RepoId {
 pub struct Record {
     /// `None` when the sync agreed the path doesn't exist.
     pub state: Option<FileState>,
-    /// The data repo commit whose snapshot holds exactly this, for the merge base.
+    /// The data repo commit whose snapshot holds exactly this, for the merge base. After a switch
+    /// of profiles, the root commit, which holds no snapshot: a merge has no base then.
     pub commit: String,
     pub op: Op,
     pub at: Timestamp,

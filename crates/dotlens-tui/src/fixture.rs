@@ -41,6 +41,7 @@ fn file(path_: &str, state: State, changed_by: Option<&str>) -> FileStatus {
         snapshot,
         state,
         changed_by: changed_by.map(str::to_string),
+        also_in: None,
     }
 }
 

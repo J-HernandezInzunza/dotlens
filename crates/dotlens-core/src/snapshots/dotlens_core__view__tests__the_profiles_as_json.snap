@@ -1,0 +1,32 @@
+---
+source: crates/dotlens-core/src/view.rs
+expression: profiles(&ctx)
+---
+{
+  "profiles": [
+    {
+      "name": "base",
+      "used": true,
+      "targets": [
+        "~/.config/app",
+        "~/.gitconfig",
+        "~/.pi/agent"
+      ]
+    },
+    {
+      "name": "empty",
+      "used": false,
+      "targets": []
+    },
+    {
+      "name": "work",
+      "used": false,
+      "targets": [
+        "~/.npmrc"
+      ]
+    }
+  ],
+  "missing": [
+    "old"
+  ]
+}

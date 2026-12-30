@@ -31,6 +31,30 @@ pub struct Context {
     pub(crate) state: SyncState,
 }
 
+/// What a plan was made on; its apply refuses when either changed since.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Basis {
+    /// The repo's HEAD.
+    pub(crate) head: String,
+    /// The profiles this machine uses.
+    pub(crate) profiles: Vec<ProfileName>,
+}
+
+impl Basis {
+    pub(crate) fn check(self, now: &Basis) -> Result<()> {
+        if self.profiles != now.profiles {
+            return Err(Error::ProfilesChanged(now.profiles.clone()));
+        }
+        if self.head != now.head {
+            return Err(Error::RepoMovedSincePlan {
+                planned: self.head,
+                now: now.head.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// One apply in progress: holds the state lock, the repo's HEAD, and the sync state as saved,
 /// reloaded under the lock so records land on what other runs saved.
 pub(crate) struct Txn {
@@ -55,6 +79,9 @@ pub struct FileStatus {
     /// that made the last commit that touched the snapshot, unless it's this one (a merge since
     /// undone, say), when there's no other machine to name.
     pub changed_by: Option<String>,
+    /// For a new file: a profile this machine doesn't use that has a copy. It may be that one's,
+    /// here since this machine used it.
+    pub also_in: Option<ProfileName>,
 }
 
 #[derive(Debug, Default)]
@@ -70,10 +97,30 @@ impl Context {
     /// profiles against it (no two may hold the same target), and loads the sync state for the
     /// repo's root commit.
     pub fn load(env: Env) -> Result<Context> {
+        let ctx = Context::load_unchecked(env)?;
+        ctx.check_profiles()?;
+        Ok(ctx)
+    }
+
+    /// Refuses when this machine's config names a profile that's missing, or two that overlap,
+    /// with the command that repairs it.
+    pub fn check_profiles(&self) -> Result<()> {
+        let problems = self.config.profile_problems(&self.manifest);
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(Error::ProfilesUnusable {
+            path: MachineConfig::path(&self.env),
+            problems,
+        })
+    }
+
+    /// [`Context::load`] without checking the chosen profiles, so what's wrong with them can be
+    /// listed and repaired: for [`crate::view::profiles`] and [`Context::plan_use_profile`] only.
+    pub fn load_unchecked(env: Env) -> Result<Context> {
         let config = MachineConfig::load(&env)?;
         let repo = config.repo.resolve(&env.home);
         let manifest = Manifest::load(&repo)?;
-        config.check_profiles(&manifest, &env)?;
         let root_commit = git::root_commit(&env, &repo)?;
         git::keep_bytes_exact(&env, &repo)?;
         let state = SyncState::load(
@@ -120,19 +167,21 @@ impl Context {
         &self.state
     }
 
-    /// Starts an apply: takes the lock, checks HEAD is still `planned_head` (when given), and
+    /// Starts an apply: takes the lock, checks the repo's HEAD and this machine's profiles are
+    /// still what the plan was made on (with no plan, that the profiles are the ones loaded), and
     /// reloads the sync state under the lock.
-    pub(crate) fn begin(&self, planned_head: Option<&str>) -> Result<Txn> {
+    pub(crate) fn begin(&self, planned: Option<Basis>) -> Result<Txn> {
         let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
-        let head = self.head()?;
-        if let Some(planned) = planned_head
-            && planned != head
-        {
-            return Err(Error::RepoMovedSincePlan {
-                planned: planned.to_string(),
-                now: head,
-            });
-        }
+        let now = Basis {
+            head: self.head()?,
+            profiles: MachineConfig::load(&self.env)?.profiles,
+        };
+        let loaded = || Basis {
+            head: now.head.clone(),
+            profiles: self.config.profiles.clone(),
+        };
+        planned.unwrap_or_else(loaded).check(&now)?;
+        let head = now.head;
         let mut state = SyncState::load(&self.env, self.state.repo.clone(), &self.config.machine)?;
         self.heal_bases(&mut state)?;
         self.record_gone(&mut state)?;
@@ -208,7 +257,7 @@ impl Context {
     ///
     /// Only what's committed counts: an edit of `dotlens.toml` can be taken back, and the records
     /// couldn't. With nothing committed to read, they all stay.
-    fn drop_untracked_records(&mut self, lock: &StateLock) -> Result<()> {
+    fn drop_untracked_records(&mut self, lock: Option<&StateLock>) -> Result<()> {
         let Ok(manifest) = Manifest::committed(&self.env, &self.repo) else {
             return Ok(());
         };
@@ -224,8 +273,21 @@ impl Context {
                     .any(|(name, takes)| *name == profile && takes(path))
             })
         });
+        drop(takers);
+        self.keep_records(lock, state)
+    }
+
+    /// Makes `state` this machine's records. With no lock it's only tried out, for a plan: nothing
+    /// is saved.
+    pub(crate) fn keep_records(
+        &mut self,
+        lock: Option<&StateLock>,
+        state: SyncState,
+    ) -> Result<()> {
         if state != self.state {
-            state.save(&self.env, lock)?;
+            if let Some(lock) = lock {
+                state.save(&self.env, lock)?;
+            }
             self.state = state;
         }
         Ok(())
@@ -251,6 +313,11 @@ impl Context {
         if !lock.is_for(&self.env, &self.state.repo.root_commit) {
             return Ok(());
         }
+        self.record_loaded_matches(Some(lock))
+    }
+
+    /// [`Context::record_matches`] on what's loaded now; see [`Context::keep_records`].
+    pub(crate) fn record_loaded_matches(&mut self, lock: Option<&StateLock>) -> Result<()> {
         // Before status, which one bad pattern makes fail.
         self.drop_untracked_records(lock)?;
         let Ok(status) = self.status() else {
@@ -259,11 +326,7 @@ impl Context {
         let mut state = self.state.clone();
         self.record_gone(&mut state)?;
         self.record_adopts(&mut state, &adopts(&status))?;
-        if state != self.state {
-            state.save(&self.env, lock)?;
-            self.state = state;
-        }
-        Ok(())
+        self.keep_records(lock, state)
     }
 
     /// Records each of `adopts` as synced, unless its base already says so: another run may have
@@ -343,6 +406,14 @@ impl Context {
             return Ok(Content::Absent);
         }
         read_live(&self.repo.join(repo_path))
+    }
+
+    /// For a plan made now.
+    pub(crate) fn basis(&self) -> Result<Basis> {
+        Ok(Basis {
+            head: self.head()?,
+            profiles: self.config.profiles.clone(),
+        })
     }
 
     pub(crate) fn head(&self) -> Result<String> {
@@ -510,14 +581,39 @@ impl Context {
                     snapshot,
                     state,
                     changed_by: None,
+                    also_in: None,
                 });
             }
         }
         self.name_machines(&mut status.files)?;
+        self.find_in_other_profiles(&mut status.files)?;
         status
             .files
             .sort_by(|a, b| a.path.relative().cmp(b.path.relative()));
         Ok(status)
+    }
+
+    /// Fills in `also_in`, from one listing of what's committed for the other profiles, whatever
+    /// their entries say.
+    fn find_in_other_profiles(&self, files: &mut [FileStatus]) -> Result<()> {
+        let mine = &self.config.profiles;
+        let others = self.manifest.profiles.keys().filter(|p| !mine.contains(p));
+        let others: Vec<(&ProfileName, String)> = others.map(|p| (p, format!("{p}/"))).collect();
+        let new = files.iter_mut().filter(|f| f.state == State::Untracked);
+        let mut new: Vec<_> = new.collect();
+        if others.is_empty() || new.is_empty() {
+            return Ok(());
+        }
+        let folders: Vec<&str> = others.iter().map(|(_, folder)| folder.as_str()).collect();
+        let committed: HashSet<String> = self.committed_in(&folders)?.into_iter().collect();
+        let paths: Vec<&str> = new.iter().map(|file| file.path.relative()).collect();
+        let stored = git::stored_names(&self.env, &self.repo, &paths)?;
+        for (file, stored) in new.iter_mut().zip(&stored) {
+            let has = |folder: &str| committed.contains(&format!("{folder}{stored}"));
+            let other = others.iter().find(|(_, folder)| has(folder));
+            file.also_in = other.map(|(name, _)| (*name).clone());
+        }
+        Ok(())
     }
 
     /// Fills in `changed_by`, for every file at once.
@@ -950,7 +1046,14 @@ target = "~/.gitconfig"
 
         let err = Context::load(f.env.clone()).unwrap_err();
 
-        assert!(matches!(err, Error::InvalidMachineConfig { .. }), "{err:?}");
+        let config = MachineConfig::path(&f.env);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "`{}` has problems:\n  - `work` and `personal` both hold `~/.gitconfig`\nChoose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.",
+                config.display()
+            )
+        );
     }
 
     #[test]

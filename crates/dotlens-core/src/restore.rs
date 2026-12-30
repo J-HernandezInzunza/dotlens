@@ -8,8 +8,9 @@ use crate::backup::{self, BackupEntry, BackupKind};
 use crate::capture::{Adopt, Pick, adopts};
 use crate::compare::{Action, FileState};
 use crate::content::{Content, Write, read_live, write_contents};
-use crate::context::Context;
+use crate::context::{Basis, Context};
 use crate::paths::HomePath;
+use crate::scan::sha256_hex;
 use crate::state::Op;
 use crate::{Error, Result, fs_util, git};
 
@@ -17,8 +18,7 @@ use crate::{Error, Result, fs_util, git};
 /// the engine.
 #[derive(Debug, Clone)]
 pub struct RestorePlan {
-    /// The repo's HEAD when planned; apply refuses if it moved.
-    head: String,
+    basis: Basis,
     items: Vec<RestoreItem>,
     adopt: Vec<Adopt>,
 }
@@ -95,7 +95,7 @@ impl Context {
         let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
         self.check_repo_ready(&picked)?;
         let status = self.status()?;
-        let head = self.head()?;
+        let basis = self.basis()?;
         let mut items = Vec::new();
         for pick in picks {
             let file = status
@@ -133,7 +133,7 @@ impl Context {
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
         Ok(RestorePlan {
-            head,
+            basis,
             items,
             adopt: adopts(&status),
         })
@@ -151,7 +151,7 @@ impl Context {
         plan: RestorePlan,
         fault: &dyn Fn(Stage) -> Result<()>,
     ) -> Result<RestoreOutcome> {
-        let mut txn = self.begin(Some(&plan.head))?;
+        let mut txn = self.begin(Some(plan.basis.clone()))?;
 
         let mut lives = Vec::new();
         let mut writes = Vec::new();
@@ -293,7 +293,7 @@ impl Context {
         ) else {
             return Err(Error::ChangedSincePlan(vec![repo_path.to_string()]));
         };
-        let (base, _) = self.base_content(repo_path)?;
+        let base = self.base_content(repo_path)?.0.unwrap_or_default();
 
         let dir = tempfile::TempDir::new().map_err(|source| Error::Write {
             path: std::env::temp_dir(),
@@ -390,20 +390,29 @@ impl Context {
         }))
     }
 
-    /// The base's bytes from the commit the last sync recorded, or empty with no base (a
-    /// first-sync merge is two-way). The recorded commit comes back too when git no longer has
-    /// it, so the merge can say it went two-way.
-    pub(crate) fn base_content(&self, repo_path: &str) -> Result<(Vec<u8>, Option<String>)> {
+    /// The base's bytes from the commit the last sync recorded, or `None` without one (a merge is
+    /// two-way then): on a first sync, or when that commit doesn't have what the record says, as
+    /// after a switch of profiles, which records what the other profile had. The recorded commit
+    /// comes back too when git no longer has it, so the merge can say it went two-way.
+    pub(crate) fn base_content(
+        &self,
+        repo_path: &str,
+    ) -> Result<(Option<Vec<u8>>, Option<String>)> {
         let Some(record) = self.state.entries.get(repo_path) else {
-            return Ok((Vec::new(), None));
+            return Ok((None, None));
         };
-        if record.state.is_none() {
-            return Ok((Vec::new(), None));
-        }
-        let spec = format!("{}:{repo_path}", record.commit);
-        match git::run_bytes(&self.env, &self.repo, &["show", &spec]) {
-            Ok(bytes) => Ok((bytes, None)),
-            Err(Error::Git { .. }) => Ok((Vec::new(), Some(record.commit.clone()))),
+        let Some(FileState::File { sha256, .. } | FileState::Symlink { sha256 }) = &record.state
+        else {
+            return Ok((None, None));
+        };
+        let git = |args: &[&str]| git::run_bytes(&self.env, &self.repo, args);
+        match git(&["show", &format!("{}:{repo_path}", record.commit)]) {
+            Ok(bytes) => Ok((Some(bytes).filter(|b| sha256_hex(b) == *sha256), None)),
+            Err(Error::Git { .. }) => {
+                let exists = format!("{}^{{commit}}", record.commit);
+                let lost = git(&["cat-file", "-e", &exists]).is_err();
+                Ok((None, lost.then(|| record.commit.clone())))
+            }
             Err(err) => Err(err),
         }
     }

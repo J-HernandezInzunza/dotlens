@@ -192,7 +192,7 @@ impl MergeView {
         for item in plan.items() {
             let file = planned(status, &item.repo_path)?;
             let (here, there) = ctx.diff_merge(item)?;
-            let (base, _) = ctx.base_content(&item.repo_path)?;
+            let base = ctx.base_content(&item.repo_path)?.0.unwrap_or_default();
             let live = fs_read(&item.path.under(&ctx.env().home))?;
             let snapshot = fs_read(&ctx.repo().join(&item.repo_path))?;
             items.push(MergeEntry {

@@ -25,7 +25,8 @@ expression: view
           "mode_only": false,
           "mergeable": true
         },
-        "changed_by": "laptop"
+        "changed_by": "laptop",
+        "also_in": null
       },
       "warnings": [],
       "here": {

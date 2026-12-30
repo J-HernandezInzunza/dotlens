@@ -78,8 +78,41 @@ pub enum Error {
     #[error("`{0}` doesn't exist on this machine")]
     TargetMissing(HomePath),
 
-    #[error("this machine doesn't use profile `{0}`; add it to the machine config first")]
+    #[error("this machine doesn't use profile `{0}`; `dotlens profile use {0}` switches to it")]
     ProfileNotChosen(ProfileName),
+
+    #[error("dotlens.toml has no profile `{profile}`; it has {}", names(.known))]
+    NoSuchProfile {
+        profile: ProfileName,
+        known: Vec<ProfileName>,
+    },
+
+    #[error("there's already a profile `{0}`")]
+    ProfileExists(ProfileName),
+
+    #[error(
+        "`{name}` differs from profile `{existing}` only in case, and on a Mac the two would be one folder; choose another name"
+    )]
+    ProfileNameTooClose {
+        name: ProfileName,
+        existing: ProfileName,
+    },
+
+    #[error("this machine already uses profile `{0}`")]
+    ProfileAlreadyUsed(ProfileName),
+
+    #[error(
+        "this machine uses profile `{0}`; switch to another one first, with `dotlens profile use <name>`"
+    )]
+    ProfileInUse(ProfileName),
+
+    #[error(
+        "the data repo already has files in `{0}/`; delete that folder with git, or choose another name"
+    )]
+    ProfileFolderTaken(ProfileName),
+
+    #[error("this machine's profiles changed since dotlens read them (now {}); try again", names(.0))]
+    ProfilesChanged(Vec<ProfileName>),
 
     #[error("`{0}` is already tracked")]
     AlreadyTracked(HomePath),
@@ -216,6 +249,16 @@ pub enum Error {
         path: PathBuf,
         problems: Vec<Problem>,
     },
+
+    /// The config as saved: no command but the ones for profiles runs until it's repaired.
+    #[error(
+        "`{path}` has problems:{}\nChoose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.",
+        bullets(problems)
+    )]
+    ProfilesUnusable {
+        path: PathBuf,
+        problems: Vec<Problem>,
+    },
 }
 
 /// One thing wrong in an otherwise parseable manifest or machine config.
@@ -265,6 +308,11 @@ pub enum Problem {
 /// A commit id as git shortens it.
 fn short(id: &str) -> &str {
     &id[..id.len().min(7)]
+}
+
+pub(crate) fn names(profiles: &[ProfileName]) -> String {
+    let names: Vec<&str> = profiles.iter().map(ProfileName::as_str).collect();
+    names.join(", ")
 }
 
 fn bullets(problems: &[Problem]) -> String {

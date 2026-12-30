@@ -126,7 +126,8 @@ impl Context {
                 None => (Content::Absent, BaseKind::Recorded),
                 Some(state) => match self.base_content(&file.repo_path)? {
                     (_, Some(commit)) => (Content::Absent, BaseKind::Lost { commit }),
-                    (bytes, None) => match state {
+                    (None, None) => (Content::Absent, BaseKind::FirstSync),
+                    (Some(bytes), None) => match state {
                         FileState::File { mode, .. } => {
                             (Content::File(bytes, *mode), BaseKind::Recorded)
                         }

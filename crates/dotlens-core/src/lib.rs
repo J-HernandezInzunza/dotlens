@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod merge;
 mod outcomes;
 pub mod paths;
+mod profiles;
 pub mod recipes;
 pub mod restore;
 pub mod rules;
@@ -53,6 +54,7 @@ pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use merge::{MergeItem, MergeOutcome, MergePlan};
 pub use outcomes::{Outcome, PathChoices};
 pub use paths::{HomePath, Mode, ProfileName};
+pub use profiles::{RemoveProfilePlan, UseProfilePlan};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
@@ -65,6 +67,7 @@ pub use track::{
 };
 pub use view::{
     CaptureEntry, CaptureView, Elsewhere, Header, Inventory, LastCapture, LeftOutEntry, MergeEntry,
-    MergeView, Overview, PushView, RestoreEntry, RestoreView, Row, UndoEntry, UndoView, Upstream,
+    MergeView, NotTaken, Overview, ProfileList, ProfileRow, PushView, RemoveProfileView,
+    RestoreEntry, RestoreView, Row, UndoEntry, UndoView, Upstream, UseProfileView,
 };
 pub use watch::{WatchPlan, WatchRoot};

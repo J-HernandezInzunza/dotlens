@@ -247,6 +247,13 @@ impl Context {
         }
         if backup.root_commit == txn.state.repo.root_commit {
             for entry in &undo {
+                // The backup may be from when this machine used another profile. What goes back
+                // then isn't the used one's, and against its record it would read as a change
+                // made here, for a plain capture to put in it.
+                for profile in &self.config.profiles {
+                    let now = format!("{profile}/{}", entry.path.relative());
+                    txn.state.entries.remove(&now);
+                }
                 match &entry.record {
                     Some(record) => txn
                         .state

@@ -240,7 +240,8 @@ pub(crate) fn run_bytes(env: &Env, repo: &Path, args: &[&str]) -> Result<Vec<u8>
     run_bytes_with(env, repo, args, &[], &[])
 }
 
-fn run_bytes_with(
+/// [`run_input`] returning stdout's bytes as they are.
+pub(crate) fn run_bytes_with(
     env: &Env,
     repo: &Path,
     args: &[&str],

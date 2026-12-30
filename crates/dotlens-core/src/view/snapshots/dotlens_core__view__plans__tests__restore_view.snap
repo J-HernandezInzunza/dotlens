@@ -18,7 +18,8 @@ expression: "RestoreView::new(&ctx, &plan, &status, &[]).unwrap()"
         "state": {
           "kind": "deleted_there"
         },
-        "changed_by": null
+        "changed_by": null,
+        "also_in": null
       },
       "action": "delete_here",
       "deletes": true,

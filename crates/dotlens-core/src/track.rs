@@ -13,7 +13,7 @@ use crate::capture::{
 use crate::commit::Change;
 use crate::compare::{Action, State};
 use crate::content::{Content, read_live};
-use crate::context::Context;
+use crate::context::{Basis, Context};
 use crate::diff::{FileDiff, manifest_diff};
 use crate::manifest::{
     Entry, MANIFEST_FILE, Manifest, RecipePin, edited, edited_text, entry_table, push_entry,
@@ -93,8 +93,7 @@ pub struct TrackOutcome {
 /// engine, so what's applied is what was planned.
 #[derive(Debug, Clone)]
 pub struct TrackPlan {
-    /// The repo's HEAD when planned; apply refuses if it moved.
-    head: String,
+    basis: Basis,
     change: ManifestChange,
     capture: Option<(CapturePlan, CaptureView)>,
     manifest: FileDiff,
@@ -185,8 +184,7 @@ pub(crate) struct After {
 /// outside the engine, so what's applied is what was planned.
 #[derive(Debug, Clone)]
 pub struct UntrackPlan {
-    /// The repo's HEAD when planned; apply refuses if it moved.
-    head: String,
+    basis: Basis,
     entry: Entry,
     /// The manifest without the entry or its files' `[modes]` lines.
     text: String,
@@ -367,7 +365,7 @@ impl Context {
         track: &Track,
         capture: bool,
     ) -> Result<TrackPlan> {
-        let head = self.head()?;
+        let basis = self.basis()?;
         let text = self.manifest_text()?;
         let same_lists = change.text == text;
         let capture = if capture {
@@ -389,7 +387,7 @@ impl Context {
         }
         let manifest = manifest_diff(&self.repo, &self.track_text(&change, items)?)?;
         Ok(TrackPlan {
-            head,
+            basis,
             change,
             capture,
             manifest,
@@ -659,12 +657,12 @@ impl Context {
     /// path it writes in the repo changed since the plan.
     pub fn apply_track(&mut self, plan: TrackPlan) -> Result<TrackOutcome> {
         let TrackPlan {
-            head,
+            basis,
             change,
             capture,
             manifest: _,
         } = plan;
-        let mut txn = self.begin(Some(&head))?;
+        let mut txn = self.begin(Some(basis))?;
         let (items, adopt) = match &capture {
             Some((plan, _)) => (plan.items(), plan.adopt()),
             None => (&[] as &[CaptureItem], &[] as &[_]),
@@ -766,6 +764,7 @@ impl Context {
             whole,
             keep_links,
         } = track;
+        self.manifest.check_has(profile)?;
         self.refuse_data_repo(target)?;
         if !keep_links {
             self.refuse_repo_link(target)?;
@@ -1347,7 +1346,7 @@ impl Context {
     /// inside an entry is refused (that's [`Context::ignore`]).
     pub fn plan_untrack(&self, path: &HomePath) -> Result<UntrackPlan> {
         let text = self.manifest_text()?;
-        let head = self.head()?;
+        let basis = self.basis()?;
         let UntrackChange {
             entry,
             text,
@@ -1357,7 +1356,7 @@ impl Context {
         } = self.untrack_change(&text, path)?;
         let manifest = manifest_diff(&self.repo, &text)?;
         Ok(UntrackPlan {
-            head,
+            basis,
             entry,
             text,
             removed,
@@ -1427,7 +1426,7 @@ impl Context {
     /// Commits the plan: the manifest without the entry, the snapshots removed, their sync
     /// records dropped. Refuses, writing nothing, if HEAD moved since the plan.
     pub fn apply_untrack(&mut self, plan: UntrackPlan) -> Result<String> {
-        let mut txn = self.begin(Some(&plan.head))?;
+        let mut txn = self.begin(Some(plan.basis.clone()))?;
         let absent = Content::Absent;
         let mut changes = vec![(MANIFEST_FILE, Change::Manifest(&plan.text))];
         changes.extend(
@@ -1461,19 +1460,14 @@ impl Context {
 
     /// Files and links committed at `repo_path` or under it in the data repo.
     pub(crate) fn committed_under(&self, repo_path: &str) -> Result<Vec<String>> {
-        let listed = git::run(
-            &self.env,
-            &self.repo,
-            &[
-                "ls-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                "HEAD",
-                "--",
-                repo_path,
-            ],
-        )?;
+        self.committed_in(&[repo_path])
+    }
+
+    /// [`Context::committed_under`] for several paths, in one git call.
+    pub(crate) fn committed_in(&self, repo_paths: &[&str]) -> Result<Vec<String>> {
+        let mut args = vec!["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"];
+        args.extend(repo_paths);
+        let listed = git::run(&self.env, &self.repo, &args)?;
         Ok(listed
             .split('\0')
             .filter(|path| !path.is_empty())
@@ -1615,10 +1609,13 @@ impl Context {
         Ok(warnings)
     }
 
-    /// Commits a manifest change with a `Machine:` trailer, under the state lock.
-    fn commit_manifest(&mut self, text: &str, subject: &str) -> Result<String> {
+    /// Commits a manifest change with a `Machine:` trailer, under the state lock. Refuses when
+    /// `dotlens.toml` changed since `self.manifest`, which `text` started from: another run's
+    /// change would be taken out again.
+    pub(crate) fn commit_manifest(&mut self, text: &str, subject: &str) -> Result<String> {
         let txn = self.begin(None)?;
         self.check_repo_ready(&[MANIFEST_FILE])?;
+        self.manifest_text()?;
         let message = format!("{subject}\n\nMachine: {}\n", &*self.config.machine);
         let changes = [(MANIFEST_FILE, Change::Manifest(text))];
         let commit = self.commit_changes(&txn, &changes, &message, &|_| Ok(()))?;
@@ -1663,7 +1660,7 @@ fn scoped(warning: TrackWarning, path: &HomePath) -> Option<TrackWarning> {
 }
 
 /// True for a file or link, or a folder holding at least one.
-fn has_files(path: &Path) -> bool {
+pub(crate) fn has_files(path: &Path) -> bool {
     walkdir::WalkDir::new(path)
         .into_iter()
         .filter_map(|entry| entry.ok())
@@ -1816,6 +1813,9 @@ target = "~/.config/app"
             }),
             ("~/.gitconfig", "work", |e| {
                 matches!(e, Error::ProfileNotChosen(_))
+            }),
+            ("~/.gitconfig", "nosuch", |e| {
+                matches!(e, Error::NoSuchProfile { .. })
             }),
             // Inside a tracked folder is an opt-in, and everything in a plain folder is
             // tracked already.
