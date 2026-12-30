@@ -1,27 +1,85 @@
-//! Which commit last touched each of many paths, from a few git calls however many paths.
+//! Which commit last touched each of many paths, and which machine made a commit, from a few git
+//! calls however many paths.
 //!
-//! The answer is `git log -1 -- <path>`'s, which one log over many paths doesn't give: at a merge,
-//! git follows only the parent that already had the path as it is, so a change the merge left out
-//! isn't an answer. That's done here for each path, over the commits and what each one changed.
+//! The first answer is `git log -1 -- <path>`'s, which one log over many paths doesn't give: at a
+//! merge, git follows only the parent that already had the path as it is, so a change the merge
+//! left out isn't an answer. That's done here for each path, over the commits and what each one
+//! changed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::context::Context;
 use crate::{Env, Error, Result, git};
 
-/// The commit that last touched a path.
+/// Which machine made a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Touch {
-    pub(crate) commit: String,
-    /// Its `Machine:` trailer.
-    pub(crate) machine: Option<String>,
+pub(crate) struct Maker {
+    /// What the machine is called now: a machine given a new name has it on its older commits
+    /// too. `None` for a commit dotlens didn't make.
+    pub(crate) name: Option<String>,
+    /// It's this machine.
+    pub(crate) mine: bool,
+}
+
+impl Context {
+    /// Which machine made each of `commits` (full ids), in their order. The `Machine-Id:` trailer
+    /// says which; a commit without one, from before they were written, goes by its `Machine:`
+    /// name.
+    pub(crate) fn makers(&self, commits: &[&str]) -> Result<Vec<Maker>> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Newest first, and never a commit before one that follows it, whatever the clocks said.
+        // What was fetched and not pulled yet counts: it may have a machine's newest name.
+        // Anyone can write a trailer, so the fields end in the one character it can't hold.
+        let format = "--format=%H%x00%(trailers:key=Machine,valueonly)%x00%(trailers:key=Machine-Id,valueonly)%x00";
+        let asked = commits.join("\n") + "\n";
+        let log = |args: &[&str]| {
+            let args = [&["log", "--date-order", format, "--stdin", "HEAD"], args].concat();
+            git::run_input(&self.env, &self.repo, &args, &[], asked.as_bytes())
+        };
+        // One broken remote ref fails the whole call, and a name isn't worth stopping for.
+        let output = match log(&["--remotes"]) {
+            Err(Error::Git { .. }) => log(&[])?,
+            output => output?,
+        };
+        let fields: Vec<&str> = output.split('\0').map(str::trim).collect();
+        let first_line = |text: &str| text.lines().next().map(|line| line.trim().to_string());
+
+        let mut made = HashMap::new();
+        let mut names = HashMap::new();
+        for [commit, name, id] in fields.as_chunks().0 {
+            let (name, id) = (first_line(name), first_line(id));
+            if let (Some(name), Some(id)) = (&name, &id) {
+                names.entry(id.clone()).or_insert_with(|| name.clone());
+            }
+            made.insert(*commit, (name, id));
+        }
+        let own = &self.state.machine;
+        // Its config has the name before any commit does.
+        names.insert(own.id.clone(), own.name.clone());
+        let maker = |commit: &&str| {
+            let (name, id) = made.get(commit).cloned().unwrap_or_default();
+            match id {
+                Some(id) => Maker {
+                    name: names.get(&id).cloned(),
+                    mine: id == own.id,
+                },
+                None => Maker {
+                    mine: name.as_ref() == Some(&own.name),
+                    name,
+                },
+            }
+        };
+        Ok(commits.iter().map(maker).collect())
+    }
 }
 
 struct Commit {
     id: String,
     tree: String,
     parents: Vec<String>,
-    machine: Option<String>,
     /// Not in the range asked about, only next to it: a parent of one that is.
     outside: bool,
 }
@@ -30,14 +88,14 @@ struct Commit {
 /// as many. Most answers are near the top.
 const FIRST_STEP: usize = 64;
 
-/// The newest commit that touched each of `paths`, in their order; `None` where none did. With
-/// `since`, a commit's full id, only what HEAD has and it doesn't is looked at.
+/// The id of the newest commit that touched each of `paths`, in their order; `None` where none
+/// did. With `since`, a commit's full id, only what HEAD has and it doesn't is looked at.
 pub(crate) fn last_touches(
     env: &Env,
     repo: &Path,
     paths: &[&str],
     since: Option<&str>,
-) -> Result<Vec<Option<Touch>>> {
+) -> Result<Vec<Option<String>>> {
     let mut touches = vec![None; paths.len()];
     if paths.is_empty() {
         return Ok(touches);
@@ -88,10 +146,7 @@ pub(crate) fn last_touches(
                 };
                 match step {
                     Step::Touched => {
-                        touches[path] = Some(Touch {
-                            commit: commit.id.clone(),
-                            machine: commit.machine.clone(),
-                        });
+                        touches[path] = Some(commit.id.clone());
                         left -= 1;
                     }
                     Step::Never => left -= 1,
@@ -142,24 +197,19 @@ fn next(
 }
 
 /// The same, asking git about each path.
-fn one_by_one(env: &Env, repo: &Path, paths: &[&str], range: &str) -> Result<Vec<Option<Touch>>> {
-    let format = "--format=%H%x1f%(trailers:key=Machine,valueonly)";
+fn one_by_one(env: &Env, repo: &Path, paths: &[&str], range: &str) -> Result<Vec<Option<String>>> {
     let ask = |path: &&str| {
         let args = [
             "--literal-pathspecs",
             "log",
             "-1",
-            format,
+            "--format=%H",
             range,
             "--",
             path,
         ];
         let output = git::run(env, repo, &args)?;
-        let touch = output.split_once('\x1f').map(|(commit, machine)| Touch {
-            commit: commit.to_string(),
-            machine: Some(machine.trim().to_string()).filter(|machine| !machine.is_empty()),
-        });
-        Ok(touch)
+        Ok(output.lines().next().map(String::from))
     };
     paths.iter().map(ask).collect()
 }
@@ -173,7 +223,7 @@ fn files(env: &Env, repo: &Path, commit: &str) -> Result<HashSet<String>> {
 
 /// The commits in `range`, each before its parents, with the ones next to it.
 fn commits(env: &Env, repo: &Path, range: &str) -> Result<Vec<Commit>> {
-    let format = "--format=%x1e%m%x1f%H%x1f%T%x1f%P%x1f%(trailers:key=Machine,valueonly)";
+    let format = "--format=%x1e%m%x1f%H%x1f%T%x1f%P";
     let args = ["log", "--topo-order", "--boundary", format, range];
     let output = git::run(env, repo, &args)?;
     output
@@ -181,14 +231,13 @@ fn commits(env: &Env, repo: &Path, range: &str) -> Result<Vec<Commit>> {
         .skip(1)
         .map(|record| {
             let fields: Vec<&str> = record.split('\x1f').map(str::trim).collect();
-            let [mark, id, tree, parents, machine] = fields[..] else {
+            let [mark, id, tree, parents] = fields[..] else {
                 return Err(Error::GitOutput(record.to_string()));
             };
             Ok(Commit {
                 id: id.to_string(),
                 tree: tree.to_string(),
                 parents: parents.split_whitespace().map(String::from).collect(),
-                machine: (!machine.is_empty()).then(|| machine.to_string()),
                 outside: mark == "-",
             })
         })
@@ -261,6 +310,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::context::tests::Fixture;
     use crate::git::tests::{git, init_repo, logging_git};
 
     /// Numbers that look random and are the same in every run.
@@ -312,7 +362,7 @@ mod tests {
                     parents.push(commit - 1);
                 }
             }
-            let message = format!("{commit}\n\nMachine: m{commit}\n");
+            let message = format!("{commit}\n");
             // Times that run backwards now and then, as on machines whose clocks differ.
             let time = 1_000_000 + commit * 10 - dice.roll(40);
             write!(
@@ -390,16 +440,17 @@ mod tests {
                         "--literal-pathspecs",
                         "log",
                         "-1",
-                        "--format=%H %(trailers:key=Machine,valueonly)",
+                        "--format=%H",
                         &range,
                         "--",
                         name,
                     ];
                     let expected = git(&repo, &args);
-                    let found = touch.map_or(String::new(), |touch| {
-                        format!("{} {}", touch.commit, touch.machine.unwrap())
-                    });
-                    assert_eq!(found, expected.trim(), "seed {seed}, {range}, {name:?}");
+                    assert_eq!(
+                        touch.unwrap_or_default(),
+                        expected.trim(),
+                        "seed {seed}, {range}, {name:?}"
+                    );
                 }
             }
         }
@@ -413,14 +464,12 @@ mod tests {
         init_repo(&repo);
         fs::write(repo.join("cafe\u{301}"), "x").unwrap();
         git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-q", "-m", "Capture\n\nMachine: laptop"]);
+        git(&repo, &["commit", "-q", "-m", "accent"]);
 
         let touches = last_touches(&env_in(dir.path()), &repo, &["cafe\u{301}"], None).unwrap();
 
-        assert_eq!(
-            touches[0].as_ref().and_then(|t| t.machine.as_deref()),
-            Some("laptop")
-        );
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(touches[0].as_deref(), Some(head.trim()));
     }
 
     #[test]
@@ -464,11 +513,105 @@ mod tests {
 
         let touches = last_touches(&env, &repo, &["old", "new"], None).unwrap();
 
-        assert_eq!(touches[0].as_ref().unwrap().commit, old.trim());
+        assert_eq!(touches[0].as_deref(), Some(old.trim()));
         assert_eq!(
-            touches[1].as_ref().unwrap().commit,
-            git(&repo, &["rev-parse", "main"]).trim()
+            touches[1].as_deref(),
+            Some(git(&repo, &["rev-parse", "main"]).trim())
         );
         assert!(fs::read_to_string(log).unwrap().lines().count() <= 5);
+    }
+
+    /// Commits with `message` at `time`, and returns the new commit's id.
+    fn commit_at(repo: &Path, time: &str, message: &str) -> String {
+        let date = format!("{time} +0000");
+        let made = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["commit", "-q", "--allow-empty", "-m", message])
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        git(repo, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    fn maker(f: &Fixture, commit: &str) -> (Option<String>, bool) {
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let maker = ctx.makers(&[commit]).unwrap().remove(0);
+        (maker.name, maker.mine)
+    }
+
+    fn fixture() -> Fixture {
+        let f = Fixture::new("version = 1\n[profiles.base]\n", &["base"]);
+        f.base("base/other", None);
+        f
+    }
+
+    // A clock set back would otherwise bring an old name back.
+    #[test]
+    fn the_newest_name_is_the_last_one_in_history_whatever_the_clock_said() {
+        let f = fixture();
+        let mini = "Capture\n\nMachine: mini\nMachine-Id: ID1";
+        let first = commit_at(&f.repo, "2000000000", mini);
+        let studio = "Capture\n\nMachine: studio\nMachine-Id: ID1";
+        commit_at(&f.repo, "1900000000", studio);
+
+        assert_eq!(maker(&f, &first), (Some("studio".into()), false));
+    }
+
+    // Anyone who can push can write one.
+    #[test]
+    fn a_malformed_id_is_only_text_to_compare() {
+        let f = fixture();
+        let long = "x".repeat(5000);
+        for id in ["", " ", "a b", "\x1e\x1f\x1b[31m", "é\u{202e}", &long] {
+            let message = format!("Capture\n\nMachine: mini\nMachine-Id: {id}");
+            let commit = commit_at(&f.repo, "2000000000", &message);
+
+            assert_eq!(maker(&f, &commit), (Some("mini".into()), false), "{id:?}");
+        }
+        let nameless = commit_at(&f.repo, "2000000000", "Capture\n\nMachine-Id: ID9");
+        assert_eq!(maker(&f, &nameless), (None, false));
+    }
+
+    #[test]
+    fn a_blank_id_is_none_so_the_name_decides() {
+        let f = fixture();
+        let message = "Capture\n\nMachine: test-mac\nMachine-Id:";
+        let commit = commit_at(&f.repo, "2000000000", message);
+
+        assert_eq!(maker(&f, &commit), (Some("test-mac".into()), true));
+    }
+
+    // An interrupted fetch can leave one, and git then refuses to list any remote's commits.
+    #[test]
+    fn a_broken_remote_ref_doesnt_stop_a_status_from_naming_machines() {
+        let manifest =
+            "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n";
+        let f = Fixture::new(manifest, &["base"]);
+        f.captured_on("mini", Some("ID1"), ("base/.zshrc", "x"));
+        f.captured_on("studio", Some("ID1"), ("base/other", "x"));
+        let remote = f.repo.join(".git/refs/remotes/origin");
+        fs::create_dir_all(&remote).unwrap();
+        fs::write(remote.join("feature"), "").unwrap();
+
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+
+        assert_eq!(status.files[0].changed_by.as_deref(), Some("studio"));
+    }
+
+    // Neither HEAD nor a remote leads to them.
+    #[test]
+    fn commits_coming_in_from_a_local_branch_have_their_machine() {
+        let f = fixture();
+        git(&f.repo, &["switch", "-q", "-c", "shared"]);
+        f.captured_on("mini", Some("ID1"), ("base/.zshrc", "x"));
+        git(&f.repo, &["switch", "-q", "main"]);
+        git(&f.repo, &["branch", "-q", "--set-upstream-to=shared"]);
+
+        let incoming = Context::load(f.env.clone()).unwrap().incoming().unwrap();
+
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].machine.as_deref(), Some("mini"));
     }
 }

@@ -704,7 +704,7 @@ impl Context {
                 file_lines(items)
             )
         };
-        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        let commit = self.commit_changes(&txn, &changes, &message, &|_| Ok(()))?;
 
         let at = self.env.clock.now();
         for item in items {
@@ -1229,7 +1229,7 @@ impl Context {
         let paths: Vec<&str> = changes.iter().map(|(path, _)| *path).collect();
         self.check_repo_ready(&paths)?;
         let message = format!("{subject}\n\nMachine: {}\n", &*self.config.machine);
-        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        let commit = self.commit_changes(&txn, &changes, &message, &|_| Ok(()))?;
         for repo_path in &removed {
             txn.state.entries.remove(repo_path);
         }
@@ -1451,7 +1451,7 @@ impl Context {
             "Stop tracking {} in {}\n\n{body}Machine: {}\n",
             plan.entry.target, plan.entry.profile, &*self.config.machine
         );
-        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        let commit = self.commit_changes(&txn, &changes, &message, &|_| Ok(()))?;
         for repo_path in &plan.removed {
             txn.state.entries.remove(repo_path);
         }
@@ -1621,7 +1621,7 @@ impl Context {
         self.check_repo_ready(&[MANIFEST_FILE])?;
         let message = format!("{subject}\n\nMachine: {}\n", &*self.config.machine);
         let changes = [(MANIFEST_FILE, Change::Manifest(text))];
-        let commit = self.commit_changes(&changes, &message, &|_| Ok(()))?;
+        let commit = self.commit_changes(&txn, &changes, &message, &|_| Ok(()))?;
         self.finish(txn)?;
         Ok(commit)
     }
@@ -3182,7 +3182,10 @@ include = ["settings.json", "old.json"]
         let message = git(&f.repo, &["log", "-1", "--format=%B"]);
         assert_eq!(
             message,
-            "Track ~/.config/ghostty/config in base and capture 1 file\n\n- base/.config/ghostty/config\n\nMachine: test-mac\n\n"
+            format!(
+                "Track ~/.config/ghostty/config in base and capture 1 file\n\n- base/.config/ghostty/config\n\nMachine: test-mac\nMachine-Id: {}\n\n",
+                f.saved_id()
+            )
         );
         assert_eq!(
             f.status()[".config/ghostty/config"],
@@ -3361,7 +3364,10 @@ include = ["settings.json", "old.json"]
 
         assert_eq!(
             git(&f.repo, &["log", "-1", "--format=%B"]),
-            "Stop tracking ~/.config/app in base\n\n- base/.config/app/a.toml (removed)\n- base/.config/app/run.sh (removed)\n\nMachine: test-mac\n\n"
+            format!(
+                "Stop tracking ~/.config/app in base\n\n- base/.config/app/a.toml (removed)\n- base/.config/app/run.sh (removed)\n\nMachine: test-mac\nMachine-Id: {}\n\n",
+                f.saved_id()
+            )
         );
         let manifest = Manifest::load(&f.repo).unwrap();
         assert!(manifest.entries.is_empty(), "{manifest:?}");

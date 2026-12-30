@@ -447,4 +447,44 @@ mod tests {
         fs::remove_file(&state).unwrap();
         set_up().unwrap();
     }
+
+    /// Tracks `path` in `profile` as a commit of `ctx`'s, and returns the id in its trailer.
+    fn track_a_file(ctx: &mut Context, path: &str, profile: &ProfileName) -> String {
+        let path = crate::HomePath::try_from(path.to_string()).unwrap();
+        fs::write(path.under(&ctx.env().home), "x").unwrap();
+        ctx.track(&path, profile).unwrap();
+        let format = "--format=%(trailers:key=Machine-Id,valueonly)";
+        git(ctx.repo(), &["log", "-1", format]).trim().to_string()
+    }
+
+    fn saved_id(ctx: &Context) -> String {
+        let path = crate::SyncState::path(ctx.env(), &ctx.state().repo.root_commit).unwrap();
+        let state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        state["machine"]["id"].as_str().unwrap().to_string()
+    }
+
+    // Nothing is saved by setting up, and a machine id is made up again until it is.
+    #[test]
+    fn the_commits_after_init_and_clone_carry_the_id_thats_saved() {
+        let h = home();
+        let repo = h.env.home.join("dotfiles");
+        let mut created = init(h.env.clone(), &repo, name("mini"), profile("base")).unwrap();
+        let other = home();
+        let there = other.env.home.join("dotfiles");
+        clone_repo(&other.env, repo.to_str().unwrap(), &there).unwrap();
+        let mut cloned =
+            set_up_machine(other.env, &there, name("laptop"), vec![profile("base")]).unwrap();
+
+        let mut ids = Vec::new();
+        for ctx in [&mut created, &mut cloned] {
+            let first = track_a_file(ctx, "~/.zshrc", &profile("base"));
+            assert_eq!(first, saved_id(ctx));
+            assert_eq!(track_a_file(ctx, "~/.bashrc", &profile("base")), first);
+            assert_eq!(saved_id(ctx), first);
+            ids.push(first);
+        }
+
+        assert_ne!(ids[0], ids[1]);
+    }
 }

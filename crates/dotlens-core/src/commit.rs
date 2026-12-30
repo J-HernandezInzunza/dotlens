@@ -7,8 +7,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::content::{Content, Write, check_room, write_contents};
-use crate::context::Context;
+use crate::context::{Context, Txn};
 use crate::manifest::Manifest;
+use crate::state::SyncState;
 use crate::{Error, Result, fs_util, git};
 
 /// One path's new content in a commit.
@@ -27,9 +28,12 @@ pub(crate) enum CommitStage {
 
 impl Context {
     /// Commits `changes` with `message`, then writes them into the repo folder and brings the
-    /// real index up to HEAD for those paths. Returns the new commit.
+    /// real index up to HEAD for those paths. Returns the new commit. `message` ends with its
+    /// `Machine:` line; the id from `txn`'s state goes below it, as a plan can't know it: until a
+    /// state is saved, each load makes up another.
     pub(crate) fn commit_changes(
         &self,
+        txn: &Txn,
         changes: &[(&str, Change)],
         message: &str,
         fault: &dyn Fn(CommitStage) -> Result<()>,
@@ -62,6 +66,11 @@ impl Context {
             &["update-index", "-z", "--index-info"],
             entries.concat().as_bytes(),
         )?;
+        // Saved first, or a crash after the commit would lose the id it carries.
+        if !SyncState::path(&self.env, &txn.state.repo.root_commit)?.exists() {
+            self.save(txn)?;
+        }
+        let message = format!("{message}Machine-Id: {}\n", txn.state.machine.id);
         git(&["commit", "-q", "-F", "-"], message.as_bytes())?;
         let commit = self.head()?;
         fault(CommitStage::AfterCommit)?;
@@ -160,7 +169,7 @@ mod tests {
     use crate::Env;
     use crate::context::tests::Fixture;
     use crate::git::tests::{git, logging_git};
-    use crate::paths::Mode;
+    use crate::paths::{HomePath, Mode};
     use crate::{Action, Pick};
 
     const MANIFEST: &str = r#"version = 1
@@ -186,7 +195,13 @@ target = "~/.config/app"
             .map(|(path, content)| (*path, Change::Snapshot(content)))
             .collect();
         let ctx = Context::load(f.env.clone()).unwrap();
-        ctx.commit_changes(&changes, "Change files", &|_| Ok(()))
+        let txn = ctx.begin(None)?;
+        ctx.commit_changes(
+            &txn,
+            &changes,
+            "Change files\n\nMachine: test-mac\n",
+            &|_| Ok(()),
+        )
     }
 
     /// What HEAD holds under `base/`: each path with its git mode and contents.
@@ -402,5 +417,115 @@ target = "~/.config/app"
             [row("base/tool/inside", "100644", "now a folder")]
         );
         assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+    }
+
+    fn ctx(f: &Fixture) -> Context {
+        Context::load(f.env.clone()).unwrap()
+    }
+
+    fn home(path: &str) -> HomePath {
+        HomePath::try_from(path.to_string()).unwrap()
+    }
+
+    fn capture(f: &Fixture, name: &str) -> Result<crate::CaptureOutcome> {
+        f.live(&format!(".config/app/{name}"), "new");
+        let mut ctx = ctx(f);
+        let pick = Pick {
+            repo_path: format!("base/.config/app/{name}"),
+            action: Action::Track,
+        };
+        let plan = ctx.plan_capture(&[pick]).unwrap();
+        ctx.apply_capture(plan)
+    }
+
+    // The id is random until it's saved, so each kind is tried as a machine's first commit, and
+    // git reads trailers only from the last paragraph.
+    #[test]
+    fn every_kind_of_commit_carries_the_saved_id_beside_the_name() {
+        type Make = fn(&Fixture);
+        let kinds: [(&str, Make); 6] = [
+            ("Capture ", |f| {
+                capture(f, "a").unwrap();
+            }),
+            ("Track ~/.zshrc in base", |f| {
+                f.live(".zshrc", "x");
+                let base = ctx(f).config.profiles[0].clone();
+                ctx(f).track(&home("~/.zshrc"), &base).unwrap();
+            }),
+            ("Track ~/.bashrc in base and capture 1 file", |f| {
+                f.live(".bashrc", "x");
+                let mut ctx = ctx(f);
+                let base = ctx.config.profiles[0].clone();
+                let plan = ctx.plan_track(&home("~/.bashrc"), &base).unwrap();
+                ctx.apply_track(plan).unwrap();
+            }),
+            ("Ignore ", |f| {
+                ctx(f).ignore(&home("~/.config/app/cache")).unwrap();
+            }),
+            ("Stop tracking ", |f| {
+                let mut ctx = ctx(f);
+                let plan = ctx.plan_untrack(&home("~/.config/app")).unwrap();
+                ctx.apply_untrack(plan).unwrap();
+            }),
+            ("Update ", |f| {
+                let offers = ctx(f).recipe_offers();
+                ctx(f).accept_recipe_offer(&offers[0]).unwrap();
+            }),
+        ];
+        let pinned = "\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.pi/agent\"\n\
+            recipe = { name = \"pi\", version = 0 }\ninclude = [\"settings.json\"]\n";
+        for (subject, make) in kinds {
+            let f = Fixture::new(&format!("{MANIFEST}{pinned}"), &["base"]);
+
+            make(&f);
+
+            let said = git(&f.repo, &["log", "-1", "--format=%s"]);
+            assert!(said.starts_with(subject), "{said}");
+            let expected = format!("Machine: test-mac\nMachine-Id: {}", f.saved_id());
+            assert_eq!(f.trailers(), expected, "{subject}");
+        }
+    }
+
+    #[test]
+    fn a_merge_carries_the_saved_id_beside_the_name() {
+        use crate::merge::tests::{both_changed, merged};
+        let f = both_changed("1\n2\n3\n", "one\n2\n3\n", "1\n2\nthree\n");
+        let result = merged(&f, "exit 1");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result]).unwrap();
+
+        ctx.apply_merge(plan).unwrap();
+
+        let expected = format!("Machine: test-mac\nMachine-Id: {}", f.saved_id());
+        assert_eq!(f.trailers(), expected);
+    }
+
+    #[test]
+    fn a_machines_commits_all_carry_one_id() {
+        let f = setup();
+        capture(&f, "a").unwrap();
+        let first = f.trailers();
+        capture(&f, "b").unwrap();
+
+        assert!(first.contains("Machine-Id: "), "{first}");
+        assert_eq!(f.trailers(), first);
+    }
+
+    // A new id would make this machine's own commit another machine's.
+    #[test]
+    fn a_crash_after_the_first_commit_keeps_its_id() {
+        let f = setup();
+        f.live(".config/app/a", "new");
+        let mut ctx = ctx(&f);
+        let pick = Pick {
+            repo_path: "base/.config/app/a".into(),
+            action: Action::Track,
+        };
+        let plan = ctx.plan_capture(&[pick]).unwrap();
+        ctx.apply_capture_with(plan, &|CommitStage::AfterCommit| Err(Error::HomeNotSet))
+            .unwrap_err();
+
+        let expected = format!("Machine: test-mac\nMachine-Id: {}", f.saved_id());
+        assert_eq!(f.trailers(), expected);
     }
 }

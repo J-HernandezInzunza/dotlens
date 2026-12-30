@@ -52,6 +52,7 @@ expression: view
       "since": {
         "commit": "[commit]",
         "machine": "test-mac",
+        "mine": true,
         "pushed": false
       }
     }

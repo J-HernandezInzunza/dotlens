@@ -406,7 +406,7 @@ pub(crate) fn undo(
         render::diff(out, &item.diff)?;
         if let Some(since) = &item.since {
             let who = match since.machine.as_deref() {
-                Some(machine) if machine == &*ctx.config().machine => "captured here".to_string(),
+                _ if since.mine => "captured here".to_string(),
                 Some(machine) => format!("from {machine}"),
                 None => format!("commit {}", &since.commit[..since.commit.len().min(7)]),
             };

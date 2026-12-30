@@ -1,7 +1,7 @@
 ---
 source: crates/dotlens/tests/sync.rs
-expression: out
+expression: "without_ids(&out, &mini)"
 ---
 To push to origin/main:
-  42156af  Capture `~/.zshrc` from mini
+  <commit>  Capture `~/.zshrc` from mini
 Pushed 1 commit to origin/main.

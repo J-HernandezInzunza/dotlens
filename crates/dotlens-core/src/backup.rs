@@ -15,7 +15,7 @@ use crate::compare::FileState;
 use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
 use crate::diff::{FileDiff, diff_contents};
-use crate::history::{Touch, last_touches};
+use crate::history::last_touches;
 use crate::paths::{HomePath, Mode};
 use crate::state::Record;
 use crate::{Env, Error, Result, fs_util, git};
@@ -78,8 +78,10 @@ pub struct UndoItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Since {
     pub commit: String,
-    /// Its `Machine:` trailer.
+    /// The machine that made it; `None` for a commit dotlens didn't make.
     pub machine: Option<String>,
+    /// This machine made it.
+    pub mine: bool,
     /// It's on the branch's upstream, as of the last fetch.
     pub pushed: bool,
 }
@@ -198,14 +200,21 @@ impl Context {
             Err(err) => return Err(err),
         };
         let to_push: Option<HashSet<&str>> = to_push.as_ref().map(|c| c.lines().collect());
-        let since = |touch: Touch| Since {
-            pushed: to_push
-                .as_ref()
-                .is_some_and(|commits| !commits.contains(touch.commit.as_str())),
-            commit: touch.commit,
-            machine: touch.machine,
+        let commits: Vec<&str> = touches.iter().flatten().map(String::as_str).collect();
+        let mut makers = self.makers(&commits)?.into_iter();
+        let since = |touch: &Option<String>| {
+            let commit = touch.clone()?;
+            let maker = makers.next()?;
+            Some(Since {
+                pushed: to_push
+                    .as_ref()
+                    .is_some_and(|commits| !commits.contains(commit.as_str())),
+                commit,
+                machine: maker.name,
+                mine: maker.mine,
+            })
         };
-        Ok(touches.into_iter().map(|touch| touch.map(since)).collect())
+        Ok(touches.iter().map(since).collect())
     }
 
     /// Puts back what restore `id` replaced, and the sync-state records from before it. Paths
@@ -535,7 +544,12 @@ target = "~/.config/app"
         let since = plan.items[0].since.clone().unwrap();
         assert_eq!(since.commit, git(&f.repo, &["rev-parse", "HEAD"]).trim());
         assert_eq!(since.machine.as_deref(), Some("test-mac"));
-        assert!(!since.pushed);
+        assert!(since.mine && !since.pushed);
+        f.rename("new-name");
+        let renamed = ctx(&f).plan_undo(&id).unwrap().items[0].since.clone();
+        let renamed = renamed.unwrap();
+        assert_eq!(renamed.machine.as_deref(), Some("new-name"));
+        assert!(renamed.mine);
 
         let hub = f.dir.path().join("hub.git");
         let hub = hub.to_str().unwrap();
@@ -569,7 +583,22 @@ target = "~/.config/app"
 
         let since = plan.items[0].since.clone().unwrap();
         assert_eq!(since.machine.as_deref(), Some("laptop"));
+        assert!(!since.mine);
         assert_eq!(plan.items[1].since, None, "new wasn't touched since");
+    }
+
+    // The newest name may be in a commit that touched none of the files.
+    #[test]
+    fn an_undo_plan_tells_a_machine_with_this_ones_name_apart() {
+        let (f, id) = restored();
+        f.captured_on("mini", Some("ID1"), (A, "theirs again\n"));
+        f.captured_on("test-mac", Some("ID1"), ("base/other", "x"));
+
+        let plan = ctx(&f).plan_undo(&id).unwrap();
+
+        let since = plan.items[0].since.clone().unwrap();
+        assert_eq!(since.machine.as_deref(), Some("test-mac"));
+        assert!(!since.mine);
     }
 
     #[test]

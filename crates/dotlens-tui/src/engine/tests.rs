@@ -589,6 +589,29 @@ fn esc_closes_the_undo_list_and_writes_nothing() {
 }
 
 #[test]
+fn undo_names_another_machine_that_has_this_ones_name() {
+    let (_world, mut mini, laptop) = scenario();
+    {
+        let (mut app, mut engine) = screen(&mut mini);
+        keys(&mut app, &mut engine, "2a⏎");
+    }
+    let mut config = dotlens_core::MachineConfig::load(laptop.env()).unwrap();
+    config.machine = mini.config().machine.clone();
+    config.save(laptop.env()).unwrap();
+    let mut laptop = Context::load(laptop.env().clone()).unwrap();
+    set_live(&laptop, ".aliases", "alias g='git log'\n");
+    world::capture_all(&mut laptop);
+    world::push(&laptop);
+    world::pull(&mut mini);
+
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "u⏎");
+
+    let text = plan_text(&app);
+    assert!(text.contains("(from mini, pushed)"), "{text}");
+}
+
+#[test]
 fn undoing_a_merge_says_this_machine_will_differ_from_the_repo() {
     let (_world, mut mini, _laptop) = conflict(CLEAN_MINI, CLEAN_LAPTOP);
     let (mut app, mut engine) = screen(&mut mini);

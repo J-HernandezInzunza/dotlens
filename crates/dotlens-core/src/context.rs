@@ -50,8 +50,8 @@ pub struct FileStatus {
     /// file in the repo folder.
     pub snapshot: Option<FileState>,
     pub state: State,
-    /// For changes, deletions and new files there, and changes on both sides: the `Machine:`
-    /// trailer of the last commit that touched the snapshot, unless it's this machine's own (a merge since
+    /// For changes, deletions and new files there, and changes on both sides: the machine
+    /// that made the last commit that touched the snapshot, unless it's this one (a merge since
     /// undone, say), when there's no other machine to name.
     pub changed_by: Option<String>,
 }
@@ -504,10 +504,14 @@ impl Context {
         let mut files: Vec<_> = files.iter_mut().filter(|f| there(&f.state)).collect();
         let paths: Vec<&str> = files.iter().map(|file| file.repo_path.as_str()).collect();
         let touches = last_touches(&self.env, &self.repo, &paths, None)?;
-        for (file, touch) in files.iter_mut().zip(touches) {
-            file.changed_by = touch
-                .and_then(|touch| touch.machine)
-                .filter(|machine| machine.as_str() != &*self.config.machine);
+        let mut touched: Vec<_> = files
+            .iter_mut()
+            .zip(&touches)
+            .filter_map(|(file, touch)| Some((file, touch.as_deref()?)))
+            .collect();
+        let commits: Vec<&str> = touched.iter().map(|(_, commit)| *commit).collect();
+        for ((file, _), maker) in touched.iter_mut().zip(self.makers(&commits)?) {
+            file.changed_by = maker.name.filter(|_| !maker.mine);
         }
         Ok(())
     }
@@ -642,6 +646,37 @@ target = "~/.gitconfig"
         pub(crate) fn snapshot_uncommitted(&self, repo_path: &str, contents: &str) -> &Fixture {
             write(&self.repo.join(repo_path), contents);
             self
+        }
+
+        /// Commits a snapshot as a capture on the machine called `name` would, with its `id`, or
+        /// without one as dotlens did at first.
+        pub(crate) fn captured_on(&self, name: &str, id: Option<&str>, file: (&str, &str)) {
+            self.snapshot_uncommitted(file.0, file.1);
+            git(&self.repo, &["add", "-A"]);
+            let id = id.map_or(String::new(), |id| format!("Machine-Id: {id}\n"));
+            let message = format!("Capture 1 file from {name}\n\nMachine: {name}\n{id}");
+            git(&self.repo, &["commit", "-q", "-m", &message]);
+        }
+
+        /// Gives this machine another name, as an edit of its config does.
+        pub(crate) fn rename(&self, name: &str) {
+            let mut config = MachineConfig::load(&self.env).unwrap();
+            config.machine = MachineName::try_from(name.to_string()).unwrap();
+            config.save(&self.env).unwrap();
+        }
+
+        /// This machine's id, from the saved sync state.
+        pub(crate) fn saved_id(&self) -> String {
+            let root = crate::git::root_commit(&self.env, &self.repo).unwrap();
+            let state = fs::read_to_string(SyncState::path(&self.env, &root).unwrap()).unwrap();
+            let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+            state["machine"]["id"].as_str().unwrap().to_string()
+        }
+
+        /// The trailers of the newest commit, as git reads them: the last paragraph's.
+        pub(crate) fn trailers(&self) -> String {
+            let trailers = git(&self.repo, &["log", "-1", "--format=%(trailers)"]);
+            trailers.trim().to_string()
         }
 
         /// Records a base for `repo_path` as if this machine last synced `contents`.
@@ -1344,5 +1379,67 @@ target = "~/.gitconfig"
         };
 
         assert_eq!(calls(2), calls(20));
+    }
+
+    const A: &str = "base/.config/app/a";
+    const B: &str = "base/.config/app/b";
+
+    /// The machine each file's change is said to be from.
+    fn changed_by(f: &Fixture) -> BTreeMap<String, Option<String>> {
+        let status = Context::load(f.env.clone()).unwrap().status().unwrap();
+        let files = status.files.into_iter();
+        files.map(|f| (f.repo_path, f.changed_by)).collect()
+    }
+
+    fn named(names: [(&str, Option<&str>); 2]) -> BTreeMap<String, Option<String>> {
+        names
+            .map(|(path, name)| (path.to_string(), name.map(String::from)))
+            .into()
+    }
+
+    #[test]
+    fn a_renamed_machine_has_its_new_name_on_its_older_changes_too() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.captured_on("mini", Some("ID1"), (A, "a"));
+        f.captured_on("studio", Some("ID1"), (B, "b"));
+
+        assert_eq!(
+            changed_by(&f),
+            named([(A, Some("studio")), (B, Some("studio"))])
+        );
+    }
+
+    // Commits from before ids keep the name they were made under.
+    #[test]
+    fn a_change_without_an_id_has_the_name_in_its_commit() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.captured_on("mini", None, (A, "a"));
+        f.captured_on("mini", Some("ID1"), (B, "b"));
+        f.captured_on("studio", Some("ID1"), ("base/other", "x"));
+
+        assert_eq!(
+            changed_by(&f),
+            named([(A, Some("mini")), (B, Some("studio"))])
+        );
+    }
+
+    #[test]
+    fn this_machines_own_changes_name_no_machine_whatever_it_was_called() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.base("base/other", None);
+        f.captured_on("old-name", Some(&f.saved_id()), (A, "a"));
+        f.captured_on("test-mac", None, (B, "b"));
+
+        assert_eq!(changed_by(&f), named([(A, None), (B, None)]));
+    }
+
+    #[test]
+    fn another_machine_with_this_ones_name_is_another_machine() {
+        let f = Fixture::new(MANIFEST, &["base"]);
+        f.base("base/other", None);
+        f.captured_on("test-mac", Some("ID1"), (A, "a"));
+        f.captured_on("test-mac", Some(&f.saved_id()), (B, "b"));
+
+        assert_eq!(changed_by(&f), named([(A, Some("test-mac")), (B, None)]));
     }
 }

@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use common::{Run, git, git_with, isolated_git, run_cli, write};
-use dotlens_core::{Env, FixedClock};
+use common::{Run, git, isolated_git, run_cli, write};
+use dotlens_core::{Env, FixedClock, MachineConfig, MachineName};
 use tempfile::TempDir;
 
 struct World {
@@ -107,6 +107,14 @@ impl Machine<'_> {
         self.ok(&["capture", "--yes"]);
         self.ok(&["push", "--yes"]);
     }
+}
+
+/// What a command printed, with the data repo's commit ids as `<commit>`: they differ run to run,
+/// since each commit holds its machine's random id.
+fn without_ids(out: &str, machine: &Machine) -> String {
+    let log = git(&machine.repo(), &["log", "--format=%h", "--abbrev=7"]);
+    log.lines()
+        .fold(out.to_string(), |out, id| out.replace(id, "<commit>"))
 }
 
 fn hub_head(world: &World) -> String {
@@ -343,7 +351,7 @@ fn the_first_push_warns_about_privacy_and_needs_a_yes() {
     assert!(git(&world.hub, &["branch"]).trim().is_empty());
     let pushed = mini.answer(&["push"], "y\n");
 
-    insta::assert_snapshot!(refused.out);
+    insta::assert_snapshot!(without_ids(&refused.out, &mini));
     assert!(refused.err.unwrap().contains("--yes"));
     assert_eq!(pushed.err, None, "{}", pushed.out);
     assert_eq!(
@@ -363,7 +371,7 @@ fn later_pushes_go_without_asking() {
 
     let out = mini.ok(&["push"]);
 
-    insta::assert_snapshot!(out);
+    insta::assert_snapshot!(without_ids(&out, &mini));
     assert_eq!(
         hub_head(&world),
         git(&mini.repo(), &["rev-parse", "HEAD"]).trim()
@@ -383,17 +391,12 @@ fn a_secret_in_a_hand_made_commit_blocks_the_push() {
         &mini.repo().join("base/.zshrc"),
         &format!("export A=1\nexport GITHUB_TOKEN={token}\n"),
     );
-    // Through the date-pinned git, so the commit id in the output is the same every run.
-    git_with(
-        &world.git,
-        &mini.repo(),
-        &["commit", "-q", "-am", "Hand edit"],
-    );
+    git(&mini.repo(), &["commit", "-q", "-am", "Hand edit"]);
 
     let run = mini.run(&["push"]);
 
     assert!(!run.out.contains(&token));
-    insta::assert_snapshot!(run.out);
+    insta::assert_snapshot!(without_ids(&run.out, &mini));
     insta::assert_snapshot!(run.err.unwrap());
     assert_eq!(hub_head(&world), before);
 }
@@ -471,7 +474,7 @@ fn two_machines_round_trip_through_the_cli() {
     let pulled = mini.ok(&["pull"]);
     mini.ok(&["apply", "--yes"]);
 
-    insta::assert_snapshot!(pulled);
+    insta::assert_snapshot!(without_ids(&pulled, &mini));
     assert_eq!(mini.read_live(".zshrc").unwrap(), "export A=from-laptop\n");
     assert!(mini.ok(&["pull"]).contains("Already up to date"));
 }
@@ -702,7 +705,7 @@ fn pull_rebase_puts_this_machines_commits_after_the_remotes() {
 
     let out = mini.ok(&["pull", "--rebase"]);
 
-    insta::assert_snapshot!(out);
+    insta::assert_snapshot!(without_ids(&out, &mini));
     let pushed = mini.ok(&["push", "--yes"]);
     assert!(pushed.contains("Pushed 1 commit"), "{pushed}");
 }
@@ -727,4 +730,63 @@ fn pull_rebase_that_conflicts_changes_nothing() {
 
     insta::assert_snapshot!(run.err.unwrap());
     assert_eq!(git(&mini.repo(), &["rev-parse", "HEAD"]), head);
+}
+
+// A new name
+
+impl Machine<'_> {
+    /// Gives this machine another name, as an edit of its config does.
+    fn rename(&self, name: &str) {
+        let mut config = MachineConfig::load(&self.env).unwrap();
+        config.machine = MachineName::try_from(name.to_string()).unwrap();
+        config.save(&self.env).unwrap();
+    }
+
+    fn capture_and_push(&self, relative: &str, contents: &str) {
+        self.live(relative, contents);
+        self.ok(&["capture", "--yes"]);
+        self.ok(&["push"]);
+    }
+}
+
+#[test]
+fn a_machine_renamed_between_captures_has_one_name_on_the_others() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "1\n").live(".gitconfig", "1\n");
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+
+    mini.capture_and_push(".zshrc", "2\n");
+    mini.rename("studio");
+    mini.capture_and_push(".gitconfig", "2\n");
+    let pulled = laptop.ok(&["pull"]);
+
+    assert!(
+        pulled.contains("~/.zshrc      changed on studio"),
+        "{pulled}"
+    );
+    assert!(
+        pulled.contains("~/.gitconfig  changed on studio"),
+        "{pulled}"
+    );
+}
+
+#[test]
+fn undo_names_another_machine_that_has_this_ones_name() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "1\n");
+    mini.publish();
+    let other = world.machine("other");
+    other.ok(&["clone", world.hub_url(), "--machine", "mini"]);
+    other.ok(&["apply", "--yes"]);
+    mini.capture_and_push(".zshrc", "2\n");
+    other.ok(&["pull"]);
+
+    let undone = other.ok(&["undo", "--yes"]);
+
+    assert!(undone.contains("(from mini, pushed)"), "{undone}");
 }

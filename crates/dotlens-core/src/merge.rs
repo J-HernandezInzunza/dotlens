@@ -7,7 +7,7 @@ use crate::capture::{Adopt, LeftOut, Warning, adopts, file_count};
 use crate::commit::Change;
 use crate::compare::{Action, FileState};
 use crate::content::{Content, Write, read_live, write_contents};
-use crate::context::Context;
+use crate::context::{Context, Txn};
 use crate::manifest::{MANIFEST_FILE, edited_modes};
 use crate::paths::{HomePath, Mode};
 use crate::restore::Merged;
@@ -65,7 +65,8 @@ impl MergePlan {
         &self.adopt
     }
 
-    /// The commit's message; see [`MergePlan::commits`].
+    /// The commit's message, but for the `Machine-Id:` line it gets when it's made; see
+    /// [`MergePlan::commits`].
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -240,7 +241,7 @@ impl Context {
         let commit = if captured.is_empty() {
             None
         } else {
-            match self.commit_merge(&plan, &captured, &contents) {
+            match self.commit_merge(&txn, &plan, &captured, &contents) {
                 Ok(commit) => Some(commit),
                 // Nothing was written: a backup of it would only hide the one before.
                 Err(err) => {
@@ -309,6 +310,7 @@ impl Context {
 
     fn commit_merge(
         &self,
+        txn: &Txn,
         plan: &MergePlan,
         captured: &[&MergeItem],
         contents: &[Content],
@@ -324,7 +326,7 @@ impl Context {
         if let Some(text) = &manifest {
             changes.push((MANIFEST_FILE, Change::Manifest(text)));
         }
-        self.commit_changes(&changes, &plan.message, &|_| Ok(()))
+        self.commit_changes(txn, &changes, &plan.message, &|_| Ok(()))
     }
 }
 
@@ -462,7 +464,10 @@ target = "~/.config/app"
         let message = git(&f.repo, &["log", "-1", "--format=%B"]);
         assert_eq!(
             message.trim(),
-            format!("Merge `~/.config/app/a` on test-mac\n\n- {A}\n\nMachine: test-mac")
+            format!(
+                "Merge `~/.config/app/a` on test-mac\n\n- {A}\n\nMachine: test-mac\nMachine-Id: {}",
+                f.saved_id()
+            )
         );
         assert_eq!(state_of(&f), State::Clean { record_base: false });
         assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");

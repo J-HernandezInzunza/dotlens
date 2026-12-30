@@ -1,10 +1,10 @@
 ---
 source: crates/dotlens/tests/sync.rs
-expression: refused.out
+expression: "without_ids(&refused.out, &mini)"
 ---
 To push to origin/main:
-  fbfa5c7  Start a dotlens data repo
-  32ce76c  Track ~/.zshrc in base
-  155d9a9  Capture `~/.zshrc` from mini
+  <commit>  Start a dotlens data repo
+  <commit>  Track ~/.zshrc in base
+  <commit>  Capture `~/.zshrc` from mini
 
 This is the first push to origin. Your config will be stored there: make sure that repository is private.

@@ -1,9 +1,9 @@
 ---
 source: crates/dotlens/tests/sync.rs
-expression: pulled
+expression: "without_ids(&pulled, &mini)"
 ---
 Pulled 1 commit:
-  a39fa66  Capture `~/.zshrc` from laptop
+  <commit>  Capture `~/.zshrc` from laptop
 
 Data repo ~/dotfiles · machine mini · profiles base
 

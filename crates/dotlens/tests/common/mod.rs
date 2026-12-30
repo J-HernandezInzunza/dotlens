@@ -82,7 +82,8 @@ pub fn git_with(git: &Path, repo: &Path, args: &[&str]) -> String {
 }
 
 /// A `git` for `Env::git` that ignores the user's config, commits as a test identity, and pins
-/// commit dates so commit ids are the same in every run.
+/// commit dates, so a commit made by hand has the same id in every run. One dotlens makes doesn't:
+/// it holds its machine's id, which is random.
 pub fn isolated_git(dir: &Path) -> PathBuf {
     let path = dir.join("isolated-git");
     let script = "#!/bin/sh\n\

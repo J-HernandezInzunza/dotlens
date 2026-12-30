@@ -685,7 +685,7 @@ pub(crate) fn kind_word(kind: BackupKind) -> &'static str {
 }
 
 /// What undoing a backup puts back, and where the data repo moved on since.
-pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Plan {
+pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str) -> Plan {
     let what = kind_word(view.kind);
     let mut lines = Vec::new();
     if view.items.is_empty() {
@@ -720,7 +720,7 @@ pub(crate) fn undo(p: &Palette, view: &UndoView, at: &str, machine: &str) -> Pla
         lines.extend(diff_lines(p, &entry.diff, "    "));
         if let Some(since) = &entry.since {
             let who = match since.machine.as_deref() {
-                Some(m) if m == machine => "captured here".to_string(),
+                _ if since.mine => "captured here".to_string(),
                 Some(m) => format!("from {m}"),
                 None => format!("commit {}", &since.commit[..since.commit.len().min(7)]),
             };
