@@ -213,7 +213,13 @@ impl Context {
         let commits = self.commits(&["HEAD..@{u}"])?;
         if ahead == 0 {
             git::run(&self.env, &self.repo, &["merge", "-q", "--ff-only", "@{u}"])?;
-        } else if let Err(err) = git::run(&self.env, &self.repo, &["rebase", "-q", "@{u}"]) {
+        } else if let Err(err) = git::run(
+            &self.env,
+            &self.repo,
+            // Git would take a file deleted there and a similar one added for a rename, and move
+            // this machine's edit into a file it never touched, with no conflict.
+            &["-c", "merge.renames=false", "rebase", "-q", "@{u}"],
+        ) {
             // Stopped on a conflict: name the files, then put everything back as it was.
             if git::repo_state(&self.env, &self.repo)? != RepoState::Rebasing {
                 return Err(err);
@@ -961,6 +967,103 @@ mod tests {
             std::fs::read_to_string(fx.repo.join("base/.zshrc")).unwrap(),
             "mine\n"
         );
+    }
+
+    const WORK: &str = "host = example.com\nport = 8080\nuser = me\ntheme = dark\n";
+
+    /// This machine changed the port in `work` and committed it, while the other one replaced
+    /// `work` with `home`, a file much like it. The person's git config asks for renames.
+    fn edited_here_and_replaced_there() -> (Fixture, Context) {
+        let (fx, hub) = with_hub();
+        commit_file(&fx.repo, "base/work", WORK, "Capture");
+        commit_file(&fx.repo, "base/other", "old\n", "Capture");
+        let ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        std::fs::remove_file(other.join("base/work")).unwrap();
+        std::fs::write(other.join("base/other"), "theirs\n").unwrap();
+        commit_file(&other, "base/home", &WORK.replace("dark", "light"), "Home");
+        git(&other, &["push", "-q"]);
+        for key in ["merge.renames", "diff.renames", "merge.directoryRenames"] {
+            git(&fx.repo, &["config", key, "true"]);
+        }
+        (fx, ctx)
+    }
+
+    #[test]
+    fn pull_rebase_never_moves_an_edit_into_a_file_that_looks_like_the_one_edited() {
+        let (fx, mut ctx) = edited_here_and_replaced_there();
+        let edited = WORK.replace("8080", "9999");
+        commit_file(&fx.repo, "base/work", &edited, "Port");
+        let head = git(&fx.repo, &["rev-parse", "HEAD"]);
+
+        let err = ctx.pull_rebase().unwrap_err();
+
+        assert!(
+            matches!(&err, Error::RebaseConflict(files) if files == &["base/work".to_string()]),
+            "{err}"
+        );
+        assert_eq!(git(&fx.repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&fx.repo, &["status", "--porcelain"]), "");
+        let work = std::fs::read_to_string(fx.repo.join("base/work")).unwrap();
+        assert_eq!(work, edited);
+        assert!(!fx.repo.join("base/home").exists());
+    }
+
+    /// Runs the command the error gives, as the person would, through one conflict and on to the
+    /// next: a setting git forgets at `--continue` would move the edit there.
+    #[test]
+    fn the_command_a_rebase_conflict_gives_doesnt_move_the_edit_either() {
+        let (fx, mut ctx) = edited_here_and_replaced_there();
+        commit_file(&fx.repo, "base/other", "mine\n", "Other");
+        let edited = WORK.replace("8080", "9999");
+        commit_file(&fx.repo, "base/work", &edited, "Port");
+        let message = ctx.pull_rebase().unwrap_err().to_string();
+        let command = message.split('`').nth(1).unwrap();
+        let args: Vec<&str> = command.split(' ').skip(1).collect();
+        let stops_at = |args: &[&str], file: &str| {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&fx.repo)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_EDITOR", "true")
+                .output()
+                .unwrap();
+            assert!(!git.status.success(), "{args:?} went through: {git:?}");
+            let unmerged = super::git::run(
+                &fx.env,
+                &fx.repo,
+                &["diff", "--name-only", "--diff-filter=U"],
+            );
+            assert_eq!(unmerged.unwrap().trim(), file);
+        };
+
+        stops_at(&args, "base/other");
+        std::fs::write(fx.repo.join("base/other"), "both\n").unwrap();
+        git(&fx.repo, &["add", "base/other"]);
+        stops_at(&["rebase", "--continue"], "base/work");
+    }
+
+    #[test]
+    fn pull_rebase_leaves_a_new_file_in_the_folder_it_was_made_in() {
+        let (fx, hub) = with_hub();
+        for name in ["a", "b", "c"] {
+            let text = format!("{name}\n{WORK}");
+            commit_file(&fx.repo, &format!("base/app/{name}"), &text, "Capture");
+        }
+        let mut ctx = pushed(&fx);
+        let other = other_machine(&fx, &hub);
+        git(&other, &["mv", "base/app", "base/app-old"]);
+        git(&other, &["commit", "-q", "-m", "Move the folder"]);
+        git(&other, &["push", "-q"]);
+        commit_file(&fx.repo, "base/app/new", "new\n", "New");
+        git(&fx.repo, &["config", "merge.directoryRenames", "true"]);
+
+        ctx.pull_rebase().unwrap();
+
+        assert!(fx.repo.join("base/app/new").exists());
+        assert!(!fx.repo.join("base/app-old/new").exists());
     }
 
     const ZSHRC: &str = "base/.zshrc";
