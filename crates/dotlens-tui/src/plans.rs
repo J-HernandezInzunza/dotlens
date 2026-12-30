@@ -490,20 +490,27 @@ fn left_out(p: &Palette, title: &str, left_out: &[LeftOutEntry], repo: &str) -> 
                     fg(p.muted),
                 ),
             ]))),
+            LeftOutReason::Mode { why } => lines.push(prose(Line::from(vec![
+                Span::styled(format!("  {path}"), bold()),
+                Span::styled(format!(": {why}"), fg(p.muted)),
+            ]))),
         }
     }
     lines.push(blank());
     lines
 }
 
-pub(crate) fn apply(p: &Palette, view: &RestoreView) -> Plan {
+pub(crate) fn apply(p: &Palette, view: &RestoreView, repo: &str) -> Plan {
     // A file new here has nothing to back up.
     let heading = if view.items.iter().all(|entry| entry.file.live.is_none()) {
         "Write onto this machine:"
     } else {
         "Write onto this machine, after a backup:"
     };
-    let mut lines = vec![prose(Line::styled(heading, bold().fg(p.restore))), blank()];
+    let mut lines = Vec::new();
+    if !view.items.is_empty() {
+        lines.extend([prose(Line::styled(heading, bold().fg(p.restore))), blank()]);
+    }
     for entry in &view.items {
         let file = &entry.file;
         let note = match (entry.action, &file.state) {
@@ -516,6 +523,9 @@ pub(crate) fn apply(p: &Palette, view: &RestoreView) -> Plan {
         };
         lines.push(item(p, file, note));
         lines.extend(diff(p, &entry.diff));
+    }
+    if !view.left_out.is_empty() {
+        lines.extend(left_out(p, "Left out:", &view.left_out, repo));
     }
     while lines.last() == Some(&blank()) {
         lines.pop();

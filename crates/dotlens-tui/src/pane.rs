@@ -4,7 +4,7 @@
 use dotlens_core::view::{CantCompare, WhyNot};
 use dotlens_core::{
     BaseKind, FileDiff, LeftOutEntry, LeftOutReason, LineKind, Preview, Row, Side, State,
-    mixed_files,
+    UncommittedMode, mixed_files,
 };
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -345,7 +345,7 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
     lines.extend(diff_of(app, &row.file.path));
     if let Some(held) = app.data.held.get(&row.file.path) {
         lines.push(blank());
-        lines.extend(held_back(p, held));
+        lines.extend(held_back(p, held, &app.data.settings.repo));
     }
     (title, lines)
 }
@@ -409,11 +409,15 @@ fn conflict_pane(app: &App, row: &Row, machine: &str) -> Vec<PaneLine> {
         bold().fg(p.restore),
     )));
     lines.extend(diff_lines(p, &diff.there, ""));
+    if let Some(held) = app.data.held.get(&row.file.path) {
+        lines.push(blank());
+        lines.extend(held_back(p, held, &app.data.settings.repo));
+    }
     lines
 }
 
 /// Why capture leaves the file out, and the ways forward.
-fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
+fn held_back(p: &Palette, held: &LeftOutEntry, repo: &str) -> Vec<PaneLine> {
     let mut lines = Vec::new();
     let muted = |text: String| prose(Line::styled(text, fg(p.muted)));
     match &held.reason {
@@ -468,6 +472,20 @@ fn held_back(p: &Palette, held: &LeftOutEntry) -> Vec<PaneLine> {
                 bold().fg(p.gone),
             )));
             lines.push(muted("Capture leaves it out.".into()));
+        }
+        LeftOutReason::Mode { why } => {
+            let (fact, then) = match why {
+                UncommittedMode::Edited => (
+                    "Its permission in dotlens.toml isn't committed.",
+                    "Capture and apply leave it out. Commit it or discard it with git",
+                ),
+                UncommittedMode::Unreadable => (
+                    "The last commit in the data repo has no dotlens.toml that can be read.",
+                    "So its permission can't be checked, and capture and apply leave it out. Commit one that works",
+                ),
+            };
+            lines.push(prose(Line::styled(fact, bold().fg(p.gone))));
+            lines.push(muted(format!("{then}, in {repo}.")));
         }
     }
     lines

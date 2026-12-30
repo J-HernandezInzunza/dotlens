@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::backup::{self, BackupEntry, BackupKind};
-use crate::capture::{Adopt, Pick, adopts};
+use crate::capture::{Adopt, LeftOut, LeftOutReason, Pick, adopts};
 use crate::compare::{Action, FileState};
 use crate::content::{Content, Write, read_live, write_contents};
 use crate::context::Context;
@@ -20,12 +20,18 @@ pub struct RestorePlan {
     /// The repo's HEAD when planned; apply refuses if it moved.
     head: String,
     items: Vec<RestoreItem>,
+    left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
 }
 
 impl RestorePlan {
     pub fn items(&self) -> &[RestoreItem] {
         &self.items
+    }
+
+    /// Chosen paths that won't be written, and why.
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
     }
 
     /// Clean paths whose base gets recorded on apply: adopt on first sync, or self-heal when live
@@ -96,7 +102,9 @@ impl Context {
         self.check_repo_ready(&picked)?;
         let status = self.status()?;
         let head = self.head()?;
+        let modes = self.uncommitted_modes();
         let mut items = Vec::new();
+        let mut left_out = Vec::new();
         for pick in picks {
             let file = status
                 .files
@@ -117,6 +125,14 @@ impl Context {
                 });
             }
 
+            if let Some(why) = modes.why(&pick.repo_path) {
+                left_out.push(LeftOut {
+                    repo_path: pick.repo_path.clone(),
+                    reason: LeftOutReason::Mode { why },
+                });
+                continue;
+            }
+
             let write = match pick.action {
                 Action::DeleteHere => None,
                 _ => file.snapshot.clone(),
@@ -131,10 +147,12 @@ impl Context {
             });
         }
         items.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
+        left_out.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
         Ok(RestorePlan {
             head,
             items,
+            left_out,
             adopt: adopts(&status),
         })
     }
@@ -179,6 +197,7 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
+        self.check_modes_committed(plan.items.iter().map(|item| (&item.path, &*item.repo_path)))?;
         self.check_place(
             plan.items
                 .iter()
@@ -287,6 +306,8 @@ impl Context {
                 state: file.state,
             });
         }
+        // Before any tool opens: its result couldn't be written.
+        self.check_modes_committed([(&file.path, repo_path)].into_iter())?;
         let (Content::File(live, _), Content::File(snapshot, _)) = (
             read_live(&file.path.under(&self.env.home))?,
             self.read_snapshot(repo_path)?,

@@ -30,8 +30,8 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use dotlens_core::{
-    Action, CaptureView, Context, Direction, MachineConfig, Overview, Pick, RepoState, State,
-    Theme, WatchRoot, git, view,
+    Action, CaptureView, Context, Direction, LeftOutEntry, LeftOutReason, MachineConfig, Overview,
+    Pick, RepoState, State, Theme, WatchRoot, git, view,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use ratatui::Frame;
@@ -291,6 +291,17 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
         })
         .collect();
     let mut held = BTreeMap::new();
+    let modes = ctx.uncommitted_modes();
+    for row in overview.restore.iter().chain(&overview.conflicts) {
+        if let Some(why) = modes.why(&row.file.repo_path) {
+            let entry = LeftOutEntry {
+                file: row.file.clone(),
+                reason: LeftOutReason::Mode { why },
+                allow: Vec::new(),
+            };
+            held.insert(row.file.path.clone(), entry);
+        }
+    }
     if repo_state == RepoState::Ready && !picks.is_empty() {
         let plan = ctx.plan_capture(&picks)?;
         for entry in CaptureView::new(ctx, &plan, &status)?.left_out {

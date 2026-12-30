@@ -1,6 +1,6 @@
 //! `dotlens status`: every tracked file grouped by what to do next, in words.
 
-use dotlens_core::{Context, Overview, RepoState, Row, git};
+use dotlens_core::{Context, Overview, RepoState, Row, State, git};
 
 use crate::render::{count, rows, state};
 use crate::{CliError, Terminal};
@@ -90,6 +90,20 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     if all && !clean.is_empty() {
         writeln!(out, "\nIn sync:")?;
         rows(out, &rows_of(clean.iter().collect()))?;
+    }
+
+    let modes = ctx.uncommitted_modes();
+    let blocked: Vec<_> = overview
+        .rows()
+        .into_iter()
+        .filter(|row| !matches!(row.file.state, State::Clean { .. }))
+        .filter_map(|row| Some((&row.file.path, modes.why(&row.file.repo_path)?)))
+        .collect();
+    if !blocked.is_empty() {
+        writeln!(out, "\nCan't capture or apply yet:")?;
+        for (path, why) in blocked {
+            writeln!(out, "  {path}: {why}")?;
+        }
     }
 
     if !status.issues.is_empty() {

@@ -380,6 +380,7 @@ pub(crate) fn render_left_out(
                 bytes.div_ceil(1024),
                 limit / 1024
             )?,
+            LeftOutReason::Mode { why } => writeln!(out, "  {path}: {why}")?,
         }
     }
     Ok(())

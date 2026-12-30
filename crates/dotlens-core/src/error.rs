@@ -2,6 +2,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::compare::{Action, State};
+use crate::context::UncommittedMode;
 use crate::git::RepoState;
 use crate::paths::{HomePath, ProfileName};
 
@@ -158,6 +159,12 @@ pub enum Error {
 
     #[error("the data repo has uncommitted changes in {}; commit or discard them first", .0.join(", "))]
     RepoDirty(Vec<String>),
+
+    #[error("{}: {why}", paths.join(", "))]
+    UncommittedMode {
+        paths: Vec<String>,
+        why: UncommittedMode,
+    },
 
     #[error("`{0}` isn't a commit hash")]
     BadRootCommit(String),

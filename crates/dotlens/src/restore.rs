@@ -4,8 +4,8 @@
 use std::io::Write;
 
 use dotlens_core::{
-    Action, BackupKind, Context, FileDiff, FileStatus, HomePath, MergeTool, MergeView, Merged,
-    Overview, Pick, RestoreView, State, UndoView,
+    Action, BackupKind, Context, FileDiff, FileStatus, HomePath, LeftOutEntry, LeftOutReason,
+    MergeTool, MergeView, Merged, Overview, Pick, RestoreView, State, UndoView,
 };
 
 use crate::capture::{covers, needs_a_choice, render_left_out};
@@ -76,18 +76,35 @@ pub(crate) fn restore(
         }
     }
 
+    // A merge is planned once it's done, so what can't be written is left out before that.
+    let modes = ctx.uncommitted_modes();
+    let mut left_out: Vec<LeftOutEntry> = Vec::new();
+    picks.retain(|(file, action)| {
+        let why = modes
+            .why(&file.repo_path)
+            .filter(|_| *action == Action::Merge);
+        left_out.extend(why.map(|why| LeftOutEntry {
+            file: (*file).clone(),
+            reason: LeftOutReason::Mode { why },
+            allow: Vec::new(),
+        }));
+        why.is_none()
+    });
+    let merges = picks.iter().any(|(_, action)| *action == Action::Merge);
+
     if picks.is_empty() {
+        render_left_out(&mut *term.out, "Left out:", &left_out)?;
         not_now(term, needs_choice, to_capture)?;
         writeln!(term.out, "\nNothing to apply.")?;
         return Ok(());
     }
-    if !choice.merge.is_empty() && !term.interactive && !yes {
+    if merges && !term.interactive && !yes {
         return Err(CliError::Message(
             "nothing written: a merge may need a merge tool, and there's no terminal; run again on a terminal or with --yes".into(),
         ));
     }
 
-    if !choice.merge.is_empty() && ctx.merge_tool()?.is_none() {
+    if merges && ctx.merge_tool()?.is_none() {
         writeln!(
             term.out,
             "If git can't merge a file on its own, it opens a merge tool. None is set, so git picks one from its own list (opendiff on macOS). To choose: git config --global merge.tool <tool>\n"
@@ -141,6 +158,13 @@ pub(crate) fn restore(
         }
     };
 
+    if let Some((_, view)) = &restore {
+        left_out.extend(view.left_out.iter().cloned());
+        left_out.sort_by(|a, b| a.file.path.cmp(&b.file.path));
+    }
+    // One with nothing to write only had files to leave out.
+    let restore = restore.filter(|(_, view)| !view.items.is_empty());
+
     let out = &mut *term.out;
     if let Some((_, view)) = &restore {
         writeln!(out, "Write onto this machine, after a backup:")?;
@@ -162,7 +186,12 @@ pub(crate) fn restore(
         }
         render_merge(out, view)?;
     }
+    render_left_out(out, "Left out:", &left_out)?;
     not_now(term, needs_choice, to_capture)?;
+    if restore.is_none() && merge.is_none() {
+        writeln!(term.out, "\nNothing to apply.")?;
+        return Ok(());
+    }
 
     writeln!(term.out)?;
     // Deletions are named apart, as the plan shows them.

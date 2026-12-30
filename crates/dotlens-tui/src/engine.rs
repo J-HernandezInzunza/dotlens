@@ -8,8 +8,8 @@ use std::sync::{Arc, mpsc};
 
 use dotlens_core::{
     BackupKind, CapturePlan, CaptureView, CommitInfo, Context, Error, HomePath, IgnoreItem,
-    LeftOutReason, MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan, PushView,
-    RestorePlan, RestoreView, Track, UndoView, view,
+    LeftOutEntry, LeftOutReason, MergePlan, MergeTool, MergeView, Merged, ProfileName, PushPlan,
+    PushView, RestorePlan, RestoreView, Track, UndoView, view,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -64,6 +64,8 @@ enum Pending {
         plan: RestorePlan,
         /// Files it deletes here, for the notice.
         deletes: usize,
+        /// What the notice says it left out.
+        left_out: Option<String>,
     },
     Merge {
         plan: MergePlan,
@@ -730,7 +732,7 @@ impl<'a> Engine<'a> {
                         .iter()
                         .map(|item| item.file.path.clone())
                         .collect(),
-                    left_out: left_out(&view),
+                    left_out: left_out(&view.left_out),
                 });
                 Ok(Planned::Capture(view, kind))
             }
@@ -749,7 +751,7 @@ impl<'a> Engine<'a> {
                     plan: planned.plan,
                     chosen: write.chosen,
                     stopped: stopped(&planned.view.untracks),
-                    left_out: left_out(&planned.view),
+                    left_out: left_out(&planned.view.left_out),
                 });
                 Ok(Planned::Choices {
                     view: planned.view,
@@ -765,7 +767,11 @@ impl<'a> Engine<'a> {
                 let plan = self.ctx.plan_restore(&write.picks)?;
                 let view = RestoreView::new(self.ctx, &plan, &status)?;
                 let deletes = view.items.iter().filter(|item| item.deletes).count();
-                self.pending = Some(Pending::Apply { plan, deletes });
+                self.pending = Some(Pending::Apply {
+                    plan,
+                    deletes,
+                    left_out: left_out(&view.left_out),
+                });
                 Ok(Planned::Apply(view))
             }
         }
@@ -819,7 +825,11 @@ impl<'a> Engine<'a> {
                     warning: None,
                 }
             }),
-            Pending::Apply { plan, deletes } => self.ctx.apply_restore(plan).map(|outcome| {
+            Pending::Apply {
+                plan,
+                deletes,
+                left_out,
+            } => self.ctx.apply_restore(plan).map(|outcome| {
                 let written = outcome.restored.len().saturating_sub(deletes);
                 let done = match (written, deletes) {
                     (n, 0) => format!("Applied {}", count(n, "file")),
@@ -832,7 +842,7 @@ impl<'a> Engine<'a> {
                         Some(id) => format!("{done}. {}", self.backup_note(&id)),
                         None => format!("{done}."),
                     },
-                    warning: None,
+                    warning: left_out,
                 }
             }),
             Pending::Choices {
@@ -936,26 +946,22 @@ fn error(text: String) -> Notice {
 }
 
 /// "1 left out (secret)", "2 left out (secret, too large)".
-fn left_out(view: &CaptureView) -> Option<String> {
-    if view.left_out.is_empty() {
+fn left_out(left_out: &[LeftOutEntry]) -> Option<String> {
+    if left_out.is_empty() {
         return None;
     }
-    let mut why: Vec<&str> = view
-        .left_out
+    let mut why: Vec<&str> = left_out
         .iter()
         .map(|entry| match entry.reason {
             LeftOutReason::Secrets { .. } => "secret",
             LeftOutReason::TooLarge { .. } => "too large",
             LeftOutReason::RepoLink { .. } => "link into another repo",
+            LeftOutReason::Mode { .. } => "permission not committed",
         })
         .collect();
     why.sort_unstable();
     why.dedup();
-    Some(format!(
-        "{} left out ({})",
-        view.left_out.len(),
-        why.join(", ")
-    ))
+    Some(format!("{} left out ({})", left_out.len(), why.join(", ")))
 }
 
 #[cfg(test)]
@@ -974,3 +980,5 @@ mod tracked_tests;
 mod tree_tests;
 #[cfg(test)]
 mod tree_words_tests;
+#[cfg(test)]
+mod uncommitted_mode_tests;

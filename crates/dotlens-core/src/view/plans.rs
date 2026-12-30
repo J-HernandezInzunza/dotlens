@@ -56,6 +56,8 @@ pub struct LeftOutEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RestoreView {
     pub items: Vec<RestoreEntry>,
+    /// Chosen files that won't be written.
+    pub left_out: Vec<LeftOutEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -181,7 +183,12 @@ impl RestoreView {
                 diff: ctx.diff(file, Direction::ToHome)?,
             });
         }
-        Ok(RestoreView { items })
+        let left_out = plan
+            .left_out()
+            .iter()
+            .map(|left_out| left_out_entry(status, left_out))
+            .collect::<Result<_>>()?;
+        Ok(RestoreView { items, left_out })
     }
 }
 
@@ -233,7 +240,7 @@ fn left_out_entry(status: &Status, left_out: &LeftOut) -> Result<LeftOutEntry> {
                 fingerprint: finding.fingerprint.clone(),
             })
             .collect(),
-        LeftOutReason::TooLarge { .. } | LeftOutReason::RepoLink { .. } => Vec::new(),
+        _ => Vec::new(),
     };
     Ok(LeftOutEntry {
         file: planned(status, &left_out.repo_path)?.clone(),

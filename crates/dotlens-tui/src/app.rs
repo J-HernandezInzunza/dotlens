@@ -67,7 +67,7 @@ pub(crate) struct Data {
     pub diffs: BTreeMap<HomePath, Result<FileDiff, String>>,
     /// Each conflict's two sides since the last sync.
     pub conflicts: BTreeMap<HomePath, Result<ConflictDiff, String>>,
-    /// Files a capture of everything would leave out, and why.
+    /// Files a capture or an apply of everything would leave out, and why.
     pub held: BTreeMap<HomePath, LeftOutEntry>,
     /// A merge, rebase or other git operation in the data repo stops captures and applies.
     pub repo_state: RepoState,
@@ -731,7 +731,11 @@ impl App {
                 self.dialog = Some(Dialog::Plan(plan));
             }
             Ok(Planned::Apply(view)) => {
-                self.dialog = Some(Dialog::Plan(plans::apply(&self.palette, &view)));
+                self.dialog = Some(Dialog::Plan(plans::apply(
+                    &self.palette,
+                    &view,
+                    &self.data.settings.repo,
+                )));
             }
             Ok(Planned::Merge {
                 view,

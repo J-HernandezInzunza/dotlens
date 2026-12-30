@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, FileState, State};
 use crate::content::{Content, read_live};
-use crate::context::{Context, Status};
+use crate::context::{Context, Status, UncommittedMode, UncommittedModes};
 use crate::fs_util;
 use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes, with_modes};
 use crate::paths::{HomePath, Mode};
@@ -133,6 +133,10 @@ pub enum LeftOutReason {
     RepoLink {
         repo: String,
     },
+    /// Its permission in the manifest isn't known to be committed.
+    Mode {
+        why: UncommittedMode,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +179,7 @@ impl Context {
                 untracks: Vec::new(),
                 ignored: Vec::new(),
                 keep_links: false,
+                modes: self.uncommitted_modes(),
             },
         )
     }
@@ -222,6 +227,13 @@ impl Context {
                 });
             }
 
+            if let Some(why) = base.modes.why(&pick.repo_path) {
+                left_out.push(LeftOut {
+                    repo_path: pick.repo_path.clone(),
+                    reason: LeftOutReason::Mode { why },
+                });
+                continue;
+            }
             let path = file.path.under(&self.env.home);
             if pick.action == Action::Track
                 && !base.keep_links
@@ -306,6 +318,11 @@ impl Context {
 
         // Choosing a folder that's tracked already may have nothing to write in it.
         let manifest = (edited && text != saved).then_some(text);
+        // It starts from what the file says now. A hand edit in it could be discarded before the
+        // apply, which would then commit it.
+        if manifest.is_some() {
+            self.check_repo_ready(&[MANIFEST_FILE])?;
+        }
         let adopt = adopts(status);
         let message = commit_message(base.subjects, &items, &planned, &self.config.machine);
         Ok(CapturePlan {
@@ -346,6 +363,7 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
+        self.check_modes_committed(plan.items.iter().map(|item| (&item.path, &*item.repo_path)))?;
 
         let removed: Vec<&str> = plan
             .ignores
@@ -567,6 +585,8 @@ pub(crate) struct StartFrom<'a> {
     pub(crate) ignored: Vec<IgnoreItem>,
     /// Capture new links into another repo as links.
     pub(crate) keep_links: bool,
+    /// Files to leave out, their permission in the manifest not being committed.
+    pub(crate) modes: UncommittedModes,
 }
 
 fn capitalized(text: &str) -> String {

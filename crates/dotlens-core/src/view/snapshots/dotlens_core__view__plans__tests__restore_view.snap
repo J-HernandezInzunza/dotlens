@@ -1,6 +1,6 @@
 ---
 source: crates/dotlens-core/src/view/plans.rs
-expression: "RestoreView::new(&ctx, &plan, &status, &[]).unwrap()"
+expression: "RestoreView::new(&ctx, &plan, &status).unwrap()"
 ---
 {
   "items": [
@@ -47,5 +47,6 @@ expression: "RestoreView::new(&ctx, &plan, &status, &[]).unwrap()"
         ]
       }
     }
-  ]
+  ],
+  "left_out": []
 }

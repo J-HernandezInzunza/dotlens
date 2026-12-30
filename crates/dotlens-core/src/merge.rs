@@ -117,6 +117,7 @@ impl Context {
             if *live != result.live || *snapshot != result.snapshot {
                 return Err(Error::ChangedSincePlan(vec![result.repo_path.clone()]));
             }
+            self.check_modes_committed([(&file.path, &*file.repo_path)].into_iter())?;
             let mode_of = |state: &FileState| match state {
                 FileState::File { mode, .. } => *mode,
                 FileState::Symlink { .. } => Mode::from_bits(0o644),
@@ -200,6 +201,7 @@ impl Context {
         if !moved.is_empty() {
             return Err(Error::ChangedSincePlan(moved));
         }
+        self.check_modes_committed(plan.items.iter().map(|item| (&item.path, &*item.repo_path)))?;
         self.check_place(plan.items.iter().map(|item| (&item.path, false)))?;
         let captured = plan.captured();
         let mut paths: Vec<&str> = plan.items.iter().map(|i| i.repo_path.as_str()).collect();
@@ -510,6 +512,27 @@ target = "~/.config/app"
             manifest.contains(&format!("\"{A}\" = \"0600\"")),
             "{manifest}"
         );
+        assert_eq!(state_of(&f), State::Clean { record_base: false });
+    }
+
+    // Agreeing on the mode settles only the mode.
+    #[test]
+    fn contents_changed_on_both_still_merge_when_the_mode_changed_the_same_on_both() {
+        let (f, _) = clean();
+        chmod(&f.env.home.join(".config/app/a"), 0o755);
+        chmod(&f.repo.join(A), 0o755);
+        git(&f.repo, &["commit", "-qam", "Capture\n\nMachine: laptop"]);
+        assert!(matches!(state_of(&f), State::Conflict { .. }));
+        let result = merged(&f, "exit 1");
+        let mut ctx = ctx(&f);
+        let plan = ctx.plan_merge(&[result]).unwrap();
+
+        ctx.apply_merge(plan).unwrap();
+
+        let both = "ONE\ntwo\nTHREE\n";
+        assert_eq!(f.read_live(".config/app/a").as_deref(), Some(both));
+        let mode = fs::metadata(f.env.home.join(".config/app/a")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o755);
         assert_eq!(state_of(&f), State::Clean { record_base: false });
     }
 

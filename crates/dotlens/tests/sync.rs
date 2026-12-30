@@ -728,3 +728,290 @@ fn pull_rebase_that_conflicts_changes_nothing() {
     insta::assert_snapshot!(run.err.unwrap());
     assert_eq!(git(&mini.repo(), &["rev-parse", "HEAD"]), head);
 }
+
+// Permissions edited by hand in dotlens.toml
+
+const PRIVATE: &str = "\"base/.gitconfig\" = \"0600\"";
+
+impl Machine<'_> {
+    fn chmod(&self, relative: &str, mode: u32) -> &Self {
+        let path = self.env.home.join(relative);
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        self
+    }
+
+    fn mode(&self, relative: &str) -> u32 {
+        let metadata = fs::metadata(self.env.home.join(relative)).unwrap();
+        metadata.permissions().mode() & 0o777
+    }
+
+    /// `dotlens.toml` edited by hand, not committed.
+    fn edit_manifest(&self, from: &str, to: &str) -> &Self {
+        let text = self.manifest();
+        assert!(text.contains(from), "{text}");
+        write(&self.repo().join("dotlens.toml"), &text.replace(from, to));
+        self
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git_with(&self.world.git, &self.repo(), args)
+    }
+
+    /// What status says about `~/.gitconfig`.
+    fn says(&self) -> String {
+        let out = self.ok(&["status", "--all"]);
+        let row = out.lines().find(|line| line.starts_with("  ~/.gitconfig "));
+        let row = row.unwrap_or_else(|| panic!("{out}"));
+        row.trim_start_matches("  ~/.gitconfig").trim().to_string()
+    }
+
+    /// Changes the file's permission by hand and in the manifest, with an edit, and captures it:
+    /// before the manifest is committed, and after.
+    fn loosen_by_hand(&self) {
+        self.chmod(".gitconfig", 0o644)
+            .live(".gitconfig", &lines("one", "five", "nine, laptop's"))
+            .edit_manifest(PRIVATE, "");
+        self.run(&["capture", "--yes"]);
+        self.git(&["commit", "-qam", "By hand"]);
+        self.run(&["capture", "--yes"]);
+        assert_eq!(self.mode(".gitconfig"), 0o644);
+    }
+
+    /// Gets what the other machine pushed, makes the file private again, and shares that.
+    fn make_private_again(&self, contents: Option<&str>) {
+        self.ok(&["pull"]);
+        self.ok(&["apply", "--yes"]);
+        self.chmod(".gitconfig", 0o600);
+        if let Some(contents) = contents {
+            self.live(".gitconfig", contents);
+        }
+        self.ok(&["capture", "--yes"]);
+        self.ok(&["push", "--yes"]);
+    }
+}
+
+/// A file whose first, fifth and ninth lines are far enough apart for git to merge.
+fn lines(first: &str, fifth: &str, ninth: &str) -> String {
+    format!("{first}\n2\n3\n4\n{fifth}\n6\n7\n8\n{ninth}\n")
+}
+
+/// mini and laptop in sync, with a private `~/.gitconfig` and an ordinary `~/.zshrc`.
+fn private_on_both(world: &World) -> (Machine<'_>, Machine<'_>) {
+    let mini = world.machine("mini");
+    mini.live(".gitconfig", &lines("one", "five", "nine"))
+        .live(".zshrc", "export A=1\n")
+        .chmod(".gitconfig", 0o600);
+    mini.publish();
+    let laptop = world.machine("laptop");
+    laptop.ok(&["clone", world.hub_url(), "--machine", "laptop"]);
+    laptop.ok(&["apply", "--yes"]);
+    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+    assert!(mini.manifest().contains(PRIVATE));
+    (mini, laptop)
+}
+
+#[test]
+fn a_permission_tightened_elsewhere_survives_one_loosened_by_hand_before_it() {
+    let world = World::new();
+    let (mini, laptop) = private_on_both(&world);
+    laptop.loosen_by_hand();
+    laptop.ok(&["push", "--yes"]);
+    mini.make_private_again(None);
+
+    laptop.live(".gitconfig", "laptop's newer\n");
+    laptop.ok(&["pull"]);
+
+    assert_eq!(laptop.says(), "changed here and in the data repo");
+    laptop.ok(&["capture", "--yes"]);
+    assert!(laptop.manifest().contains(PRIVATE));
+}
+
+#[test]
+fn a_permission_tightened_here_survives_one_loosened_by_hand_before_it() {
+    let world = World::new();
+    let (_mini, laptop) = private_on_both(&world);
+    laptop.loosen_by_hand();
+
+    laptop.chmod(".gitconfig", 0o600);
+
+    assert_eq!(laptop.says(), "mode changed here");
+    laptop.ok(&["apply", "--yes"]);
+    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+}
+
+#[test]
+fn a_change_after_a_permission_changed_by_hand_is_no_conflict() {
+    let world = World::new();
+    let (_mini, laptop) = private_on_both(&world);
+    laptop.loosen_by_hand();
+
+    laptop.chmod(".gitconfig", 0o640);
+    assert_eq!(laptop.says(), "mode changed here");
+    laptop.live(".gitconfig", "newer\n");
+    assert_eq!(laptop.says(), "changed here");
+    fs::remove_file(laptop.env.home.join(".gitconfig")).unwrap();
+    assert_eq!(laptop.says(), "deleted here");
+}
+
+#[test]
+fn a_merge_keeps_a_permission_tightened_elsewhere_after_one_loosened_by_hand() {
+    let world = World::new();
+    let (mini, laptop) = private_on_both(&world);
+    laptop.loosen_by_hand();
+    laptop.ok(&["push", "--yes"]);
+    mini.make_private_again(Some(&lines("one, mini's", "five", "nine, laptop's")));
+    laptop.live(
+        ".gitconfig",
+        &lines("one", "five, laptop's", "nine, laptop's"),
+    );
+    laptop.ok(&["pull"]);
+
+    laptop.ok(&["apply", "--merge", ".gitconfig", "--yes"]);
+
+    assert_eq!(
+        laptop.read_live(".gitconfig"),
+        Some(lines("one, mini's", "five, laptop's", "nine, laptop's"))
+    );
+    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+    assert!(laptop.manifest().contains(PRIVATE));
+}
+
+// Nothing dotlens runs sees this pull, so nothing can catch up with it first.
+#[test]
+fn a_permission_tightened_elsewhere_comes_with_a_git_pull_by_hand_too() {
+    let world = World::new();
+    let (mini, laptop) = private_on_both(&world);
+    laptop.loosen_by_hand();
+    laptop.ok(&["push", "--yes"]);
+    mini.make_private_again(None);
+
+    laptop.git(&["pull", "-q"]);
+
+    assert_eq!(laptop.says(), "mode changed in the data repo");
+    laptop.ok(&["capture", "--yes"]);
+    assert!(laptop.manifest().contains(PRIVATE));
+    laptop.ok(&["apply", "--yes"]);
+    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+}
+
+#[test]
+fn a_permission_changed_by_hand_then_discarded_then_changed_again_is_only_this_machines() {
+    let world = World::new();
+    let (_mini, laptop) = private_on_both(&world);
+    laptop
+        .chmod(".gitconfig", 0o644)
+        .live(".gitconfig", "newer\n")
+        .edit_manifest(PRIVATE, "");
+    laptop.run(&["capture", "--yes"]);
+    laptop.git(&["checkout", "-q", "dotlens.toml"]);
+
+    assert_eq!(laptop.says(), "changed here");
+    laptop.chmod(".gitconfig", 0o640);
+    assert_eq!(laptop.says(), "changed here");
+    laptop.chmod(".gitconfig", 0o600);
+    laptop.ok(&["capture", "--yes"]);
+    assert_eq!(laptop.says(), "in sync");
+    assert!(laptop.manifest().contains(PRIVATE));
+}
+
+const LEFT_OUT: &str = "Left out:\n  ~/.gitconfig: its permission in dotlens.toml isn't committed; commit it or discard it first\n";
+
+/// Both machines edited `~/.gitconfig` and `~/.zshrc`, and laptop pulled.
+fn both_edited(mini: &Machine, laptop: &Machine) {
+    mini.live(".gitconfig", &lines("one, mini's", "five", "nine"))
+        .live(".zshrc", &lines("one, mini's", "five", "nine"));
+    mini.ok(&["capture", "--yes"]);
+    mini.ok(&["push", "--yes"]);
+    laptop
+        .live(".gitconfig", &lines("one", "five", "nine, laptop's"))
+        .live(".zshrc", &lines("one", "five", "nine, laptop's"));
+    laptop.ok(&["pull"]);
+}
+
+/// mini and laptop in sync, laptop's edit to the private file's line in the manifest waiting.
+fn edited_by_hand(world: &World) -> (Machine<'_>, Machine<'_>) {
+    let (mini, laptop) = private_on_both(world);
+    mini.live(".zshrc", &lines("one", "five", "nine"));
+    mini.ok(&["capture", "--yes"]);
+    mini.ok(&["push", "--yes"]);
+    laptop.ok(&["pull"]);
+    laptop.ok(&["apply", "--yes"]);
+    (mini, laptop)
+}
+
+#[test]
+fn a_capture_leaves_out_a_file_whose_permission_isnt_committed_and_takes_the_rest() {
+    let world = World::new();
+    let (_mini, laptop) = edited_by_hand(&world);
+    laptop
+        .edit_manifest(PRIVATE, "")
+        .chmod(".gitconfig", 0o644)
+        .live(".gitconfig", "newer\n")
+        .live(".zshrc", "newer\n");
+
+    let status = laptop.ok(&["status"]);
+    let out = laptop.ok(&["capture", "--yes"]);
+    let named = laptop.ok(&["capture", "--yes", ".gitconfig"]);
+
+    assert!(
+        status.contains("\nCan't capture or apply yet:\n  ~/.gitconfig: its permission in dotlens.toml isn't committed; commit it or discard it first\n"),
+        "{status}"
+    );
+    assert!(out.contains(LEFT_OUT), "{out}");
+    assert!(out.ends_with("Captured 1 file.\n"), "{out}");
+    assert_eq!(
+        laptop.git(&["show", "--name-only", "--format=", "HEAD"]),
+        "base/.zshrc\n"
+    );
+    assert!(named.contains(LEFT_OUT), "{named}");
+    assert!(named.ends_with("\nNothing to capture.\n"), "{named}");
+}
+
+#[test]
+fn an_apply_leaves_out_a_file_whose_permission_isnt_committed_and_writes_the_rest() {
+    let world = World::new();
+    let (mini, laptop) = edited_by_hand(&world);
+    mini.live(".gitconfig", "newer\n").live(".zshrc", "newer\n");
+    mini.ok(&["capture", "--yes"]);
+    mini.ok(&["push", "--yes"]);
+    laptop.ok(&["pull"]);
+    laptop.edit_manifest(PRIVATE, "");
+
+    let out = laptop.ok(&["apply", "--yes"]);
+    let named = laptop.ok(&["apply", "--yes", ".gitconfig"]);
+
+    assert!(out.contains(LEFT_OUT), "{out}");
+    assert!(out.contains("Applied 1 file."), "{out}");
+    assert_eq!(laptop.read_live(".zshrc").as_deref(), Some("newer\n"));
+    assert!(named.contains(LEFT_OUT), "{named}");
+    assert!(named.ends_with("\nNothing to apply.\n"), "{named}");
+    assert_ne!(laptop.read_live(".gitconfig").as_deref(), Some("newer\n"));
+    assert_eq!(laptop.mode(".gitconfig"), 0o600);
+}
+
+#[test]
+fn settling_a_conflict_leaves_out_a_file_whose_permission_isnt_committed() {
+    for (flag, command, done) in [
+        ("--keep-live", "capture", "Captured 1 file."),
+        ("--take-snapshot", "apply", "Applied 1 file."),
+        ("--merge", "apply", "Merged and captured 1 file."),
+    ] {
+        let world = World::new();
+        let (mini, laptop) = edited_by_hand(&world);
+        both_edited(&mini, &laptop);
+        laptop.edit_manifest(PRIVATE, "");
+        let before = laptop.read_live(".gitconfig");
+
+        let out = laptop.ok(&[command, "--yes", flag, ".gitconfig", flag, ".zshrc"]);
+
+        assert!(out.contains(LEFT_OUT), "{flag}: {out}");
+        assert!(out.contains(done), "{flag}: {out}");
+        assert_eq!(laptop.read_live(".gitconfig"), before, "{flag}");
+        assert_eq!(laptop.mode(".gitconfig"), 0o600, "{flag}");
+
+        // Committed, it goes through.
+        laptop.git(&["commit", "-qam", "By hand"]);
+        let out = laptop.ok(&[command, "--yes", flag, ".gitconfig"]);
+        assert!(out.contains(done), "{flag}, committed: {out}");
+    }
+}

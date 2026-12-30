@@ -197,7 +197,9 @@ machine picks the profiles it uses: `base` everywhere, `work` on the work laptop
   work/.config/git/profile
 ```
 
-**`dotlens.toml`** lists what's tracked. You can edit it by hand, and dotlens keeps your comments.
+**`dotlens.toml`** lists what's tracked. You can edit it by hand, and dotlens keeps your comments. If you
+change a file's permission there, under `[modes]`, commit it: until you do, `capture` and `apply` leave
+that file out.
 
 ```toml
 version = 1

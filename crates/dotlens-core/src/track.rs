@@ -387,6 +387,8 @@ impl Context {
         if track.whole && same_lists && items.is_empty() && !left_out {
             return Err(Error::AlreadyTracked(track.path.clone()));
         }
+        // The change starts from what the file says now, as in [`Context::plan_capture_on`].
+        self.check_repo_ready(&[MANIFEST_FILE])?;
         let manifest = manifest_diff(&self.repo, &self.track_text(&change, items)?)?;
         Ok(TrackPlan {
             head,
@@ -471,6 +473,7 @@ impl Context {
             untracks: untracked,
             ignored,
             keep_links: tracks.iter().any(|track| track.keep_links),
+            modes: self.uncommitted_modes(),
         };
         let plan = after.plan_capture_on(&status, &all, &[], base)?;
         let view = CaptureView::new(&after, &plan, &status)?;
@@ -648,6 +651,7 @@ impl Context {
             untracks: Vec::new(),
             ignored: Vec::new(),
             keep_links: track.keep_links,
+            modes: self.uncommitted_modes(),
         };
         let plan = after.plan_capture_on(&status, &picks, &[], base)?;
         let view = CaptureView::new(&after, &plan, &status)?;
@@ -1355,6 +1359,7 @@ impl Context {
             removed_paths,
             ..
         } = self.untrack_change(&text, path)?;
+        self.check_repo_ready(&[MANIFEST_FILE])?;
         let manifest = manifest_diff(&self.repo, &text)?;
         Ok(UntrackPlan {
             head,

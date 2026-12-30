@@ -38,7 +38,7 @@ pub use capture::{
     Warning,
 };
 pub use compare::{Action, Base, FileState, State, classify};
-pub use context::{Context, FileStatus, Status};
+pub use context::{Context, FileStatus, Status, UncommittedMode, UncommittedModes};
 pub use diff::{BaseKind, ConflictDiff, Direction, FileDiff, Hunk, Line, LineKind, Side};
 pub use env::{Clock, Env, FixedClock, SystemClock};
 pub use error::{Error, Problem, Result};

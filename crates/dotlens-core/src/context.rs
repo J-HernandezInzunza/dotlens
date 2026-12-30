@@ -1,7 +1,7 @@
 //! Everything one dotlens run works from: this machine's config, the data repo's manifest, and
 //! the sync state, loaded and checked together. `status` is the main screen's data.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -62,6 +62,42 @@ pub struct Status {
     pub files: Vec<FileStatus>,
     /// Paths either side couldn't read; they're missing from `files`.
     pub issues: Vec<Issue>,
+}
+
+/// Why a command leaves a file alone over its permission in the manifest. Recorded as synced, it
+/// would be wrong as soon as the edit is committed, or discarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum UncommittedMode {
+    /// Its own line in `[modes]` was added, changed or removed by hand.
+    #[error("its permission in dotlens.toml isn't committed; commit it or discard it first")]
+    Edited,
+    /// The last commit's manifest can't be read, so no permission is known to be committed.
+    #[error(
+        "the last commit in the data repo has no dotlens.toml that can be read, so its permission can't be checked; commit one that works first"
+    )]
+    Unreadable,
+}
+
+/// The files a command leaves alone; see [`Context::uncommitted_modes`].
+#[derive(Debug, Clone)]
+pub enum UncommittedModes {
+    /// By repo path.
+    Edited(BTreeSet<String>),
+    /// Every file: [`UncommittedMode::Unreadable`].
+    Unreadable,
+}
+
+impl UncommittedModes {
+    /// Why the file at `repo_path` is left alone; `None` when it isn't.
+    pub fn why(&self, repo_path: &str) -> Option<UncommittedMode> {
+        match self {
+            UncommittedModes::Edited(files) => {
+                files.contains(repo_path).then_some(UncommittedMode::Edited)
+            }
+            UncommittedModes::Unreadable => Some(UncommittedMode::Unreadable),
+        }
+    }
 }
 
 impl Context {
@@ -355,6 +391,48 @@ impl Context {
             return Err(Error::RepoDirty(dirty));
         }
         Ok(())
+    }
+
+    /// The files whose line in `[modes]` was added, changed or removed since the last commit, in
+    /// `dotlens.toml` as it is now or as this context read it. Capturing or writing one would
+    /// record a permission that a later commit, or discarding the edit, makes wrong. Nothing else
+    /// in the manifest counts.
+    pub fn uncommitted_modes(&self) -> UncommittedModes {
+        let Ok(committed) = Manifest::committed(&self.env, &self.repo) else {
+            return UncommittedModes::Unreadable;
+        };
+        // One that can't be read says nothing about a file, and stops the command elsewhere.
+        let now = Manifest::load(&self.repo).unwrap_or_else(|_| self.manifest.clone());
+        let mut files = BTreeSet::new();
+        for modes in [&now.modes, &self.manifest.modes] {
+            let paths = modes.keys().chain(committed.modes.keys());
+            let changed = paths.filter(|path| modes.get(*path) != committed.modes.get(*path));
+            files.extend(changed.cloned());
+        }
+        UncommittedModes::Edited(files)
+    }
+
+    /// Refuses, before anything is written, files that [`Context::uncommitted_modes`] names. A
+    /// plan leaves them out already; this is for an edit made since.
+    pub(crate) fn check_modes_committed<'a>(
+        &self,
+        files: impl Iterator<Item = (&'a HomePath, &'a str)>,
+    ) -> Result<()> {
+        let mut files = files.peekable();
+        if files.peek().is_none() {
+            return Ok(());
+        }
+        let modes = self.uncommitted_modes();
+        let blocked: Vec<_> = files
+            .filter_map(|(path, repo_path)| Some((path.to_string(), modes.why(repo_path)?)))
+            .collect();
+        match blocked.first() {
+            None => Ok(()),
+            Some(&(_, why)) => Err(Error::UncommittedMode {
+                paths: blocked.into_iter().map(|(path, _)| path).collect(),
+                why,
+            }),
+        }
     }
 
     /// This machine's context with `home` in place of the real one, for planning.
@@ -1062,6 +1140,20 @@ target = "~/.gitconfig"
     const TWO: &str = "version = 1\n[profiles.base]\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.zshrc\"\n[[entry]]\nprofile = \"base\"\ntarget = \"~/.config/app\"\n";
     const APP_A: &str = "base/.config/app/a";
 
+    /// What a plan left out, as the error an apply gives for the same file.
+    fn left_out(left_out: &[crate::LeftOut]) -> Result<()> {
+        let [one] = left_out else {
+            panic!("{left_out:?}")
+        };
+        let crate::LeftOutReason::Mode { why } = one.reason else {
+            panic!("{one:?}")
+        };
+        Err(Error::UncommittedMode {
+            paths: vec!["left out of the plan".into()],
+            why,
+        })
+    }
+
     /// Runs `command` on `a` (or tracks another file), with `between` called between its plan
     /// and its apply.
     fn run_on_a(f: &Fixture, command: &str, between: &dyn Fn()) -> Result<()> {
@@ -1074,13 +1166,38 @@ target = "~/.gitconfig"
             }]
         };
         match command {
-            "capture" => {
-                let plan = ctx.plan_capture(&pick(Action::Capture))?;
+            "capture" | "capture a new file" | "capture a deletion" | "keep live" => {
+                let action = match command {
+                    "capture" => Action::Capture,
+                    "capture a new file" => Action::Track,
+                    // Deleted here, and its mode changed in the data repo: a conflict to settle.
+                    "capture a deletion" => {
+                        let status = ctx.status()?;
+                        let a = status.files.iter().find(|file| file.repo_path == APP_A);
+                        match a.unwrap().state {
+                            State::DeletedHere => Action::CaptureDeletion,
+                            _ => Action::KeepLive,
+                        }
+                    }
+                    _ => Action::KeepLive,
+                };
+                let plan = ctx.plan_capture(&pick(action))?;
+                if plan.items().is_empty() {
+                    return left_out(plan.left_out());
+                }
                 between();
                 ctx.apply_capture(plan).map(|_| ())
             }
-            "apply" => {
-                let plan = ctx.plan_restore(&pick(Action::Restore))?;
+            "apply" | "take snapshot" | "delete here" => {
+                let action = match command {
+                    "apply" => Action::Restore,
+                    "take snapshot" => Action::TakeSnapshot,
+                    _ => Action::DeleteHere,
+                };
+                let plan = ctx.plan_restore(&pick(action))?;
+                if plan.items().is_empty() {
+                    return left_out(plan.left_out());
+                }
                 between();
                 ctx.apply_restore(plan).map(|_| ())
             }
@@ -1106,6 +1223,10 @@ target = "~/.gitconfig"
         f.snapshot("base/.zshrc", "x\n")
             .base("base/.zshrc", Some("x\n"));
         let old = "one\ntwo\nthree\n";
+        if command == "capture a new file" {
+            f.live(".config/app/a", old);
+            return f;
+        }
         f.live(".config/app/a", old)
             .snapshot(APP_A, old)
             .base(APP_A, Some(old));
@@ -1113,6 +1234,18 @@ target = "~/.gitconfig"
         let mut ctx = Context::load(f.env.clone()).unwrap();
         let txn = ctx.begin(None).unwrap();
         ctx.finish(txn).unwrap();
+        match command {
+            "capture a deletion" => {
+                fs::remove_file(f.env.home.join(".config/app/a")).unwrap();
+                return f;
+            }
+            "delete here" => {
+                git(&f.repo, &["rm", "-q", APP_A]);
+                git(&f.repo, &["commit", "-qm", "gone"]);
+                return f;
+            }
+            _ => {}
+        }
         if command != "apply" {
             f.live(".config/app/a", "ONE\ntwo\nthree\n");
         }
@@ -1155,6 +1288,193 @@ target = "~/.gitconfig"
         let others = ["capture", "apply", "merge"];
         let after = others.map(|command| zshrc_after(command, true));
         assert_eq!(after, others.map(|command| (command, here)));
+    }
+
+    /// The commands that capture or write `a` themselves.
+    const OWN: [&str; 8] = [
+        "capture",
+        "capture a new file",
+        "capture a deletion",
+        "keep live",
+        "apply",
+        "take snapshot",
+        "delete here",
+        "merge",
+    ];
+
+    /// `a`'s mode in `dotlens.toml`, or no line for it, saved but not committed.
+    fn set_mode(f: &Fixture, mode: Option<u32>) {
+        let line = mode.map(|mode| format!("[modes]\n\"{APP_A}\" = \"{mode:04o}\"\n"));
+        let manifest = format!("{TWO}{}", line.unwrap_or_default());
+        f.snapshot_uncommitted("dotlens.toml", &manifest);
+    }
+
+    /// `a` last synced with `mode`.
+    fn base_mode(f: &Fixture, mode: u32) {
+        let mut ctx = Context::load(f.env.clone()).unwrap();
+        let mut txn = ctx.begin(None).unwrap();
+        if let Some(record) = txn.state.entries.get_mut(APP_A)
+            && let Some(FileState::File { mode: synced, .. }) = &mut record.state
+        {
+            *synced = Mode::from_bits(mode);
+        }
+        ctx.finish(txn).unwrap();
+    }
+
+    /// `a` here with its mode, the data repo's HEAD, and what's recorded for `a`.
+    fn a_as_it_is(f: &Fixture) -> (Option<FileState>, String, Option<crate::Record>) {
+        let ctx = Context::load(f.env.clone()).unwrap();
+        (
+            read_live(&f.env.home.join(".config/app/a"))
+                .unwrap()
+                .state(),
+            ctx.head().unwrap(),
+            ctx.state.entries.get(APP_A).cloned(),
+        )
+    }
+
+    fn edited(ran: &Result<()>) -> bool {
+        let why = UncommittedMode::Edited;
+        matches!(ran, Err(Error::UncommittedMode { why: said, .. }) if *said == why)
+    }
+
+    /// A mode added, changed and removed by hand: what's committed, and the edit.
+    const HAND_EDITS: [(Option<u32>, Option<u32>); 3] = [
+        (None, Some(0o600)),
+        (Some(0o600), Some(0o640)),
+        (Some(0o600), None),
+    ];
+
+    #[test]
+    fn no_command_touches_a_file_whose_own_mode_isnt_committed() {
+        for (committed, by_hand) in HAND_EDITS {
+            for command in OWN {
+                let f = ready_for(command);
+                if let Some(mode) = committed {
+                    set_mode(&f, committed);
+                    git(&f.repo, &["commit", "-qam", "mode"]);
+                    base_mode(&f, mode);
+                    let here = f.env.home.join(".config/app/a");
+                    if here.exists() {
+                        chmod(&here, mode);
+                    }
+                }
+                // Capture isn't offered while the two modes differ: changed on both sides.
+                if command == "capture" {
+                    let mode = by_hand.unwrap_or(0o644);
+                    chmod(&f.env.home.join(".config/app/a"), mode);
+                }
+                let before = a_as_it_is(&f);
+                let what = format!("{command}, {committed:?} to {by_hand:?}");
+
+                // Before the plan, which leaves it out.
+                set_mode(&f, by_hand);
+                let ran = run_on_a(&f, command, &|| panic!("planned: {what}"));
+                assert!(edited(&ran), "{what}: {ran:?}");
+                assert_eq!(a_as_it_is(&f), before, "{what}");
+
+                // Between the plan and the apply.
+                git(&f.repo, &["checkout", "-q", "dotlens.toml"]);
+                let ran = run_on_a(&f, command, &|| set_mode(&f, by_hand));
+                assert!(edited(&ran), "{what}, after the plan: {ran:?}");
+                assert_eq!(a_as_it_is(&f), before, "{what}, after the plan");
+                assert!(
+                    Context::load(f.env.clone())
+                        .unwrap()
+                        .backups()
+                        .unwrap()
+                        .is_empty()
+                );
+
+                // Discarded, nothing is in the way.
+                git(&f.repo, &["checkout", "-q", "dotlens.toml"]);
+                run_on_a(&f, command, &|| ()).unwrap();
+            }
+        }
+    }
+
+    // An open view read the edit, which was discarded before it planned.
+    #[test]
+    fn a_mode_read_before_it_was_discarded_doesnt_count_either() {
+        let f = ready_for("take snapshot");
+        set_mode(&f, Some(0o600));
+        let ctx = Context::load(f.env.clone()).unwrap();
+        git(&f.repo, &["checkout", "-q", "dotlens.toml"]);
+
+        let plan = ctx
+            .plan_restore(&[crate::Pick {
+                repo_path: APP_A.into(),
+                action: crate::Action::TakeSnapshot,
+            }])
+            .unwrap();
+
+        assert_eq!(plan.items(), []);
+        assert!(edited(&left_out(plan.left_out())));
+    }
+
+    #[test]
+    fn a_file_carries_on_beside_any_other_edit_to_the_manifest() {
+        for command in OWN {
+            let f = ready_for(command);
+            let edit = "# mine\n[limits]\nmax_file_kib = 9\n[modes]\n\"base/.zshrc\" = \"0600\"\n";
+            f.snapshot_uncommitted("dotlens.toml", &format!("{TWO}{edit}"));
+
+            run_on_a(&f, command, &|| ()).unwrap();
+
+            let ctx = Context::load(f.env.clone()).unwrap();
+            let live = read_live(&f.env.home.join(".config/app/a")).unwrap();
+            let recorded = ctx.state.entries[APP_A].state.clone();
+            assert_eq!(recorded, live.state(), "{command}");
+        }
+    }
+
+    #[test]
+    fn no_command_touches_a_file_while_the_committed_manifest_cant_be_read() {
+        for command in OWN {
+            let f = ready_for(command);
+            let broken = format!("{TWO}[modes]\n\"{APP_A}\" = \"rw\"\n");
+            f.snapshot_uncommitted("dotlens.toml", &broken);
+            git(&f.repo, &["commit", "-qam", "broken"]);
+            set_mode(&f, Some(0o600));
+            if command == "capture" {
+                chmod(&f.env.home.join(".config/app/a"), 0o600);
+            }
+            let before = a_as_it_is(&f);
+
+            let ran = run_on_a(&f, command, &|| ());
+
+            let why = UncommittedMode::Unreadable;
+            assert!(
+                matches!(&ran, Err(Error::UncommittedMode { why: said, .. }) if *said == why),
+                "{command}: {ran:?}"
+            );
+            assert_eq!(a_as_it_is(&f), before, "{command}");
+        }
+    }
+
+    // Planned with a hand edit, a track or an untrack would commit it after it was discarded.
+    #[test]
+    fn a_change_to_the_manifest_isnt_planned_on_top_of_a_hand_edit() {
+        let f = ready_for("capture");
+        set_mode(&f, Some(0o600));
+        let ctx = Context::load(f.env.clone()).unwrap();
+        let home = |path: &str| HomePath::try_from(path.to_string()).unwrap();
+        let (vimrc, zshrc) = (home("~/.vimrc"), home("~/.zshrc"));
+        let track = crate::Track::new(vimrc.clone(), ctx.profile_for(&vimrc));
+
+        for planned in [
+            ctx.plan_track(&vimrc, &ctx.profile_for(&vimrc)).map(|_| ()),
+            ctx.plan_untrack(&zshrc).map(|_| ()),
+            ctx.plan_choices(&[track], &[], &[], &[]).map(|_| ()),
+            ctx.plan_choices(&[], &[], &[], &[zshrc]).map(|_| ()),
+            ctx.plan_capture_and_ignore(&[], &[home("~/.config/app/a")])
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(&planned, Err(Error::RepoDirty(paths)) if paths == &["dotlens.toml"]),
+                "{planned:?}"
+            );
+        }
     }
 
     #[test]
