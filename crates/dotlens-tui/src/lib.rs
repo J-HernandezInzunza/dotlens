@@ -300,7 +300,7 @@ fn load(ctx: &Context) -> Result<Data, dotlens_core::Error> {
     let tracked = overview
         .rows()
         .into_iter()
-        .filter(|row| !app::came_along(row))
+        .filter(|row| !app::left_to_choose(row))
         .cloned()
         .collect();
     Ok(Data {

@@ -1,0 +1,11 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: "said(&mini,\n&[&[\"profile\", \"remove\", \"empty\", \"--yes\"],\n&[\"profile\", \"remove\", \"personal\", \"--yes\"],])"
+---
+$ dotlens profile remove empty --yes
+Profile empty tracks nothing.
+
+Removed profile empty. A machine that still uses it needs another: `dotlens profile use <name>`
+
+$ dotlens profile remove personal --yes
+error: this machine uses profile `personal`; switch to another one first, with `dotlens profile use <name>`

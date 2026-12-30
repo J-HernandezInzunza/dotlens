@@ -1,0 +1,6 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: copied.out
+---
+Copy personal's files into laptop (~/.zshrc, ~/.gitconfig)? Otherwise it starts empty. [y/N] Added profile laptop, a copy of personal (~/.zshrc, ~/.gitconfig).
+This machine still uses personal. Switch first, then make the changes for laptop: `dotlens profile use laptop`

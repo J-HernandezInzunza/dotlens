@@ -18,7 +18,7 @@ Write onto this machine, after a backup:
     +b = 2
 
 Not part of this apply:
-  1 file changed on both sides (see `dotlens status`)
+  1 file waiting for your choice (see `dotlens status`)
   3 files to capture (`dotlens capture`)
 
 Applied 2 files and deleted 1. Backup 20251206T054640Z; put it back with `dotlens undo`.

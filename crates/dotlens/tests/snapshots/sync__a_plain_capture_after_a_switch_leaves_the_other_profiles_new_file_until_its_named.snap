@@ -1,0 +1,9 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: left
+---
+
+Not part of this capture:
+  1 new file that personal has too: ~/.claude/settings.json (name each file, or run on a terminal to choose)
+
+Nothing to capture.

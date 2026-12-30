@@ -1,0 +1,17 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: "phone.ok(&[\"status\"])"
+---
+Data repo ~/dotfiles · machine phone · profile personal
+
+Differs from the data repo; choose for each:
+  ~/.gitconfig  can't tell which is newer
+  Keep this machine's:  dotlens capture --keep-live <path>  (for every machine that uses personal)
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>
+
+Changed on both sides; choose for each:
+  ~/.zshrc  changed here and on mini
+  Keep this machine's:  dotlens capture --keep-live <path>  (for every machine that uses personal)
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>

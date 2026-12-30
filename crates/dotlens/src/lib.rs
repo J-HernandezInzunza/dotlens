@@ -3,6 +3,7 @@
 
 mod args;
 mod capture;
+mod profile;
 mod render;
 mod restore;
 mod rules;
@@ -44,9 +45,9 @@ pub enum Command {
         /// This machine's name in commits (default: its host name)
         #[arg(long)]
         machine: Option<String>,
-        /// The first profile's name
-        #[arg(long, default_value = "base")]
-        profile: String,
+        /// The first profile's name (default: ask, or `base` without a terminal or with --yes)
+        #[arg(long)]
+        profile: Option<String>,
         /// Track every suggested file and app folder found here without asking
         #[arg(long, short)]
         yes: bool,
@@ -60,9 +61,9 @@ pub enum Command {
         /// This machine's name in commits (default: its host name)
         #[arg(long)]
         machine: Option<String>,
-        /// A profile this machine uses; repeat for several (default: ask, or the only one)
+        /// The profile this machine uses (default: ask, or the only one)
         #[arg(long)]
-        profile: Vec<String>,
+        profile: Option<String>,
     },
     /// Show what changed here, on other machines, or on both since the last sync
     Status {
@@ -73,7 +74,7 @@ pub enum Command {
     /// Start tracking a file or folder; on a tracked folder, review a newer recipe
     Track {
         path: String,
-        /// The profile to keep it in; needed when this machine uses more than one
+        /// The profile to keep it in; only matters when this machine's config lists several
         #[arg(long)]
         profile: Option<String>,
         /// Take all of a folder: not only its recipe's files, or the rest of one that's partly
@@ -104,7 +105,8 @@ pub enum Command {
         /// Only these files or folders (default: everything changed here)
         paths: Vec<String>,
         /// For a file changed, deleted or new elsewhere, or changed on both sides: keep this
-        /// machine's version (a file new elsewhere leaves the data repo)
+        /// machine's version, for every machine that uses the profile (a file new elsewhere
+        /// leaves the data repo)
         #[arg(long, value_name = "PATH")]
         keep_live: Vec<String>,
         /// Capture without asking
@@ -139,6 +141,11 @@ pub enum Command {
         #[arg(long)]
         rebase: bool,
     },
+    /// List the profiles, switch this machine to another, or add and remove them
+    Profile {
+        #[command(subcommand)]
+        change: Option<ProfileCommand>,
+    },
     /// Show what dotlens always leaves out, and the recipes; with a name, one recipe
     Rules {
         /// A recipe's name, such as `pi`
@@ -160,6 +167,34 @@ pub enum Command {
         /// Its colors, over the machine config's `theme`
         #[arg(long, value_enum)]
         theme: Option<ThemeArg>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileCommand {
+    /// List the profiles, as `dotlens profile` alone does
+    List,
+    /// Switch this machine to a profile, after showing what changes; nothing in home does
+    Use {
+        name: String,
+        /// Switch without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Create a profile in the data repo; this machine doesn't switch to it
+    Add {
+        name: String,
+        /// Start it as a copy of the one this machine uses (default: ask, or empty without a
+        /// terminal)
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Remove a profile and its files from the data repo; no machine's own files change
+    Remove {
+        name: String,
+        /// Remove without asking
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -333,9 +368,15 @@ pub fn run(command: Command, env: Env, cwd: &Path, term: &mut Terminal) -> Resul
             MachineConfig::path(&env).display()
         )));
     }
+    if let Command::Profile { change } = command {
+        return profile::profile(env, term, change);
+    }
     let mut ctx = Context::load(env)?;
     match command {
-        Command::Init { .. } | Command::Clone { .. } | Command::Rules { .. } => {
+        Command::Init { .. }
+        | Command::Clone { .. }
+        | Command::Rules { .. }
+        | Command::Profile { .. } => {
             unreachable!("handled above")
         }
         Command::Push { yes } => sync::push(&ctx, term, yes),

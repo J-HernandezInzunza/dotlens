@@ -79,8 +79,7 @@ impl World {
         let laptop_env = world.env("laptop");
         let repo = laptop_env.home.join("dotfiles");
         clone_repo(&laptop_env, world.hub.to_str().unwrap(), &repo).unwrap();
-        let mut laptop =
-            set_up_machine(laptop_env, &repo, name("laptop"), vec![profile()]).unwrap();
+        let mut laptop = set_up_machine(laptop_env, &repo, name("laptop"), profile()).unwrap();
         restore_all(&mut laptop);
         (world, mini, laptop)
     }

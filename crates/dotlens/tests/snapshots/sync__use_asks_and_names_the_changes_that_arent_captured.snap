@@ -1,0 +1,17 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: no.out
+---
+Switching from personal to work.
+
+No longer synced here; the files stay as they are:
+  ~/.zshrc
+
+Not captured in personal:
+  ~/.gitconfig  changed here
+  ~/.zshrc      changed here
+To keep these in personal, capture them before you switch.
+
+After the switch, `dotlens status` asks you to choose for each: ~/.gitconfig
+
+Switch to work? Nothing in your home changes. [y/N] Nothing changed.

@@ -23,7 +23,8 @@ expression: "CaptureView::new(&ctx, &plan, &status).unwrap()"
           "kind": "changed_here",
           "mode_only": false
         },
-        "changed_by": null
+        "changed_by": null,
+        "also_in": null
       },
       "action": "capture",
       "deletes": false,
@@ -74,7 +75,8 @@ expression: "CaptureView::new(&ctx, &plan, &status).unwrap()"
         "state": {
           "kind": "untracked"
         },
-        "changed_by": null
+        "changed_by": null,
+        "also_in": null
       },
       "reason": {
         "kind": "secrets",

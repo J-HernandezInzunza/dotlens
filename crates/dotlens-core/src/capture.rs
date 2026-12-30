@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::commit::{Change, CommitStage};
 use crate::compare::{Action, FileState, State};
 use crate::content::{Content, read_live};
-use crate::context::{Context, Status, Txn};
+use crate::context::{Basis, Context, Status, Txn};
 use crate::fs_util;
 use crate::manifest::{MANIFEST_FILE, Manifest, edited_modes, with_modes};
 use crate::paths::{HomePath, Mode};
@@ -35,8 +35,7 @@ pub struct Pick {
 /// engine, so what's applied is what was scanned.
 #[derive(Debug, Clone)]
 pub struct CapturePlan {
-    /// The repo's HEAD when planned; apply refuses if it moved.
-    head: String,
+    basis: Basis,
     items: Vec<CaptureItem>,
     left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
@@ -192,7 +191,7 @@ impl Context {
     ) -> Result<CapturePlan> {
         let picked: Vec<&str> = picks.iter().map(|pick| pick.repo_path.as_str()).collect();
         self.check_repo_ready(&picked)?;
-        let head = self.head()?;
+        let basis = self.basis()?;
         let limit = self.capture_limit();
 
         let mut items = Vec::new();
@@ -310,7 +309,7 @@ impl Context {
         let adopt = adopts(status);
         let message = commit_message(base.subjects, &items, &planned, &self.config.machine);
         Ok(CapturePlan {
-            head,
+            basis,
             items,
             left_out,
             adopt,
@@ -333,7 +332,7 @@ impl Context {
         plan: CapturePlan,
         fault: &dyn Fn(CommitStage) -> Result<()>,
     ) -> Result<CaptureOutcome> {
-        let mut txn = self.begin(Some(&plan.head))?;
+        let mut txn = self.begin(Some(plan.basis.clone()))?;
 
         let mut contents = Vec::new();
         let mut moved = Vec::new();

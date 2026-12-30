@@ -1,8 +1,8 @@
 //! `dotlens status`: every tracked file grouped by what to do next, in words.
 
-use dotlens_core::{Context, Overview, RepoState, Row, git};
+use dotlens_core::{Context, Overview, RepoState, Row, State, git};
 
-use crate::render::{count, rows, state};
+use crate::render::{count, everywhere, rows, state};
 use crate::{CliError, Terminal};
 
 pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<(), CliError> {
@@ -12,9 +12,14 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     let out = &mut *term.out;
     writeln!(
         out,
-        "Data repo {} · machine {} · profiles {}",
+        "Data repo {} · machine {} · {} {}",
         String::from(config.repo.clone()),
         &*config.machine,
+        if profiles.len() == 1 {
+            "profile"
+        } else {
+            "profiles"
+        },
         profiles.join(", ")
     )?;
 
@@ -50,12 +55,36 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     let overview = Overview::new(ctx, &status);
     let rows_of = |rows: Vec<&Row>| -> Vec<(String, String)> {
         rows.iter()
-            .map(|row| (row.file.path.to_string(), state(&row.file)))
+            .map(|row| {
+                let note = match row.file.state {
+                    // Under a heading that says it differs.
+                    State::Conflict {
+                        first_sync: true,
+                        mode_only,
+                        ..
+                    } => match mode_only {
+                        true => "only its mode; can't tell which is newer".into(),
+                        false => "can't tell which is newer".into(),
+                    },
+                    _ => state(&row.file),
+                };
+                (row.file.path.to_string(), note)
+            })
             .collect()
     };
     let to_capture = rows_of(overview.capture.iter().collect());
     let to_restore = rows_of(overview.restore.iter().collect());
-    let to_choose = rows_of(overview.conflicts.iter().collect());
+    let first_sync = |row: &&Row| {
+        matches!(
+            row.file.state,
+            State::Conflict {
+                first_sync: true,
+                ..
+            }
+        )
+    };
+    let (differs, both_sides): (Vec<&Row>, Vec<&Row>) =
+        overview.conflicts.iter().partition(first_sync);
     let clean = &overview.in_sync;
 
     for (title, rows_) in [
@@ -70,15 +99,23 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
     if !to_restore.is_empty() {
         writeln!(
             out,
-            "  Or keep this machine's: dotlens capture --keep-live <path>"
+            "  Or keep this machine's version, for {}: dotlens capture --keep-live <path>",
+            everywhere(overview.restore.iter().map(|row| &row.file))
         )?;
     }
-    if !to_choose.is_empty() {
-        writeln!(out, "\nChanged on both sides; choose for each:")?;
-        rows(out, &to_choose)?;
+    for (title, group) in [
+        ("Differs from the data repo", differs),
+        ("Changed on both sides", both_sides),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
+        let whose = everywhere(group.iter().map(|row| &row.file));
+        writeln!(out, "\n{title}; choose for each:")?;
+        rows(out, &rows_of(group))?;
         writeln!(
             out,
-            "  Keep this machine's:  dotlens capture --keep-live <path>"
+            "  Keep this machine's:  dotlens capture --keep-live <path>  (for {whose})"
         )?;
         writeln!(
             out,
@@ -107,7 +144,7 @@ pub(crate) fn status(ctx: &Context, term: &mut Terminal, all: bool) -> Result<()
         )?;
     }
 
-    let pending = to_capture.len() + to_restore.len() + to_choose.len();
+    let pending = to_capture.len() + to_restore.len() + overview.conflicts.len();
     if pending == 0 && status.issues.is_empty() {
         writeln!(
             out,

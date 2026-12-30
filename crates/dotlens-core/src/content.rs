@@ -125,7 +125,7 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 /// Removes the folder at `path` and the folders in it, when they hold no files.
-fn clear_empty_folder(path: &Path) -> io::Result<()> {
+pub(crate) fn clear_empty_folder(path: &Path) -> io::Result<()> {
     if path.is_symlink() || !path.is_dir() {
         return Ok(());
     }

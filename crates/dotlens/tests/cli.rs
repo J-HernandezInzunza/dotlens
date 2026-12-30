@@ -674,8 +674,9 @@ fn capture_with_yes_skips_new_files_that_came_with_a_folder_on_a_terminal_too() 
     );
     assert!(!fx.repo.join("base/.pi/agent/themes/dawn.json").exists());
     assert!(
-        run.out
-            .contains("1 new file in tracked folders (name them, or leave out --yes to choose)"),
+        run.out.contains(
+            "1 new file in tracked folders (name each file, or leave out --yes to choose)"
+        ),
         "{}",
         run.out
     );

@@ -240,7 +240,8 @@ pub(crate) fn run_bytes(env: &Env, repo: &Path, args: &[&str]) -> Result<Vec<u8>
     run_bytes_with(env, repo, args, &[], &[])
 }
 
-fn run_bytes_with(
+/// [`run_input`] returning stdout's bytes as they are.
+pub(crate) fn run_bytes_with(
     env: &Env,
     repo: &Path,
     args: &[&str],
@@ -383,6 +384,16 @@ pub(crate) mod tests {
             export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com\n\
             exec git \"$@\"\n";
         write_script(&path, script);
+        path
+    }
+
+    /// A `git` for `Env::git` that fails when its arguments match `pattern`, one of the shell's.
+    pub(crate) fn git_failing_on(dir: &Path, pattern: &str) -> PathBuf {
+        let path = dir.join("failing-git");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in {pattern}) echo refused >&2; exit 1;; esac\nexec git \"$@\"\n"
+        );
+        write_script(&path, &script);
         path
     }
 

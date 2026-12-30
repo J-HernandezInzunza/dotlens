@@ -1584,21 +1584,26 @@ impl App {
         }
     }
 
-    /// Marks every row, or clears the marks when every row is marked already. New files that
-    /// only came with a folder aren't among them: those are chosen one by one.
+    /// Marks every row, or clears the marks when every row is marked already. New files that only
+    /// came with a folder, or that another profile has too, aren't among them: those are chosen
+    /// one by one.
     fn mark_all(&mut self) {
         if !self.marks() {
             return;
         }
         let i = self.focus.index();
-        let (all, came_along): (Vec<&Row>, Vec<&Row>) = self
+        let (all, by_hand): (Vec<&Row>, Vec<&Row>) = self
             .rows(self.focus)
             .iter()
-            .partition(|row| !came_along(row));
-        let left = came_along
+            .partition(|row| !left_to_choose(row));
+        let left = by_hand
             .iter()
-            .filter(|row| !self.marked[i].contains(&row.file.path))
+            .filter(|row| !self.marked[i].contains(&row.file.path));
+        let shared = left
+            .clone()
+            .filter(|row| row.file.also_in.is_some())
             .count();
+        let left = left.count();
         let all: BTreeSet<HomePath> = all.iter().map(|row| row.file.path.clone()).collect();
         if all.is_subset(&self.marked[i]) && !self.marked[i].is_empty() {
             self.marked[i].clear();
@@ -1607,11 +1612,17 @@ impl App {
         let chose = all.len();
         self.marked[i].extend(all);
         if left > 0 {
-            let those = if left == 1 {
-                "1 new file came with a folder: choose that one by itself.".to_string()
-            } else {
-                format!("{left} new files came with a folder: choose those one by one.")
+            let why = match (left, shared) {
+                (_, 0) => "came with a folder",
+                (1, _) => "is in another profile too",
+                (all, shared) if all == shared => "are in another profile too",
+                _ => "came with a folder or are in another profile too",
             };
+            let choose = match left {
+                1 => "choose that one by itself",
+                _ => "choose those one by one",
+            };
+            let those = format!("{} {why}: {choose}.", plans::count(left, "new file"));
             self.info(&match chose {
                 0 => those,
                 n => format!("Chose {}. {those}", plans::count(n, "file")),
@@ -2409,8 +2420,9 @@ fn grouped<'a>(
     lines
 }
 
-/// A new file that only came with its folder: a tool may have written it.
-pub(crate) fn came_along(row: &Row) -> bool {
+/// A new file that choosing all leaves for the person to choose: it only came with its folder, and
+/// a tool may have written it, or another profile has a copy, and it may belong only there.
+pub(crate) fn left_to_choose(row: &Row) -> bool {
     row.file.state == State::Untracked && row.capture.is_none()
 }
 

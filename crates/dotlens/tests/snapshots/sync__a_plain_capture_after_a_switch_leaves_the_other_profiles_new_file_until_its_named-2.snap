@@ -1,0 +1,9 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: skipped.out
+---
+New file ~/.claude/settings.json, which personal has too: [t]rack, [i]gnore or [s]kip? 
+Not part of this capture:
+  1 new file that personal has too: ~/.claude/settings.json (skipped)
+
+Nothing to capture.

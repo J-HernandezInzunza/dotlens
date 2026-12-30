@@ -1,13 +1,16 @@
 //! This machine's config, `<config dir>/config.toml`: which data repo, a display
 //! name, the profiles this machine uses, and its settings.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fs_util;
-use crate::manifest::{Entry, Manifest, nesting};
+use crate::fs_util::{self, FileWrite};
+use crate::manifest::{Entry, Manifest, edited_text, nesting};
 use crate::paths::{HomePath, ProfileName};
+use crate::state::StateLock;
 use crate::{Env, Error, Problem, Result};
 
 pub const MACHINE_CONFIG_FILE: &str = "config.toml";
@@ -144,10 +147,50 @@ impl MachineConfig {
         fs_util::write_atomic(&path, &text)
     }
 
+    /// Makes `name` the only one of `profiles` in the config file and changes nothing else: the
+    /// comments around it, the other keys and the file's permissions stay, and a link stays a link
+    /// to the changed file. `_lock` is the state lock, so a change made by another run isn't lost.
+    pub(crate) fn save_profile(env: &Env, _lock: &StateLock, name: &ProfileName) -> Result<()> {
+        let path = MachineConfig::path(env);
+        let text = edited_text(&path, &fs_util::read(&path)?, |doc| {
+            let profiles = doc.get_mut("profiles").and_then(|item| item.as_array_mut());
+            let profiles = profiles.ok_or("`profiles` isn't a list")?;
+            profiles.clear();
+            profiles.push(name.as_str());
+            profiles.set_trailing("");
+            profiles.set_trailing_comma(false);
+            Ok(())
+        })?;
+        let read_error = |source| Error::Read {
+            path: path.clone(),
+            source,
+        };
+        let real = fs::canonicalize(&path).map_err(read_error)?;
+        let mode = fs::metadata(&real).map_err(read_error)?.permissions();
+        let file = FileWrite {
+            path: real,
+            contents: text.as_bytes(),
+            mode: Some(mode.mode() & 0o777),
+        };
+        fs_util::write_all_atomic(&[file], &mut || Ok(()))
+    }
+
     /// Checks the chosen profiles against the manifest: each must exist, and no two may hold the
     /// same target or one inside the other, so which version a machine gets is never
     /// ambiguous. Every clash is named.
     pub fn check_profiles(&self, manifest: &Manifest, env: &Env) -> Result<()> {
+        let problems = self.profile_problems(manifest);
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::InvalidMachineConfig {
+                path: MachineConfig::path(env),
+                problems,
+            })
+        }
+    }
+
+    pub(crate) fn profile_problems(&self, manifest: &Manifest) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (i, profile) in self.profiles.iter().enumerate() {
             if self.profiles[..i].contains(profile) {
@@ -180,22 +223,13 @@ impl MachineConfig {
                 }
             }
         }
-
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::InvalidMachineConfig {
-                path: MachineConfig::path(env),
-                problems,
-            })
-        }
+        problems
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::fs;
 
     use tempfile::TempDir;
 

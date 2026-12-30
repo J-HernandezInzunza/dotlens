@@ -1,0 +1,35 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: switched.out
+---
+Switching from work to personal.
+
+Not captured in work:
+  ~/.config/app/edited  changed here
+To keep these in work, capture them before you switch.
+
+Left from work; personal doesn't have it: ~/.config/app/left
+
+After the switch, `dotlens status` asks you to choose for each: ~/.config/app/edited
+
+Then `dotlens apply` replaces ~/.config/app/other and adds ~/.config/app/folder/inside, ~/.config/app/new and deletes ~/.config/app/folder.
+
+Switch to personal? Nothing in your home changes. [y/N] This machine now uses personal.
+
+Data repo ~/dotfiles · machine mini · profile personal
+
+To capture, with `dotlens capture`:
+  ~/.config/app/left  new here; work has it too
+
+To apply, with `dotlens apply`:
+  ~/.config/app/folder         deleted in the data repo
+  ~/.config/app/folder/inside  not on this machine yet
+  ~/.config/app/new            not on this machine yet
+  ~/.config/app/other          changed in the data repo
+  Or keep this machine's version, for every machine that uses personal: dotlens capture --keep-live <path>
+
+Differs from the data repo; choose for each:
+  ~/.config/app/edited  can't tell which is newer
+  Keep this machine's:  dotlens capture --keep-live <path>  (for every machine that uses personal)
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>

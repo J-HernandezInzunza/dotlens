@@ -2,9 +2,10 @@
 //! offered actions and what a capture or restore run does with it by default. No display
 //! strings; the CLI, the TUI and the desktop app word it themselves.
 //!
-//! Sorting a status into panels reads nothing more. What costs git calls (the commits to push
-//! and pull, what other profiles hold) is a separate call, made by the frontends that show it,
-//! so a command that doesn't can't fail on it.
+//! Sorting a status into panels reads nothing more: the status already says which new files another
+//! profile has a copy of. The commits to push and pull, and the list of every file other profiles
+//! hold, take git calls of their own. Only the frontends that show them ask for them, so a command
+//! that doesn't can't fail on them.
 
 use std::path::PathBuf;
 
@@ -14,6 +15,7 @@ use serde::Serialize;
 use crate::compare::{Action, State};
 use crate::context::{Context, FileStatus, Status};
 use crate::machine::MachineName;
+use crate::manifest::Manifest;
 use crate::paths::{HomePath, ProfileName};
 use crate::recipes::recipes;
 use crate::rules::names_file;
@@ -34,7 +36,8 @@ pub struct Overview {
     pub capture: Vec<Row>,
     /// Changed, deleted or new on another machine.
     pub restore: Vec<Row>,
-    /// Changed on both sides; the user always chooses.
+    /// Changed on both sides, or different with nothing to say which side is newer; the user always
+    /// chooses.
     pub conflicts: Vec<Row>,
     pub in_sync: Vec<Row>,
     /// Paths that are in no panel because nothing can be said about them, in path order.
@@ -85,13 +88,14 @@ pub struct Row {
     pub file: FileStatus,
     /// What the frontend offers for the row, in order.
     pub actions: Vec<Action>,
-    /// What a capture of everything does with the row; `None` leaves it out, as a new file that
-    /// only came with its folder: a tool may have written it, so it's chosen by itself.
+    /// What a capture of everything does with the row; `None` leaves it out. That includes two
+    /// kinds of new file the person chooses one by one: a file that only came with its folder,
+    /// which a tool may have written, and a file another profile has a copy of.
     pub capture: Option<Action>,
     /// What a restore of everything does with the row; `None` leaves it out.
     pub restore: Option<Action>,
-    /// For a new file that only came with a tracked folder: the first folder below that one, to
-    /// show many as one. `None` for a file directly in it.
+    /// For a new file that `capture` leaves out: the first folder below the tracked one it's in,
+    /// to show many as one. `None` for a file directly in the tracked folder.
     pub folder: Option<HomePath>,
 }
 
@@ -111,13 +115,15 @@ impl Overview {
         };
         for file in &status.files {
             let capture = default_capture(ctx, file);
-            let came_along = file.state == State::Untracked && capture.is_none();
+            let left_to_choose = file.state == State::Untracked && capture.is_none();
             let row = Row {
                 file: file.clone(),
                 actions: file.state.actions().to_vec(),
                 capture,
                 restore: default_restore(file),
-                folder: came_along.then(|| first_folder(ctx, &file.path)).flatten(),
+                folder: left_to_choose
+                    .then(|| first_folder(ctx, &file.path))
+                    .flatten(),
             };
             let panel = match file.state {
                 State::Clean { .. } => &mut view.in_sync,
@@ -193,17 +199,21 @@ fn first_folder(ctx: &Context, path: &HomePath) -> Option<HomePath> {
 }
 
 /// A new file is captured with everything else when it was named itself: it's its entry's whole
-/// target, or its entry's list names it (a recipe's, or a pick), not only a folder it's in.
+/// target, or its entry's list names it (a recipe's, or a pick), not only a folder it's in. But a
+/// file another profile has a copy of is left out: it may be here only because this machine used
+/// that profile.
 fn default_capture(ctx: &Context, file: &FileStatus) -> Option<Action> {
     match file.state {
         State::ChangedHere { .. } => Some(Action::Capture),
         State::DeletedHere => Some(Action::CaptureDeletion),
-        State::Untracked if named_itself(ctx, file) => Some(Action::Track),
+        State::Untracked if file.also_in.is_none() && named_itself(ctx, file) => {
+            Some(Action::Track)
+        }
         _ => None,
     }
 }
 
-fn default_restore(file: &FileStatus) -> Option<Action> {
+pub(crate) fn default_restore(file: &FileStatus) -> Option<Action> {
     match file.state {
         State::ChangedThere { .. } | State::MissingHere => Some(Action::Restore),
         State::DeletedThere => Some(Action::DeleteHere),
@@ -288,6 +298,99 @@ pub fn inventory(ctx: &Context) -> Result<Inventory> {
         recipes,
         elsewhere,
     })
+}
+
+/// The data repo's profiles, and which this machine uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProfileList {
+    /// In name order.
+    pub profiles: Vec<ProfileRow>,
+    /// Profiles this machine's config names that `dotlens.toml` doesn't have: every command but
+    /// the ones for profiles refuses to run until it uses another.
+    pub missing: Vec<ProfileName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProfileRow {
+    pub name: ProfileName,
+    /// This machine uses it.
+    pub used: bool,
+    /// The files and folders it tracks, in `dotlens.toml`'s order.
+    pub targets: Vec<HomePath>,
+}
+
+/// Reads nothing more than what's loaded, so it works on a [`Context::load_unchecked`] one.
+pub fn profiles(ctx: &Context) -> ProfileList {
+    let used = &ctx.config().profiles;
+    let known = &ctx.manifest().profiles;
+    ProfileList {
+        profiles: profile_rows(ctx.manifest(), used),
+        missing: used
+            .iter()
+            .filter(|name| !known.contains_key(name))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// The profiles of a data repo, for a machine that uses `used`: none yet, right after a clone.
+pub fn profile_rows(manifest: &Manifest, used: &[ProfileName]) -> Vec<ProfileRow> {
+    let row = |name: &ProfileName| ProfileRow {
+        name: name.clone(),
+        used: used.contains(name),
+        targets: manifest.targets(name),
+    };
+    manifest.profiles.keys().map(row).collect()
+}
+
+/// What switching this machine to a profile changes. Nothing in home does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UseProfileView {
+    pub profile: ProfileName,
+    /// The profiles this machine stops using: "the old profiles" below.
+    pub stops: Vec<ProfileName>,
+
+    // Before the switch: what the old profiles have here.
+    /// What the old profiles track and the new one doesn't. The files stay as they are.
+    pub no_longer_synced: Vec<NotTaken>,
+    /// Files with a change here that isn't captured in the old profile.
+    pub uncaptured: Vec<FileStatus>,
+    /// Why some files, or all, couldn't be checked for a change that isn't captured.
+    pub unchecked: Vec<String>,
+
+    // After the switch: what status will say.
+    /// What an apply of everything will replace, add or delete here.
+    pub to_apply: Vec<FileStatus>,
+    /// The files status will ask the person to choose for.
+    pub to_choose: Vec<HomePath>,
+    /// Files the old profile had a copy of and the new one takes without having one. Status will
+    /// call them new here.
+    pub left_behind: Vec<HomePath>,
+    /// Why the plan can't tell what status will say. `to_apply`, `to_choose` and `left_behind` are
+    /// empty then.
+    pub to_apply_unknown: Option<String>,
+}
+
+/// A file or folder the old profile tracks, and the new one doesn't, or not all of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NotTaken {
+    pub target: HomePath,
+    /// The files in the folder that the new profile doesn't take; empty when it takes none of the
+    /// folder.
+    pub files: Vec<HomePath>,
+}
+
+/// What removing a profile takes out of the data repo, in one commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemoveProfileView {
+    pub profile: ProfileName,
+    /// The files and folders it tracks.
+    pub targets: Vec<HomePath>,
+    /// How many files leave the data repo.
+    pub files: usize,
+    /// Files in the profile's folder that no entry takes, by repo path. Someone put them there by
+    /// hand, so they stay.
+    pub left: Vec<String>,
 }
 
 /// When a file was last captured, and from which machine.
@@ -659,6 +762,60 @@ ignore = []
         );
     }
 
+    // It may be here only because this machine used that profile.
+    #[test]
+    fn a_new_file_another_profile_has_a_copy_of_isnt_captured_by_default() {
+        let entry = "[[entry]]\nprofile = \"work\"\ntarget = \"~/.pi/agent\"\n";
+        for (entry, has, expected) in [
+            (entry, None, [Some(Track); 2]),
+            (entry, Some(".pi/agent/settings.json"), [None, Some(Track)]),
+            // It stopped tracking the file, and still has it.
+            ("", Some(".pi/agent/settings.json"), [None, Some(Track)]),
+            // Git on a Mac stores the accent as one character.
+            ("", Some(".pi/agent/cafe\u{301}"), [Some(Track), None]),
+        ] {
+            let manifest = format!("{MANIFEST}[profiles.work]\n{entry}").replace(
+                "include = [\"settings.json\"]",
+                "include = [\"settings.json\", \"cafe\u{301}\"]",
+            );
+            let fx = Fixture::new(&manifest, &["base"]);
+            fx.live(".pi/agent/settings.json", "{}\n")
+                .live(".pi/agent/cafe\u{301}", "x\n");
+            if let Some(path) = has {
+                fx.snapshot(&format!("work/{path}"), "other\n");
+            }
+
+            let mut capture = overview(&fx).capture;
+
+            capture.sort_by_key(|row| !row.file.path.relative().ends_with("json"));
+            let taken: Vec<_> = capture.iter().map(|row| row.capture).collect();
+            assert_eq!(taken, expected, "{has:?}");
+        }
+    }
+
+    // The listing is one git call, and only when something new could be another profile's.
+    #[test]
+    fn the_other_profiles_files_are_listed_once_and_only_for_new_files() {
+        let two = format!("{MANIFEST}[profiles.work]\n");
+        for (manifest, new, expected) in [
+            (&two, &["a", "b", "c"][..], 1),
+            (&two, &[], 0),
+            (&MANIFEST.to_string(), &["a"], 0),
+        ] {
+            let mut fx = Fixture::new(manifest, &["base"]);
+            for name in new {
+                fx.live(&format!(".config/app/{name}"), "x\n");
+            }
+            let log = fx.dir.path().join("git.log");
+            fx.env.git = crate::git::tests::logging_git(fx.dir.path(), &log);
+
+            overview(&fx);
+
+            let log = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(log.matches("ls-tree").count(), expected, "{log}");
+        }
+    }
+
     #[test]
     fn new_files_say_the_first_folder_below_the_tracked_one() {
         let fx = Fixture::new(MANIFEST, &["base"]);
@@ -787,6 +944,17 @@ ignore = []
         fx.snapshot_uncommitted("base/.gitconfig", "[user]\n");
 
         insta::assert_json_snapshot!(overview(&fx));
+    }
+
+    #[test]
+    fn the_profiles_as_json() {
+        let manifest = format!(
+            "{MANIFEST}[profiles.empty]\n[profiles.work]\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.npmrc\"\n"
+        );
+        let fx = Fixture::new(&manifest, &["base", "old"]);
+        let ctx = Context::load_unchecked(fx.env.clone()).unwrap();
+
+        insta::assert_json_snapshot!(profiles(&ctx));
     }
 
     #[test]

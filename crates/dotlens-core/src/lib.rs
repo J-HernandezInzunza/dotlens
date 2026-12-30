@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod merge;
 mod outcomes;
 pub mod paths;
+mod profiles;
 pub mod recipes;
 pub mod restore;
 pub mod rules;
@@ -27,6 +28,7 @@ mod scripts;
 pub mod secrets;
 pub mod setup;
 pub mod state;
+mod switch;
 pub mod sync;
 pub mod track;
 pub mod view;
@@ -53,11 +55,13 @@ pub use manifest::{AllowedSecret, Entry, Manifest, Profile, RecipePin, Secrets};
 pub use merge::{MergeItem, MergeOutcome, MergePlan};
 pub use outcomes::{Outcome, PathChoices};
 pub use paths::{HomePath, Mode, ProfileName};
+pub use profiles::RemoveProfilePlan;
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
-pub use setup::{clone_repo, init, set_up_machine};
+pub use setup::{check_new_repo, clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
+pub use switch::UseProfilePlan;
 pub use sync::{CommitInfo, Fetcher, PullOutcome, PushFinding, PushPlan};
 pub use track::{
     ChoicesPlan, IgnoreOutcome, RecipeOffer, Track, TrackOutcome, TrackPlan, TrackWarning,
@@ -65,6 +69,7 @@ pub use track::{
 };
 pub use view::{
     CaptureEntry, CaptureView, Elsewhere, Header, Inventory, LastCapture, LeftOutEntry, MergeEntry,
-    MergeView, Overview, PushView, RestoreEntry, RestoreView, Row, UndoEntry, UndoView, Upstream,
+    MergeView, NotTaken, Overview, ProfileList, ProfileRow, PushView, RemoveProfileView,
+    RestoreEntry, RestoreView, Row, UndoEntry, UndoView, Upstream, UseProfileView,
 };
 pub use watch::{WatchPlan, WatchRoot};

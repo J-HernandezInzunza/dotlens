@@ -256,7 +256,7 @@ impl Start {
         let repo = laptop.home.join("dotfiles");
         clone_repo(&laptop, hub.to_str().unwrap(), &repo).unwrap();
         start.git(&repo, &["remote", "set-url", "origin", remote]);
-        let mut ctx = set_up_machine(laptop, &repo, name(1), vec![base]).unwrap();
+        let mut ctx = set_up_machine(laptop, &repo, name(1), base).unwrap();
         ctx.record_matching().unwrap();
         start
     }

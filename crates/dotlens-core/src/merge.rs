@@ -7,7 +7,7 @@ use crate::capture::{Adopt, LeftOut, Warning, adopts, file_count};
 use crate::commit::Change;
 use crate::compare::{Action, FileState};
 use crate::content::{Content, Write, read_live, write_contents};
-use crate::context::{Context, Txn};
+use crate::context::{Basis, Context, Txn};
 use crate::manifest::{MANIFEST_FILE, edited_modes};
 use crate::paths::{HomePath, Mode};
 use crate::restore::Merged;
@@ -19,8 +19,7 @@ use crate::{Error, Result};
 /// outside the engine.
 #[derive(Debug, Clone)]
 pub struct MergePlan {
-    /// The repo's HEAD when planned; apply refuses if it moved.
-    head: String,
+    basis: Basis,
     items: Vec<MergeItem>,
     left_out: Vec<LeftOut>,
     adopt: Vec<Adopt>,
@@ -95,7 +94,7 @@ impl Context {
         let paths: Vec<&str> = merged.iter().map(|m| m.repo_path.as_str()).collect();
         self.check_repo_ready(&paths)?;
         let status = self.status()?;
-        let head = self.head()?;
+        let basis = self.basis()?;
 
         let mut items = Vec::new();
         let mut left_out = Vec::new();
@@ -158,7 +157,7 @@ impl Context {
         left_out.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
 
         let mut plan = MergePlan {
-            head,
+            basis,
             items,
             left_out,
             adopt: adopts(&status),
@@ -181,7 +180,7 @@ impl Context {
         plan: MergePlan,
         fault: &dyn Fn(Stage) -> Result<()>,
     ) -> Result<MergeOutcome> {
-        let mut txn = self.begin(Some(&plan.head))?;
+        let mut txn = self.begin(Some(plan.basis.clone()))?;
 
         let mut lives = Vec::new();
         let mut moved = Vec::new();

@@ -1,0 +1,25 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: yes.out
+---
+Switching from personal to work.
+
+No longer synced here; the files stay as they are:
+  ~/.zshrc
+
+Not captured in personal:
+  ~/.gitconfig  changed here
+  ~/.zshrc      changed here
+To keep these in personal, capture them before you switch.
+
+After the switch, `dotlens status` asks you to choose for each: ~/.gitconfig
+
+Switch to work? Nothing in your home changes. [y/N] This machine now uses work.
+
+Data repo ~/dotfiles · machine mini · profile work
+
+Differs from the data repo; choose for each:
+  ~/.gitconfig  can't tell which is newer
+  Keep this machine's:  dotlens capture --keep-live <path>  (for every machine that uses work)
+  Take the data repo's: dotlens apply --take-snapshot <path>
+  Merge the two:        dotlens apply --merge <path>

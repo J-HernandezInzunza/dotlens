@@ -9,7 +9,7 @@ use dotlens_core::{
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::{App, Panel, PanelRow, came_along};
+use crate::app::{App, Panel, PanelRow, left_to_choose};
 use crate::dialog::not_shown;
 use crate::theme::Palette;
 use crate::ui::{below, bold, fg, row_text};
@@ -312,11 +312,24 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
             .map_or("in the data repo".to_string(), |m| format!("on {m}"))
     };
     match row.file.state {
-        State::Untracked if came_along(row) => lines.extend(note(
+        State::Untracked if left_to_choose(row) => lines.extend(note(
             p,
-            "New, in a folder you track.".into(),
+            match &row.file.also_in {
+                Some(profile) => format!("New here, and {profile} has it too."),
+                None => "New, in a folder you track.".into(),
+            },
             p.fresh,
-            "c captures it, i ignores it. Choosing all skips it.",
+            // A file tracked by itself can't be ignored.
+            match app
+                .data
+                .inventory
+                .folders
+                .iter()
+                .any(|f| f.contains(&row.file.path))
+            {
+                true => "c captures it, i ignores it. Choosing all skips it.",
+                false => "c captures it. Choosing all skips it.",
+            },
         )),
         State::DeletedHere => lines.extend(note(
             p,
@@ -332,10 +345,11 @@ fn file_pane(app: &App, row: &Row) -> (String, Vec<PaneLine>) {
         )),
         State::MissingHere => lines.extend(note(
             p,
+            // It may be older than this machine's use of the profile, so not "new" there.
             there
                 .as_deref()
                 .map_or("In the data repo, not on this machine yet.".into(), |m| {
-                    format!("New on {m}.")
+                    format!("Not on this machine yet. Last changed on {m}.")
                 }),
             p.restore,
             "Apply writes it here; there's nothing here to back up.",
@@ -379,9 +393,9 @@ fn conflict_pane(app: &App, row: &Row, machine: &str) -> Vec<PaneLine> {
     let mut lines = Vec::new();
     let whole = match &diff.base {
         BaseKind::Recorded => None,
-        BaseKind::FirstSync => Some(format!(
-            "{machine} hasn't synced this file before, so there's no version both last agreed on: each side shows whole."
-        )),
+        BaseKind::FirstSync => {
+            Some("dotlens can't tell which is newer, so each side shows whole.".to_string())
+        }
         BaseKind::Lost { .. } => Some(
             "The last sync's commit is gone from git (the history was rewritten), so each side shows whole."
                 .to_string(),

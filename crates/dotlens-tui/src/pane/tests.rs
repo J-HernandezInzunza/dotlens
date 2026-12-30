@@ -38,7 +38,7 @@ fn the_pane_for_every_kind_of_row() {
 #[test]
 fn a_conflict_without_a_base_says_why_each_side_shows_whole() {
     for (base, says) in [
-        (BaseKind::FirstSync, "mini hasn't synced this file before"),
+        (BaseKind::FirstSync, "dotlens can't tell which is newer"),
         (
             BaseKind::Lost {
                 commit: "abc123".into(),

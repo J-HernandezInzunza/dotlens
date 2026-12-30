@@ -267,7 +267,7 @@ fn not_now(term: &mut Terminal, needs_choice: usize, to_capture: usize) -> Resul
     let mut lines = Vec::new();
     if needs_choice > 0 {
         lines.push(format!(
-            "{} changed on both sides (see `dotlens status`)",
+            "{} waiting for your choice (see `dotlens status`)",
             count(needs_choice, "file")
         ));
     }

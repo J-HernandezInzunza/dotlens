@@ -1,0 +1,70 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: "said(&mini,\n&[&[\"profile\"], &[\"profile\", \"use\", \"work\", \"--yes\"], &[\"capture\", \"--yes\"],\n&[\"apply\", \"--yes\"], &[\"status\"], &[\"profile\", \"use\", \"personal\", \"--yes\"],\n&[\"capture\", \"--yes\"],])"
+---
+$ dotlens profile
+This machine uses:
+  personal  ~/.zshrc, ~/.gitconfig
+
+Other profiles:
+  work      ~/.gitconfig
+
+$ dotlens profile use work --yes
+Switching from personal to work.
+
+No longer synced here; the files stay as they are:
+  ~/.zshrc
+
+Then `dotlens apply` replaces ~/.gitconfig.
+
+This machine now uses work.
+
+Data repo ~/dotfiles · machine mini · profile work
+
+To apply, with `dotlens apply`:
+  ~/.gitconfig  changed in the data repo
+  Or keep this machine's version, for every machine that uses work: dotlens capture --keep-live <path>
+
+$ dotlens capture --yes
+
+Not part of this capture:
+  1 file to apply (`dotlens apply`)
+
+Nothing to capture.
+
+$ dotlens apply --yes
+Write onto this machine, after a backup:
+
+  ~/.gitconfig  changed in the data repo
+    @@ -1 +1 @@
+    -personal
+    +work
+
+Applied 1 file. Backup 20251206T054640Z-2; put it back with `dotlens undo`.
+
+$ dotlens status
+Data repo ~/dotfiles · machine mini · profile work
+
+Everything is in sync (1 file).
+
+$ dotlens profile use personal --yes
+Switching from work to personal.
+
+Then `dotlens apply` replaces ~/.gitconfig.
+
+This machine now uses personal.
+
+Data repo ~/dotfiles · machine mini · profile personal
+
+To apply, with `dotlens apply`:
+  ~/.gitconfig  changed in the data repo
+  Or keep this machine's version, for every machine that uses personal: dotlens capture --keep-live <path>
+
+1 file in sync.
+
+$ dotlens capture --yes
+
+Not part of this capture:
+  1 file to apply (`dotlens apply`)
+
+Nothing to capture.

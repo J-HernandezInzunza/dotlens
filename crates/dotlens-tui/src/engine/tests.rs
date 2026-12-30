@@ -246,7 +246,7 @@ fn keeping_mine_over_a_file_new_elsewhere_removes_it_from_the_repo_in_red() {
     );
     let text = plan_text(&app);
     assert!(
-        text.contains("~/.vimrc  new on laptop; removes it from the data repo"),
+        text.contains("~/.vimrc  not here yet; removes it from the data repo"),
         "{text}"
     );
     assert!(
@@ -672,6 +672,33 @@ fn stopping_names_the_path_or_counts_the_files_of_several() {
     // Folders with nothing captured yet.
     let empty = said(&[stop("~/.a", 0), stop("~/.b", 0)]);
     assert_eq!(super::saved((0, 0), empty, 0), "Stopped tracking 2 paths.");
+}
+
+// `dotlens profile use` in another terminal, with a plan open here.
+#[test]
+fn a_plan_from_before_a_switch_of_profiles_is_refused_and_the_screen_shows_the_new_one() {
+    let (world, mut mini, _laptop) = scenario();
+    let mut other = Context::load(mini.env().clone()).unwrap();
+    let work = "work".to_string().try_into().unwrap();
+    other.add_profile(&work, false).unwrap();
+    let before = world.subjects(&mini);
+    let (mut app, mut engine) = screen(&mut mini);
+    keys(&mut app, &mut engine, "c");
+    let plan = other.plan_use_profile(&work).unwrap();
+    other.apply_use_profile(plan).unwrap();
+
+    keys(&mut app, &mut engine, "⏎");
+
+    drop(engine);
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Error,
+            "This machine's profiles changed since dotlens read them (now work); try again.".into()
+        )
+    );
+    assert_eq!(app.data.overview.header.profiles, [work]);
+    assert_eq!(world.subjects(&mini), before);
 }
 
 #[test]

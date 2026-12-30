@@ -347,7 +347,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("space", "choose the file (marks it ●); again to unchoose"),
                 (
                     "A",
-                    "choose every file in the panel, but new ones that only came with a folder; again to clear",
+                    "choose every file in the panel, but new ones that only came with a folder or that another profile has too; again to clear",
                 ),
                 ("c", "capture the chosen files, or the selected one"),
                 (
@@ -358,7 +358,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("a", "apply the chosen files, or the selected one"),
                 (
                     "c in Apply",
-                    "keep this machine's version: capture it over the incoming change",
+                    "keep this machine's version, for every machine on its profile: capture it over the incoming change",
                 ),
                 ("esc", "clear the choices"),
             ],
@@ -366,7 +366,10 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         (
             "Conflicts",
             vec![
-                ("c", "keep this machine's version"),
+                (
+                    "c",
+                    "keep this machine's version, for every machine on its profile",
+                ),
                 ("a", "apply the other machine's version"),
                 (
                     "m",

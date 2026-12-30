@@ -176,6 +176,23 @@ impl Manifest {
         fs_util::write_atomic(&path, &text)
     }
 
+    /// The files and folders `profile` tracks, in the file's order.
+    pub(crate) fn targets(&self, profile: &ProfileName) -> Vec<HomePath> {
+        let entries = self.entries.iter().filter(|e| e.profile == *profile);
+        entries.map(|entry| entry.target.clone()).collect()
+    }
+
+    /// Refuses a profile that isn't here, naming the ones that are.
+    pub(crate) fn check_has(&self, profile: &ProfileName) -> Result<()> {
+        if self.profiles.contains_key(profile) {
+            return Ok(());
+        }
+        Err(Error::NoSuchProfile {
+            profile: profile.clone(),
+            known: self.profiles.keys().cloned().collect(),
+        })
+    }
+
     /// Checks what parsing can't: every problem at once, so a hand-edited file is fixed in one go.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
@@ -250,6 +267,9 @@ pub(crate) fn with_modes(
     text: &str,
     edits: &[(&str, Option<Mode>)],
 ) -> Result<String> {
+    if edits.is_empty() {
+        return Ok(text.to_string());
+    }
     edited_text(path, text, |doc| {
         let modes = doc
             .entry("modes")
@@ -308,6 +328,79 @@ pub(crate) fn push_entry(
         }
     }
     Ok(())
+}
+
+/// Adds `[profiles.<name>]` after the other profiles.
+pub(crate) fn push_profile(
+    doc: &mut toml_edit::DocumentMut,
+    name: &ProfileName,
+) -> std::result::Result<(), String> {
+    doc.entry("profiles")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or("`profiles` isn't a table")?
+        .insert(name.as_str(), toml_edit::table());
+    Ok(())
+}
+
+/// Removes a profile's table and all the comments between it and the table before it, also ones a
+/// blank line sets apart. The rest of the file stays.
+pub(crate) fn remove_profile(
+    doc: &mut toml_edit::DocumentMut,
+    name: &ProfileName,
+) -> std::result::Result<(), String> {
+    doc.get_mut("profiles")
+        .and_then(|item| item.as_table_like_mut())
+        .and_then(|profiles| profiles.remove(name.as_str()))
+        .map(|_| ())
+        .ok_or_else(|| format!("no profile `{name}`"))
+}
+
+/// Adds a `[[secrets.allow]]` entry after the others.
+pub(crate) fn push_allowed(
+    doc: &mut toml_edit::DocumentMut,
+    allowed: &AllowedSecret,
+) -> std::result::Result<(), String> {
+    let mut table = toml_edit::Table::new();
+    table["file"] = toml_edit::value(&allowed.file);
+    table["rule"] = toml_edit::value(&allowed.rule);
+    table["fingerprint"] = toml_edit::value(&allowed.fingerprint);
+    if let Some(list) = allowed_secrets(doc)? {
+        list.push(table);
+    }
+    Ok(())
+}
+
+/// Removes the `[[secrets.allow]]` entries of files in `folder`, a profile's.
+pub(crate) fn remove_allowed(
+    doc: &mut toml_edit::DocumentMut,
+    folder: &str,
+) -> std::result::Result<(), String> {
+    let of = |table: &toml_edit::Table| {
+        let file = table.get("file").and_then(|file| file.as_str());
+        file.is_some_and(|file| file.starts_with(folder))
+    };
+    if let Some(list) = allowed_secrets(doc)? {
+        list.retain(|table| !of(table));
+        if list.is_empty() {
+            doc.remove("secrets");
+        }
+    }
+    Ok(())
+}
+
+/// The `[[secrets.allow]]` list, if there's one.
+fn allowed_secrets(
+    doc: &mut toml_edit::DocumentMut,
+) -> std::result::Result<Option<&mut toml_edit::ArrayOfTables>, String> {
+    let secrets = doc.get_mut("secrets");
+    let secrets = secrets.and_then(|item| item.as_table_like_mut());
+    let Some(allow) = secrets.and_then(|secrets| secrets.get_mut("allow")) else {
+        return Ok(None);
+    };
+    let list = allow.as_array_of_tables_mut();
+    list.map(Some)
+        .ok_or_else(|| "`secrets.allow` isn't a list of [[secrets.allow]] tables".into())
 }
 
 /// The `[[entry]]` table for `profile` and `target`.
@@ -470,6 +563,20 @@ file = "base/.zshrc"
 rule = "generic-api-key"
 fingerprint = "sha256:9f2c"
 "#;
+
+    #[test]
+    fn a_removed_profile_leaves_the_rest_as_it_is() {
+        let work = ProfileName::try_from("work".to_string()).unwrap();
+        let rest = "version = 1 # ours\n\n# Everywhere.\n[profiles.base]\n\n# Shell\n[[entry]]\n";
+        let table = "\n# Mine.\n[profiles.work] # laptop\ndescription = \"x\" # y\n";
+        let before = rest.replace("\n\n# Shell", &format!("\n{table}\n# Shell"));
+
+        let text = edited_text(Path::new("dotlens.toml"), &before, |doc| {
+            remove_profile(doc, &work)
+        });
+
+        assert_eq!(text.unwrap(), rest);
+    }
 
     fn repo_with(manifest: &str) -> TempDir {
         let repo = TempDir::new().unwrap();

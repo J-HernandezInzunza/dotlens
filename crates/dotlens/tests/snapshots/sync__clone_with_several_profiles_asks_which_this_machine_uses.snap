@@ -1,5 +1,0 @@
----
-source: crates/dotlens/tests/sync.rs
-expression: refused.err.unwrap()
----
-the data repo has profiles base, work; choose this machine's with --profile (repeat for several)

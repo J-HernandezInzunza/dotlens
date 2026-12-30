@@ -2,7 +2,7 @@
 source: crates/dotlens/tests/cli.rs
 expression: out
 ---
-Data repo [tmp]/repo · machine mini · profiles base
+Data repo [tmp]/repo · machine mini · profile base
 
 To capture, with `dotlens capture`:
   ~/.config/app/edited.toml     changed here
@@ -13,11 +13,11 @@ To apply, with `dotlens apply`:
   ~/.config/app/gone-there.toml  deleted on laptop
   ~/.config/app/only-there.toml  not on this machine yet
   ~/.config/app/theirs.toml      changed on laptop
-  Or keep this machine's: dotlens capture --keep-live <path>
+  Or keep this machine's version, for every machine that uses base: dotlens capture --keep-live <path>
 
 Changed on both sides; choose for each:
   ~/.config/app/both.toml  changed here and on laptop
-  Keep this machine's:  dotlens capture --keep-live <path>
+  Keep this machine's:  dotlens capture --keep-live <path>  (for every machine that uses base)
   Take the data repo's: dotlens apply --take-snapshot <path>
   Merge the two:        dotlens apply --merge <path>
 

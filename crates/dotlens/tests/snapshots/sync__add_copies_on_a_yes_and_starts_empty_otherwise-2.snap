@@ -1,0 +1,45 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: all
+---
+$ dotlens profile add other
+Added profile other, empty.
+This machine still uses personal. To switch: `dotlens profile use other`
+
+$ dotlens profile add mini --copy
+Added profile mini, a copy of personal (~/.zshrc, ~/.gitconfig).
+This machine still uses personal. Switch first, then make the changes for mini: `dotlens profile use mini`
+
+$ dotlens profile
+This machine uses:
+  personal  ~/.zshrc, ~/.gitconfig
+
+Other profiles:
+  laptop    ~/.zshrc, ~/.gitconfig
+  mini      ~/.zshrc, ~/.gitconfig
+  other     nothing tracked yet
+  studio    nothing tracked yet
+  work      ~/.gitconfig
+
+$ dotlens profile use studio --yes
+Switching from mini to studio.
+
+No longer synced here; the files stay as they are:
+  ~/.zshrc, ~/.gitconfig
+
+This machine now uses studio.
+
+Data repo ~/dotfiles · machine mini · profile studio
+
+Nothing tracked yet. Start with `dotlens track <path>`.
+
+$ dotlens profile
+This machine uses:
+  studio    nothing tracked yet
+
+Other profiles:
+  laptop    ~/.zshrc, ~/.gitconfig
+  mini      ~/.zshrc, ~/.gitconfig
+  other     nothing tracked yet
+  personal  ~/.zshrc, ~/.gitconfig
+  work      ~/.gitconfig

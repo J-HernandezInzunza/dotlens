@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::content::{Content, Write, check_room, write_contents};
 use crate::context::{Context, Txn};
 use crate::manifest::Manifest;
+use crate::paths::Mode;
 use crate::state::SyncState;
 use crate::{Error, Result, fs_util, git};
 
@@ -107,6 +108,48 @@ impl Context {
             names.join("\0").as_bytes(),
         )?;
         Ok(commit)
+    }
+
+    /// The files and links committed at `repo_path` or under it, by repo path, whatever the repo
+    /// folder has now.
+    pub(crate) fn read_committed(&self, repo_path: &str) -> Result<Vec<(String, Content)>> {
+        let args = ["ls-tree", "-r", "-z", "HEAD", "--", repo_path];
+        let listed = git::run(&self.env, &self.repo, &args)?;
+        // `<mode> <type> <id>\t<path>`; a nested repo is a `commit`.
+        let files: Vec<(&str, &str, &str)> = listed
+            .split_terminator('\0')
+            .filter_map(|line| {
+                let (about, path) = line.split_once('\t')?;
+                let (mode, id) = about.split_once(" blob ")?;
+                Some((mode, id, path))
+            })
+            .collect();
+        let ids: String = files.iter().map(|(_, id, _)| format!("{id}\n")).collect();
+        let args = ["cat-file", "--batch"];
+        let output = git::run_bytes_with(&self.env, &self.repo, &args, &[], ids.as_bytes())?;
+
+        // Each answer is `<id> blob <size>`, a newline, the bytes, and a newline.
+        let mut rest = output.as_slice();
+        let mut read = |id: &str| {
+            let end = rest.iter().position(|byte| *byte == b'\n')?;
+            let about = std::str::from_utf8(&rest[..end]).ok()?;
+            let size = about.strip_prefix(id)?.strip_prefix(" blob ")?;
+            let (bytes, after) = rest[end + 1..].split_at_checked(size.parse().ok()?)?;
+            rest = after.get(1..)?;
+            Some(bytes.to_vec())
+        };
+        files
+            .iter()
+            .map(|(mode, id, path)| {
+                let bytes = read(id).ok_or_else(|| Error::GitOutput(format!("cat-file {id}")))?;
+                let content = match *mode {
+                    "120000" => Content::Link(String::from_utf8_lossy(&bytes).into_owned()),
+                    "100755" => Content::File(bytes, Mode::from_bits(0o755)),
+                    _ => Content::File(bytes, Mode::from_bits(0o644)),
+                };
+                Ok((path.to_string(), content))
+            })
+            .collect()
     }
 
     /// Stores every new content as a blob, through files in `scratch`, and returns each change's

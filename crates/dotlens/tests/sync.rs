@@ -91,15 +91,23 @@ impl Machine<'_> {
         )
     }
 
+    #[track_caller]
     fn ok(&self, args: &[&str]) -> String {
         let run = self.run(args);
-        assert_eq!(run.err, None, "{}", run.out);
+        assert_eq!(run.err, None, "dotlens {}\n{}", args.join(" "), run.out);
         run.out
     }
 
     /// Init with a remote, capture what's tracked, and push.
+    #[track_caller]
     fn publish(&self) {
-        self.ok(&["init", "--machine", "mini", "--yes"]);
+        self.publish_as("base");
+    }
+
+    /// [`Machine::publish`] with a name for the profile.
+    #[track_caller]
+    fn publish_as(&self, profile: &str) {
+        self.ok(&["init", "--machine", "mini", "--profile", profile, "--yes"]);
         git(
             &self.repo(),
             &["remote", "add", "origin", self.world.hub_url()],
@@ -131,8 +139,8 @@ fn init_creates_the_repo_then_asks_about_each_config_it_finds() {
         .live(".zshrc", "export A=1\n")
         .live(".gitconfig", "[user]\n");
 
-    // pi: yes; .zshrc: no; .gitconfig: yes.
-    let run = mini.answer(&["init", "--machine", "mini"], "y\nn\ny\n");
+    // The profile's name: the one offered; pi: yes; .zshrc: no; .gitconfig: yes.
+    let run = mini.answer(&["init", "--machine", "mini"], "\ny\nn\ny\n");
 
     assert_eq!(run.err, None, "{}", run.out);
     insta::assert_snapshot!(run.out);
@@ -159,7 +167,7 @@ fn init_asks_before_a_copy_takes_a_links_place() {
     let mini = world.machine("mini");
     stow(&mini);
 
-    let run = mini.answer(&["init", "--machine", "mini"], "y\nn\n");
+    let run = mini.answer(&["init", "--machine", "mini"], "\ny\nn\n");
 
     assert_eq!(run.err, None, "{}", run.out);
     assert!(
@@ -253,7 +261,7 @@ fn init_at_a_chosen_folder_and_profile() {
 
     let manifest = fs::read_to_string(mini.env.home.join("config/dots/dotlens.toml")).unwrap();
     assert!(manifest.contains("[profiles.personal]"));
-    assert!(mini.ok(&["status"]).contains("profiles personal"));
+    assert!(mini.ok(&["status"]).contains("profile personal\n"));
 }
 
 #[test]
@@ -429,32 +437,30 @@ fn clone_sets_up_a_second_machine_and_shows_its_status() {
 }
 
 #[test]
-fn clone_with_several_profiles_asks_which_this_machine_uses() {
+fn clone_with_several_profiles_asks_which_one_this_machine_uses() {
     let world = World::new();
-    let mini = world.machine("mini");
-    mini.publish();
-    write(
-        &mini.repo().join("dotlens.toml"),
-        "version = 1\n\n[profiles.base]\n\n[profiles.work]\n",
-    );
-    git(&mini.repo(), &["commit", "-q", "-am", "Add work"]);
-    mini.ok(&["push"]);
+    mini_with_two(&world);
     let laptop = world.machine("laptop");
     let phone = world.machine("phone");
 
     let refused = laptop.run(&["clone", world.hub_url(), "--machine", "laptop"]);
-    let chosen = phone.answer(
-        &["clone", world.hub_url(), "--machine", "phone"],
-        "base, work\n",
-    );
-
-    insta::assert_snapshot!(refused.err.unwrap());
+    let none = laptop.answer(&["clone", world.hub_url()], "\n");
+    let several = laptop.answer(&["clone", world.hub_url()], "personal, work\n");
     assert!(
         !laptop.repo().exists(),
         "a refused clone leaves nothing behind"
     );
+    let chosen = phone.answer(&["clone", world.hub_url(), "--machine", "phone"], "work\n");
+
+    insta::assert_snapshot!(refused.err.unwrap());
+    assert_eq!(none.err.unwrap(), "no profile chosen; nothing set up");
+    let err = several.err.unwrap();
+    assert!(
+        err.starts_with("profile name `personal, work` must be"),
+        "{err}"
+    );
     assert_eq!(chosen.err, None, "{}", chosen.out);
-    assert!(chosen.out.contains("profiles base, work"), "{}", chosen.out);
+    insta::assert_snapshot!(chosen.out);
 }
 
 #[test]
@@ -742,6 +748,7 @@ impl Machine<'_> {
         config.save(&self.env).unwrap();
     }
 
+    #[track_caller]
     fn capture_and_push(&self, relative: &str, contents: &str) {
         self.live(relative, contents);
         self.ok(&["capture", "--yes"]);
@@ -789,4 +796,719 @@ fn undo_names_another_machine_that_has_this_ones_name() {
     let undone = other.ok(&["undo", "--yes"]);
 
     assert!(undone.contains("(from mini, pushed)"), "{undone}");
+}
+
+// Profiles
+
+/// `mini`, which uses `personal`: `~/.zshrc`, and a `~/.gitconfig` that `work` has too, pushed.
+#[track_caller]
+fn mini_with_two(world: &World) -> Machine<'_> {
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "z\n").live(".gitconfig", "personal\n");
+    mini.publish_as("personal");
+    mini.ok(&["profile", "add", "work"]);
+    mini.ok(&["profile", "use", "work", "--yes"]);
+    mini.live(".gitconfig", "work\n");
+    mini.ok(&["track", "~/.gitconfig", "--yes"]);
+    mini.ok(&["profile", "use", "personal", "--yes"]);
+    mini.ok(&["apply", "--yes"]);
+    mini.ok(&["push"]);
+    mini
+}
+
+/// `laptop`, a clone of the data repo that uses `profile` and has applied it.
+#[track_caller]
+fn laptop_with<'w>(world: &'w World, profile: &str) -> Machine<'w> {
+    let laptop = world.machine("laptop");
+    let machine = ["--machine", "laptop", "--profile", profile];
+    laptop.ok(&[&["clone", world.hub_url()][..], &machine].concat());
+    laptop.ok(&["apply", "--yes"]);
+    laptop
+}
+
+/// Runs each of `commands` on `machine`, and returns them with what they printed.
+fn said(machine: &Machine, commands: &[&[&str]]) -> String {
+    let mut said = String::new();
+    for args in commands {
+        let run = machine.run(args);
+        let err = run.err.map_or(String::new(), |e| format!("error: {e}\n"));
+        said += &format!("$ dotlens {}\n{}{err}\n", args.join(" "), run.out);
+    }
+    said
+}
+
+#[test]
+fn a_switch_there_and_back_shows_what_changes_and_one_apply_finishes_it() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+
+    insta::assert_snapshot!(said(
+        &mini,
+        &[
+            &["profile"],
+            &["profile", "use", "work", "--yes"],
+            &["capture", "--yes"],
+            &["apply", "--yes"],
+            &["status"],
+            &["profile", "use", "personal", "--yes"],
+            &["capture", "--yes"],
+        ]
+    ));
+    assert_eq!(mini.read_live(".gitconfig").as_deref(), Some("work\n"));
+    mini.ok(&["apply", "--yes"]);
+    assert_eq!(mini.read_live(".gitconfig").as_deref(), Some("personal\n"));
+    let shared = |path: &str| fs::read_to_string(mini.repo().join(path)).unwrap();
+    assert_eq!(shared("work/.gitconfig"), "work\n");
+    assert_eq!(shared("personal/.gitconfig"), "personal\n");
+}
+
+// A pull records what matches, and never which files were left as the old profile had them.
+#[test]
+fn a_switch_that_cant_save_its_records_says_what_comes_of_it() {
+    let world = World::new();
+    mini_with_two(&world);
+    let laptop = laptop_with(&world, "personal");
+
+    let out = with_state_read_only(&laptop, || laptop.ok(&["profile", "use", "work", "--yes"]));
+
+    let (before, after) = out.split_once("This machine now uses work.\n").unwrap();
+    assert!(
+        before.contains("Then `dotlens apply` replaces ~/.gitconfig."),
+        "{out}"
+    );
+    assert!(
+        after.starts_with("Couldn't record the switch: can't write `[tmp]/laptop/"),
+        "{out}"
+    );
+    let says = "\nYou may have to choose for files that `dotlens apply` would have replaced.\n";
+    assert!(after.contains(says), "{out}");
+    let asks = "Differs from the data repo; choose for each:\n  ~/.gitconfig";
+    assert!(after.contains(asks), "{out}");
+    let pulled = laptop.ok(&["pull"]);
+    assert!(!pulled.contains(UNRECORDED), "{pulled}");
+    let status = laptop.ok(&["status"]);
+    assert!(status.contains(asks), "{status}");
+}
+
+/// A plain capture that must take nothing, then a plain apply that must leave `machine` with
+/// `profile`'s contents of `~/.gitconfig` and nothing to choose.
+#[track_caller]
+fn finishes_the_switch_to(machine: &Machine, profile: &str) {
+    let head = git(&machine.repo(), &["rev-parse", "HEAD"]);
+    machine.ok(&["capture", "--yes"]);
+    assert_eq!(git(&machine.repo(), &["rev-parse", "HEAD"]), head);
+    machine.ok(&["apply", "--yes"]);
+    let here = machine.read_live(".gitconfig").unwrap();
+    assert_eq!(here, format!("{profile}\n"));
+    let status = machine.ok(&["status"]);
+    assert!(status.contains("Everything is in sync"), "{status}");
+}
+
+#[test]
+fn a_change_from_another_machine_not_applied_yet_doesnt_get_in_the_way_of_a_switch() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    let laptop = laptop_with(&world, "personal");
+    laptop.live(".gitconfig", "personal, newer\n");
+    laptop.ok(&["capture", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.ok(&["pull"]);
+
+    mini.ok(&["profile", "use", "work", "--yes"]);
+
+    finishes_the_switch_to(&mini, "work");
+}
+
+#[test]
+fn switching_twice_without_applying_leaves_only_an_apply() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    mini.ok(&["profile", "add", "studio"]);
+    mini.ok(&["profile", "use", "studio", "--yes"]);
+    mini.live(".gitconfig", "studio\n");
+    mini.ok(&["track", "~/.gitconfig", "--yes"]);
+    mini.ok(&["profile", "use", "personal", "--yes"]);
+    mini.ok(&["apply", "--yes"]);
+
+    mini.ok(&["profile", "use", "work", "--yes"]);
+    mini.ok(&["profile", "use", "studio", "--yes"]);
+
+    finishes_the_switch_to(&mini, "studio");
+}
+
+#[test]
+fn a_switch_from_a_profile_removed_on_another_machine_leaves_only_an_apply() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    let laptop = laptop_with(&world, "work");
+    mini.ok(&["profile", "remove", "work", "--yes"]);
+    mini.ok(&["push"]);
+    for _ in 0..2 {
+        assert!(
+            laptop
+                .run(&["pull"])
+                .err
+                .unwrap()
+                .contains("`work` isn't in")
+        );
+    }
+
+    laptop.ok(&["profile", "use", "personal", "--yes"]);
+
+    finishes_the_switch_to(&laptop, "personal");
+}
+
+#[test]
+fn use_asks_and_names_the_changes_that_arent_captured() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    mini.live(".gitconfig", "edited\n")
+        .live(".zshrc", "edited\n");
+
+    let no = mini.answer(&["profile", "use", "work"], "n\n");
+    assert!(mini.ok(&["status"]).contains("· profile personal\n"));
+    let unasked = mini.run(&["profile", "use", "work"]);
+    let yes = mini.answer(&["profile", "use", "work"], "y\n");
+
+    insta::assert_snapshot!(no.out);
+    assert_eq!(
+        unasked.err.unwrap(),
+        "nothing written: there's no terminal to confirm on; run again with --yes"
+    );
+    insta::assert_snapshot!(yes.out);
+    mini.ok(&["capture", "--yes"]);
+    let shared = fs::read_to_string(mini.repo().join("work/.gitconfig")).unwrap();
+    assert_eq!(shared, "work\n");
+    assert_eq!(mini.read_live(".gitconfig").as_deref(), Some("edited\n"));
+}
+
+#[test]
+fn add_copies_on_a_yes_and_starts_empty_otherwise() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+
+    let copied = mini.answer(&["profile", "add", "laptop"], "y\n");
+    insta::assert_snapshot!(copied.out);
+    let empty = mini.answer(&["profile", "add", "studio"], "\n");
+    assert!(
+        empty.out.contains("Added profile studio, empty."),
+        "{}",
+        empty.out
+    );
+    let taken = mini.answer(&["profile", "add", "work"], "y\n");
+    assert_eq!(taken.out, "", "refused before it asks");
+    assert_eq!(taken.err.unwrap(), "there's already a profile `work`");
+
+    let mut all = said(
+        &mini,
+        &[
+            &["profile", "add", "other"],
+            &["profile", "add", "mini", "--copy"],
+            &["profile"],
+        ],
+    );
+    let switched = mini.ok(&["profile", "use", "mini", "--yes"]);
+    assert!(
+        switched.ends_with("Everything is in sync (2 files).\n"),
+        "{switched}"
+    );
+    all += &said(
+        &mini,
+        &[&["profile", "use", "studio", "--yes"], &["profile"]],
+    );
+    // Nothing tracked to copy, so there's nothing to ask.
+    let nothing = mini.answer(&["profile", "add", "next"], "");
+    assert!(!nothing.out.contains('?'), "{}", nothing.out);
+    insta::assert_snapshot!(all);
+}
+
+// The scan looks at every line a push sends, and the copy is all new lines.
+#[test]
+fn a_secret_allowed_in_one_profile_is_allowed_in_its_copy() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    mini.live(".zshrc", &format!("export GITHUB_TOKEN={token}\n"));
+    mini.publish();
+    let plan = mini.ok(&["capture", "--yes"]);
+    let allow: Vec<&str> = plan
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            ["[[secrets", "file =", "rule =", "fingerprint ="]
+                .iter()
+                .any(|start| line.starts_with(start))
+        })
+        .collect();
+    assert_eq!(allow.len(), 4, "{plan}");
+    let manifest = format!("{}\n{}\n", mini.manifest(), allow.join("\n"));
+    write(&mini.repo().join("dotlens.toml"), &manifest);
+    git(&mini.repo(), &["commit", "-qam", "Allow it"]);
+    mini.ok(&["capture", "--yes"]);
+    mini.ok(&["push"]);
+
+    mini.ok(&["profile", "add", "work", "--copy"]);
+
+    mini.ok(&["push"]);
+}
+
+#[test]
+fn remove_shows_what_goes_and_asks() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    write(&mini.repo().join("work/notes"), "x\n");
+    git(&mini.repo(), &["add", "-A"]);
+    git(&mini.repo(), &["commit", "-q", "-m", "notes"]);
+
+    let no = mini.answer(&["profile", "remove", "work"], "n\n");
+    assert!(no.out.ends_with("Nothing removed.\n"), "{}", no.out);
+    assert!(mini.repo().join("work/.gitconfig").exists());
+    let yes = mini.answer(&["profile", "remove", "work"], "y\n");
+
+    insta::assert_snapshot!(yes.out);
+    assert!(!mini.repo().join("work/.gitconfig").exists());
+    mini.ok(&["profile", "add", "empty"]);
+    insta::assert_snapshot!(said(
+        &mini,
+        &[
+            &["profile", "remove", "empty", "--yes"],
+            &["profile", "remove", "personal", "--yes"],
+        ]
+    ));
+}
+
+#[test]
+fn a_profile_removed_on_one_machine_is_replaced_on_the_other() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    let laptop = laptop_with(&world, "work");
+    mini.ok(&["profile", "remove", "work", "--yes"]);
+    mini.ok(&["push"]);
+
+    insta::assert_snapshot!(said(
+        &laptop,
+        &[
+            &["pull"],
+            &["status"],
+            &["profile", "add", "other"],
+            &["profile"],
+            &["profile", "use", "personal", "--yes"],
+        ]
+    ));
+    assert_eq!(laptop.read_live(".gitconfig").as_deref(), Some("work\n"));
+}
+
+/// `mini`, with `~/.claude` in both `personal` and `work`, and a `settings.json` that only
+/// `personal` has captured.
+#[track_caller]
+fn mini_with_claude(world: &World) -> Machine<'_> {
+    let mini = world.machine("mini");
+    mini.live(".claude/CLAUDE.md", "hi\n");
+    mini.publish_as("personal");
+    mini.ok(&["profile", "add", "work", "--copy"]);
+    mini.live(SETTINGS, "{}\n");
+    // `work` tracks the file too, but has no copy, so a plain capture takes it.
+    mini.ok(&["capture", "--yes"]);
+    assert!(mini.repo().join("personal").join(SETTINGS).exists());
+    mini
+}
+
+const SETTINGS: &str = ".claude/settings.json";
+
+// The records can't tell a file the other profile left here from one made here: both are new.
+#[test]
+fn a_plain_capture_after_a_switch_leaves_the_other_profiles_new_file_until_its_named() {
+    let world = World::new();
+    let mini = mini_with_claude(&world);
+    let shared = mini.repo().join("work").join(SETTINGS);
+    mini.ok(&["profile", "use", "work", "--yes"]);
+
+    let left = mini.ok(&["capture", "--yes"]);
+    assert!(!shared.exists(), "{left}");
+    insta::assert_snapshot!(left);
+    let skipped = mini.answer(&["capture"], "s\n");
+    assert!(!shared.exists(), "{}", skipped.out);
+    insta::assert_snapshot!(skipped.out);
+
+    mini.ok(&["capture", "~/.claude/settings.json", "--yes"]);
+    assert!(shared.exists());
+}
+
+#[test]
+fn a_file_deleted_in_one_profile_isnt_captured_there_again_from_the_other() {
+    let world = World::new();
+    let mini = mini_with_claude(&world);
+    mini.ok(&["profile", "use", "work", "--yes"]);
+    mini.ok(&["capture", "~/.claude/settings.json", "--yes"]);
+    fs::remove_file(mini.env.home.join(SETTINGS)).unwrap();
+    mini.ok(&["capture", "--yes"]);
+    mini.ok(&["profile", "use", "personal", "--yes"]);
+    mini.ok(&["apply", "--yes"]);
+    assert!(mini.read_live(SETTINGS).is_some());
+    mini.ok(&["profile", "use", "work", "--yes"]);
+
+    let left = mini.ok(&["capture", "--yes"]);
+
+    assert!(!mini.repo().join("work").join(SETTINGS).exists(), "{left}");
+}
+
+// A tracked file that isn't in a folder can't be ignored, only untracked.
+#[test]
+fn a_whole_tracked_file_the_other_profile_has_is_asked_about_without_ignore() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    mini.ok(&["profile", "use", "work", "--yes"]);
+    let entry = "\n[[entry]]\nprofile = \"work\"\ntarget = \"~/.zshrc\"\n";
+    write(
+        &mini.repo().join("dotlens.toml"),
+        &(mini.manifest() + entry),
+    );
+    git(&mini.repo(), &["commit", "-qam", "By hand"]);
+
+    let asked = mini.answer(&["capture"], "i\nt\ny\n");
+
+    assert_eq!(asked.err, None, "{}", asked.out);
+    let question = "New file ~/.zshrc, which personal has too: [t]rack or [s]kip?";
+    assert_eq!(asked.out.matches(question).count(), 2, "{}", asked.out);
+    assert!(mini.repo().join("work/.zshrc").exists());
+}
+
+#[test]
+fn a_machine_set_up_again_leaves_the_other_profiles_new_file() {
+    let world = World::new();
+    let mini = mini_with_claude(&world);
+    mini.ok(&["push"]);
+    fs::remove_dir_all(mini.repo()).unwrap();
+    fs::remove_file(mini.env.config_dir.join("config.toml")).unwrap();
+
+    mini.ok(&["clone", world.hub_url(), "--profile", "work"]);
+    let left = mini.ok(&["capture", "--yes"]);
+
+    assert!(!mini.repo().join("work").join(SETTINGS).exists(), "{left}");
+}
+
+// Both profiles take every file then, and neither has one.
+#[test]
+fn a_profile_copied_before_the_first_capture_doesnt_hold_it_back() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "z\n").live(".claude/CLAUDE.md", "hi\n");
+    mini.ok(&["init", "--profile", "personal", "--yes"]);
+    mini.ok(&["profile", "add", "work", "--copy"]);
+
+    let captured = mini.ok(&["capture", "--yes"]);
+
+    assert!(captured.contains("Captured 2 files."), "{captured}");
+}
+
+/// `mini`, about to go from `work` to `personal`, with a file of each kind in `~/.config/app`:
+/// `other` has another version in `personal`, `new` is only there, `left` is only in `work`,
+/// `edited` has a change that isn't captured, and `folder` is a folder in `personal`.
+#[track_caller]
+fn mini_with_each_kind(world: &World) -> Machine<'_> {
+    let mini = world.machine("mini");
+    mini.ok(&["init", "--machine", "mini", "--profile", "work"]);
+    for name in ["edited", "folder", "left", "other"] {
+        mini.live(&format!(".config/app/{name}"), "work\n");
+    }
+    mini.ok(&["track", "~/.config/app", "--yes"]);
+    let entry =
+        "\n[profiles.personal]\n\n[[entry]]\nprofile = \"personal\"\ntarget = \"~/.config/app\"\n";
+    write(
+        &mini.repo().join("dotlens.toml"),
+        &(mini.manifest() + entry),
+    );
+    for name in ["edited", "folder/inside", "new", "other"] {
+        let path = mini.repo().join("personal/.config/app").join(name);
+        write(&path, "personal\n");
+    }
+    git(&mini.repo(), &["add", "-A"]);
+    git(&mini.repo(), &["commit", "-qm", "By hand"]);
+    mini.live(".config/app/edited", "mine\n");
+    mini
+}
+
+#[test]
+fn a_switch_says_what_happens_to_each_kind_of_file() {
+    let world = World::new();
+    let mini = mini_with_each_kind(&world);
+
+    let switched = mini.answer(&["profile", "use", "personal"], "y\n");
+
+    insta::assert_snapshot!(switched.out);
+}
+
+// This machine's records of `work` are old, and `personal` has written the file since. Compared
+// with them, the contents of `personal` would read as a change to capture into `work`.
+#[test]
+fn a_machine_set_up_again_with_another_profile_doesnt_trust_its_old_records() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    fs::remove_dir_all(mini.repo()).unwrap();
+    fs::remove_file(mini.env.config_dir.join("config.toml")).unwrap();
+
+    mini.ok(&["clone", world.hub_url(), "--profile", "work"]);
+    mini.ok(&["capture", "--yes"]);
+
+    let shared = fs::read_to_string(mini.repo().join("work/.gitconfig")).unwrap();
+    assert_eq!(shared, "work\n");
+    let status = mini.ok(&["status"]);
+    assert!(status.contains("~/.gitconfig"), "{status}");
+}
+
+// What it says before the question is what `apply` then does.
+#[test]
+fn use_says_what_an_apply_will_write_before_it_asks() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    mini.ok(&["profile", "use", "work", "--yes"]);
+    mini.ok(&["apply", "--yes"]);
+    for name in ["a", "b", "c", "d", "e"] {
+        mini.live(&format!(".config/app/{name}"), "x\n");
+    }
+    mini.ok(&["track", "~/.config/app", "--yes"]);
+    mini.ok(&["profile", "use", "personal", "--yes"]);
+    mini.ok(&["apply", "--yes"]);
+    fs::remove_dir_all(mini.env.home.join(".config/app")).unwrap();
+
+    let asked = mini.answer(&["profile", "use", "work"], "y\n");
+
+    let says = "\nThen `dotlens apply` replaces ~/.gitconfig and adds ~/.config/app/a, ~/.config/app/b, ~/.config/app/c and 2 more.\n";
+    let (before, after) = asked.out.split_once("Switch to work?").unwrap();
+    assert!(before.contains(says), "{before}");
+    assert!(after.contains("~/.config/app/e  not on this machine yet"));
+    let applied = mini.ok(&["apply", "--yes"]);
+    assert!(applied.contains("Applied 6 files."), "{applied}");
+}
+
+#[test]
+fn a_file_never_synced_here_is_listed_apart_from_one_changed_on_both_sides() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    let phone = world.machine("phone");
+    phone.live(".gitconfig", "phone\n");
+    phone.ok(&[
+        "clone",
+        world.hub_url(),
+        "--machine",
+        "phone",
+        "--profile",
+        "personal",
+    ]);
+    phone.ok(&["apply", "--yes"]);
+    phone.live(".zshrc", "phone\n");
+    mini.capture_and_push(".zshrc", "mini\n");
+    phone.ok(&["pull"]);
+
+    insta::assert_snapshot!(phone.ok(&["status"]));
+    let capture = phone.ok(&["capture", "--yes"]);
+    assert!(
+        capture.contains("  2 files waiting for your choice (see `dotlens status`)\n"),
+        "{capture}"
+    );
+}
+
+#[test]
+fn profile_list_is_profile() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+
+    assert_eq!(mini.ok(&["profile", "list"]), mini.ok(&["profile"]));
+}
+
+/// Lists `profiles` in the machine's config by hand, as 0.1.0 could write it.
+fn use_by_hand(machine: &Machine, profiles: &str) {
+    let path = machine.env.config_dir.join("config.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("profiles"))
+        .unwrap();
+    fs::write(
+        &path,
+        text.replace(line, &format!("profiles = [{profiles}]")),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_config_with_two_profiles_works_until_the_machine_switches() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    mini.ok(&["profile", "add", "extra"]);
+    use_by_hand(&mini, r#""personal", "extra""#);
+
+    mini.live(".zshrc", "z2\n").live(".npmrc", "n\n");
+    mini.ok(&["capture", "--yes"]);
+    mini.ok(&["track", "~/.npmrc", "--profile", "extra", "--yes"]);
+    let status = mini.ok(&["status"]);
+    assert!(status.contains("· profiles personal, extra\n"), "{status}");
+    assert!(
+        status.contains("Everything is in sync (3 files)."),
+        "{status}"
+    );
+
+    insta::assert_snapshot!(said(
+        &mini,
+        &[
+            &["profile"],
+            &["profile", "use", "extra", "--yes"],
+            &["profile"],
+        ]
+    ));
+}
+
+#[test]
+fn two_profiles_that_overlap_are_refused_with_the_way_out() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    use_by_hand(&mini, r#""personal", "work""#);
+
+    insta::assert_snapshot!(said(
+        &mini,
+        &[&["status"], &["profile", "use", "personal", "--yes"]]
+    ));
+}
+
+#[test]
+fn track_in_a_profile_this_machine_doesnt_use_names_the_command() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    mini.live(".npmrc", "x\n");
+
+    let run = mini.run(&["track", "~/.npmrc", "--profile", "work", "--yes"]);
+
+    assert_eq!(
+        run.err.unwrap(),
+        "this machine doesn't use profile `work`; `dotlens profile use work` switches to it"
+    );
+}
+
+// The command it could name wouldn't work: the machine isn't set up.
+#[test]
+fn clone_with_a_profile_that_isnt_there_names_the_ones_that_are() {
+    let world = World::new();
+    mini_with_two(&world);
+    let laptop = world.machine("laptop");
+
+    let run = laptop.run(&["clone", world.hub_url(), "--profile", "wrok"]);
+
+    assert_eq!(
+        run.err.unwrap(),
+        "dotlens.toml has no profile `wrok`; it has personal, work"
+    );
+    assert!(!laptop.repo().exists());
+}
+
+/// A plain capture on `mini`, which must leave what's shared at `repo_path` alone.
+#[track_caller]
+fn assert_capture_leaves(mini: &Machine, repo_path: &str) {
+    let status = mini.ok(&["status"]);
+    let differs = "Differs from the data repo; choose for each:\n  ~/.gitconfig";
+    assert!(status.contains(differs), "{status}");
+    mini.ok(&["capture", "--yes"]);
+    let shared = fs::read_to_string(mini.repo().join(repo_path)).unwrap();
+    assert_eq!(shared, "personal\n");
+}
+
+// `untrack` drops the sync record only on the machine it runs on. If the other machine kept its
+// record, an older edit there would read as made since the file was tracked again.
+#[test]
+fn a_file_untracked_and_tracked_again_elsewhere_keeps_the_shared_version() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    let laptop = laptop_with(&world, "personal");
+    mini.live(".gitconfig", "mine\n");
+    laptop.ok(&["untrack", "~/.gitconfig", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.ok(&["pull"]);
+
+    laptop.ok(&["track", "~/.gitconfig", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.ok(&["pull"]);
+
+    assert_capture_leaves(&mini, "personal/.gitconfig");
+}
+
+// Status fails on the pattern, and with it recording what matches.
+#[test]
+fn a_file_untracked_beside_a_bad_pattern_and_tracked_again_keeps_the_shared_version() {
+    let world = World::new();
+    let mini = mini_with_two(&world);
+    let laptop = laptop_with(&world, "personal");
+    mini.live(".gitconfig", "mine\n")
+        .live(".config/app/a", "a\n");
+    laptop.ok(&["untrack", "~/.gitconfig", "--yes"]);
+    let good = laptop.manifest();
+    let bad =
+        "\n[[entry]]\nprofile = \"personal\"\ntarget = \"~/.config/app\"\nignore = [\"{a\"]\n";
+    let push = |manifest: &str| {
+        write(&laptop.repo().join("dotlens.toml"), manifest);
+        git(&laptop.repo(), &["commit", "-qam", "By hand"]);
+        git(&laptop.repo(), &["push", "-q"]);
+    };
+    push(&format!("{good}{bad}"));
+    let err = mini.run(&["pull"]).err.unwrap();
+    assert!(err.contains("isn't a valid pattern"), "{err}");
+
+    push(&good);
+    laptop.ok(&["track", "~/.gitconfig", "--yes"]);
+    laptop.ok(&["push"]);
+    mini.ok(&["pull"]);
+
+    assert_capture_leaves(&mini, "personal/.gitconfig");
+}
+
+// The names at setup
+
+#[test]
+fn init_asks_for_the_first_profiles_name_and_says_what_its_for() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    let named = mini.answer(&["init", "--machine", "mini"], "work\n");
+    insta::assert_snapshot!(named.out);
+
+    for (machine, args, answers, profile) in [
+        ("enter", &["init"][..], "\n", "personal"),
+        ("flag", &["init", "--profile", "studio"], "", "studio"),
+        ("yes", &["init", "--yes"], "", "base"),
+    ] {
+        let machine = world.machine(machine);
+        let run = machine.answer(args, answers);
+        assert_eq!(run.err, None, "{}", run.out);
+        let manifest = machine.manifest();
+        let named = format!("[profiles.{profile}]");
+        assert!(manifest.contains(&named), "{args:?}: {manifest}");
+        assert_eq!(run.out.contains('['), answers == "\n", "{}", run.out);
+    }
+    let script = world.machine("script");
+    script.ok(&["init"]);
+    assert!(script.manifest().contains("[profiles.base]"));
+}
+
+#[test]
+fn init_with_a_name_it_cant_use_creates_nothing() {
+    let world = World::new();
+    let mini = world.machine("mini");
+
+    let run = mini.answer(&["init"], "my mac\n");
+
+    assert_eq!(
+        run.err.unwrap(),
+        "profile name `my mac` must be letters, digits, `-` or `_`, starting with a letter or digit"
+    );
+    assert!(!mini.repo().exists());
+    assert!(!mini.env.config_dir.exists());
+}
+
+#[test]
+fn init_refuses_before_it_asks() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.ok(&["init"]);
+
+    let run = mini.answer(&["init", "~/other"], "work\n");
+
+    assert_eq!(run.out, "");
+    assert!(run.err.unwrap().contains("already set up"));
 }
