@@ -2,11 +2,13 @@
 source: crates/dotlens/tests/sync.rs
 expression: run.out
 ---
-Created a data repo at ~/dotfiles for machine mini, with profile base.
-Track ~/.pi/agent (pi recipe)? [y/N] Tracking ~/.pi/agent in base with the pi recipe (version 1).
+A profile is a complete set of config files. Machines that use the same profile stay in sync.
+Name it for how you'll use it, like personal or work.
+This machine's profile [personal]: Created a data repo at ~/dotfiles for machine mini, with profile personal.
+Track ~/.pi/agent (pi recipe)? [y/N] Tracking ~/.pi/agent in personal with the pi recipe (version 1).
   Tracks:  settings.json, keybindings.json, AGENTS.md, AGENTS.override.md, CLAUDE.md, SYSTEM.md, APPEND_SYSTEM.md, models.json, mcp.json
   Always left out: secrets, logs, caches, node_modules/ and state files (see `dotlens rules`).
-Track ~/.zshrc? [y/N] Track ~/.gitconfig? [y/N] Tracking ~/.gitconfig in base.
+Track ~/.zshrc? [y/N] Track ~/.gitconfig? [y/N] Tracking ~/.gitconfig in personal.
 Warning: ~/.gitconfig can hold tokens in `insteadOf` URLs, or `credential.helper store`; use the Keychain credential helper.
 
 Capture what's tracked with `dotlens capture`.

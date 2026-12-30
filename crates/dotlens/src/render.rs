@@ -1,6 +1,7 @@
 //! How states and diffs read on the terminal. Diffs come from the engine with secrets already
 //! masked; this only lays them out.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use dotlens_core::{FileDiff, FileStatus, LineKind, Side, State};
@@ -18,7 +19,10 @@ pub(crate) fn state(file: &FileStatus) -> String {
     match file.state {
         State::Clean { .. } => "in sync".into(),
         State::MissingHere => "not on this machine yet".into(),
-        State::Untracked => "new here, not captured yet".into(),
+        State::Untracked => match &file.also_in {
+            Some(profile) => format!("new here; {profile} has it too"),
+            None => "new here, not captured yet".into(),
+        },
         State::ChangedHere { mode_only } => format!("{}changed here", mode(mode_only)),
         State::DeletedHere => "deleted here".into(),
         State::ChangedThere { mode_only } => format!("{}changed {}", mode(mode_only), there()),
@@ -28,13 +32,21 @@ pub(crate) fn state(file: &FileStatus) -> String {
             mode_only,
             ..
         } => format!(
-            "{}differs from the data repo, and this machine hasn't synced it before",
+            "{}differs from the data repo, and dotlens can't tell which is newer",
             mode(mode_only)
         ),
         State::Conflict { mode_only, .. } => {
             format!("{}changed here and {}", mode(mode_only), there())
         }
     }
+}
+
+/// "every machine that uses work": whose files change when this machine's version of `files` is
+/// kept.
+pub(crate) fn everywhere<'a>(files: impl IntoIterator<Item = &'a FileStatus>) -> String {
+    let profiles: BTreeSet<&str> = files.into_iter().map(|f| f.profile.as_str()).collect();
+    let profiles: Vec<&str> = profiles.into_iter().collect();
+    format!("every machine that uses {}", profiles.join(" or "))
 }
 
 /// `count` and the noun, pluralized: "1 file", "3 files".

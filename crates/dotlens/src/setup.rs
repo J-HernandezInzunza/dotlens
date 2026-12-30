@@ -5,9 +5,10 @@ use std::process::Command;
 
 use dotlens_core::{
     Env, HomePath, MachineName, Manifest, ProfileName, RepoLink, SUGGESTED_FILES, Track,
-    clone_repo, recipes, set_up_machine,
+    check_new_repo, clone_repo, recipes, set_up_machine, view,
 };
 
+use crate::profile::{parse, tracked};
 use crate::render::{count, rows};
 use crate::track::print_tracked;
 use crate::{CliError, Terminal, status, sync};
@@ -17,11 +18,16 @@ pub(crate) fn init(
     term: &mut Terminal,
     repo: &Path,
     machine: Option<String>,
-    profile: String,
+    profile: Option<String>,
     yes: bool,
 ) -> Result<(), CliError> {
     let machine = machine_name(machine)?;
-    let profile = ProfileName::try_from(profile).map_err(CliError::Message)?;
+    check_new_repo(&env, repo)?;
+    let profile = parse(match profile {
+        Some(name) => name,
+        None if term.interactive && !yes => first_profile(term)?,
+        None => "base".into(),
+    })?;
     let home = env.home.clone();
     let mut ctx = dotlens_core::init(env, repo, machine.clone(), profile.clone())?;
     writeln!(
@@ -97,19 +103,31 @@ pub(crate) fn init(
     Ok(())
 }
 
+fn first_profile(term: &mut Terminal) -> Result<String, CliError> {
+    writeln!(
+        term.out,
+        "A profile is a complete set of config files. Machines that use the same profile stay in sync.\nName it for how you'll use it, like personal or work."
+    )?;
+    let name = term.ask("This machine's profile [personal]:")?;
+    Ok(match name.is_empty() {
+        true => "personal".into(),
+        false => name,
+    })
+}
+
 pub(crate) fn clone(
     env: Env,
     term: &mut Terminal,
     url: &str,
     repo: &Path,
     machine: Option<String>,
-    profiles: Vec<String>,
+    profile: Option<String>,
 ) -> Result<(), CliError> {
     let machine = machine_name(machine)?;
     let home = env.home.clone();
     let manifest = clone_repo(&env, url, repo)?;
-    let set_up = choose_profiles(term, &manifest, profiles)
-        .and_then(|profiles| Ok(set_up_machine(env, repo, machine.clone(), profiles)?));
+    let set_up = choose_profile(term, &manifest, profile)
+        .and_then(|profile| Ok(set_up_machine(env, repo, machine.clone(), profile)?));
     let mut ctx = match set_up {
         Ok(ctx) => ctx,
         Err(err) => {
@@ -129,49 +147,38 @@ pub(crate) fn clone(
     status::status(&ctx, term, false)
 }
 
-fn choose_profiles(
+fn choose_profile(
     term: &mut Terminal,
     manifest: &Manifest,
-    given: Vec<String>,
-) -> Result<Vec<ProfileName>, CliError> {
-    let parse = |names: Vec<String>| -> Result<Vec<ProfileName>, CliError> {
-        names
-            .into_iter()
-            .map(|name| ProfileName::try_from(name).map_err(CliError::Message))
-            .collect()
-    };
-    if !given.is_empty() {
-        return parse(given);
+    given: Option<String>,
+) -> Result<ProfileName, CliError> {
+    if let Some(name) = given {
+        return parse(name);
     }
-    let names: Vec<&str> = manifest.profiles.keys().map(|p| p.as_str()).collect();
-    match names.as_slice() {
+    let profiles = view::profile_rows(manifest, &[]);
+    match profiles.as_slice() {
         [] => Err(CliError::Message(
             "the data repo has no profiles in dotlens.toml".into(),
         )),
-        [only] => parse(vec![only.to_string()]),
+        [only] => Ok(only.name.clone()),
         several if term.interactive => {
-            let question = format!(
-                "This data repo has profiles {}. Which does this machine use (comma-separated)?",
-                several.join(", ")
-            );
-            let answer = term.ask(&question)?;
-            let chosen: Vec<String> = answer
-                .split(',')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(String::from)
-                .collect();
-            if chosen.is_empty() {
+            writeln!(term.out, "This data repo has several profiles:")?;
+            rows(term.out, &tracked(several))?;
+            let answer = term.ask("Which one does this machine use?")?;
+            if answer.is_empty() {
                 return Err(CliError::Message(
                     "no profile chosen; nothing set up".into(),
                 ));
             }
-            parse(chosen)
+            parse(answer)
         }
-        several => Err(CliError::Message(format!(
-            "the data repo has profiles {}; choose this machine's with --profile (repeat for several)",
-            several.join(", ")
-        ))),
+        several => {
+            let names: Vec<&str> = several.iter().map(|row| row.name.as_str()).collect();
+            Err(CliError::Message(format!(
+                "the data repo has profiles {}; choose this machine's with --profile",
+                names.join(", ")
+            )))
+        }
     }
 }
 

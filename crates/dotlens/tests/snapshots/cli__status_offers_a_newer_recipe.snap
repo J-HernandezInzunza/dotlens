@@ -2,7 +2,7 @@
 source: crates/dotlens/tests/cli.rs
 expression: out
 ---
-Data repo [tmp]/repo · machine mini · profiles base
+Data repo [tmp]/repo · machine mini · profile base
 
 To capture, with `dotlens capture`:
   ~/.pi/agent/settings.json  new here, not captured yet

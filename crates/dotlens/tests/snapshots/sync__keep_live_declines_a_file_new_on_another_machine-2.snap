@@ -2,10 +2,10 @@
 source: crates/dotlens/tests/sync.rs
 expression: status
 ---
-Data repo ~/dotfiles · machine laptop · profiles base
+Data repo ~/dotfiles · machine laptop · profile base
 
 To apply, with `dotlens apply`:
   ~/.config/app/b.toml  deleted on mini
-  Or keep this machine's: dotlens capture --keep-live <path>
+  Or keep this machine's version, for every machine that uses base: dotlens capture --keep-live <path>
 
 2 files in sync.

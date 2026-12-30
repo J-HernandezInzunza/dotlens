@@ -58,7 +58,7 @@ pub use profiles::{RemoveProfilePlan, UseProfilePlan};
 pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
-pub use setup::{clone_repo, init, set_up_machine};
+pub use setup::{check_new_repo, clone_repo, init, set_up_machine};
 pub use state::{MachineId, Op, Record, RepoId, StateLock, SyncState};
 pub use sync::{CommitInfo, Fetcher, PullOutcome, PushFinding, PushPlan};
 pub use track::{

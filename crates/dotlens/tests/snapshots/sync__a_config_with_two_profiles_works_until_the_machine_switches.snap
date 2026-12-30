@@ -1,0 +1,31 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: "said(&mini,\n&[&[\"profile\"], &[\"profile\", \"use\", \"extra\", \"--yes\"], &[\"profile\"],])"
+---
+$ dotlens profile
+This machine uses:
+  extra     ~/.npmrc
+  personal  ~/.zshrc, ~/.gitconfig
+
+Other profiles:
+  work      ~/.gitconfig
+
+$ dotlens profile use extra --yes
+Switching from personal to extra.
+
+No longer synced here; the files stay as they are:
+  ~/.zshrc, ~/.gitconfig
+
+This machine now uses extra.
+
+Data repo ~/dotfiles · machine mini · profile extra
+
+Everything is in sync (1 file).
+
+$ dotlens profile
+This machine uses:
+  extra     ~/.npmrc
+
+Other profiles:
+  personal  ~/.zshrc, ~/.gitconfig
+  work      ~/.gitconfig

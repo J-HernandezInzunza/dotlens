@@ -1,0 +1,42 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: "said(&laptop,\n&[&[\"pull\"], &[\"status\"], &[\"profile\", \"add\", \"other\"], &[\"profile\"],\n&[\"profile\", \"use\", \"personal\", \"--yes\"],])"
+---
+$ dotlens pull
+error: `[tmp]/laptop/.config/dotlens/config.toml` has problems:
+  - profile `work` isn't in dotlens.toml
+Choose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.
+
+$ dotlens status
+error: `[tmp]/laptop/.config/dotlens/config.toml` has problems:
+  - profile `work` isn't in dotlens.toml
+Choose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.
+
+$ dotlens profile add other
+error: `[tmp]/laptop/.config/dotlens/config.toml` has problems:
+  - profile `work` isn't in dotlens.toml
+Choose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.
+
+$ dotlens profile
+This machine uses:
+  work      isn't in dotlens.toml; choose another with `dotlens profile use <name>`
+
+Other profiles:
+  personal  ~/.zshrc, ~/.gitconfig
+
+$ dotlens profile use personal --yes
+Switching from work to personal.
+
+Couldn't check for changes that aren't captured:
+  profile `work` isn't in dotlens.toml
+
+Then `dotlens apply` replaces ~/.gitconfig and adds ~/.zshrc.
+
+This machine now uses personal.
+
+Data repo ~/dotfiles · machine laptop · profile personal
+
+To apply, with `dotlens apply`:
+  ~/.gitconfig  changed on mini
+  ~/.zshrc      not on this machine yet
+  Or keep this machine's version, for every machine that uses personal: dotlens capture --keep-live <path>

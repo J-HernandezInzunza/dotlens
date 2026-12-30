@@ -136,3 +136,41 @@ fn a_new_file_chosen_in_the_tree_is_captured_with_the_save() {
         "Capture `~/.config/herdr/keys.toml` from mini"
     );
 }
+
+#[test]
+fn a_new_file_another_profile_has_too_is_chosen_by_itself() {
+    let (world, mut mini) = new_files();
+    let work = dotlens_core::ProfileName::try_from("work".to_string()).unwrap();
+    mini.add_profile(&work, true).unwrap();
+    for path in [
+        ".claude/CLAUDE.md",
+        ".config/herdr/keys.toml",
+        ".config/herdr/themes/dawn.toml",
+        ".config/herdr/themes/dusk.toml",
+    ] {
+        crate::world::write(&mini.repo().join("work").join(path), "theirs\n");
+    }
+    world.git_at(mini.repo(), &["add", "-A"]);
+    world.git_at(mini.repo(), &["commit", "-qm", "By hand"]);
+    let (mut app, mut engine) = screen(&mut mini);
+
+    keys(&mut app, &mut engine, "A");
+    assert_eq!(
+        notice(&app),
+        (
+            NoticeKind::Info,
+            "4 new files are in another profile too: choose those one by one.".into()
+        )
+    );
+    let (title, pane) = crate::pane::lines(&app, 60);
+    assert_eq!(title, " ~/.claude/CLAUDE.md · new here; work has it too ");
+    let said: Vec<String> = pane.iter().map(|line| line.to_string()).collect();
+    assert_eq!(said[0], "New here, and work has it too.");
+
+    keys(&mut app, &mut engine, "c⏎");
+    drop(engine);
+    assert_eq!(
+        world.subjects(&mini)[0],
+        "Capture `~/.claude/CLAUDE.md` from mini"
+    );
+}

@@ -246,7 +246,7 @@ fn keeping_mine_over_a_file_new_elsewhere_removes_it_from_the_repo_in_red() {
     );
     let text = plan_text(&app);
     assert!(
-        text.contains("~/.vimrc  new on laptop; removes it from the data repo"),
+        text.contains("~/.vimrc  not here yet; removes it from the data repo"),
         "{text}"
     );
     assert!(

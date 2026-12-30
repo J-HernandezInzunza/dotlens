@@ -1,0 +1,9 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: named.out
+---
+A profile is a complete set of config files. Machines that use the same profile stay in sync.
+Name it for how you'll use it, like personal or work.
+This machine's profile [personal]: Created a data repo at ~/dotfiles for machine mini, with profile work.
+
+To share it, add a private remote (`git -C ~/dotfiles remote add origin <url>`) and run `dotlens push`.

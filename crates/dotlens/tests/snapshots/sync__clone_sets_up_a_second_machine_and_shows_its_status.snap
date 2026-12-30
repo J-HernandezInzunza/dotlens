@@ -4,8 +4,8 @@ expression: out
 ---
 Cloned [tmp]/hub.git into ~/dotfiles for machine laptop.
 
-Data repo ~/dotfiles · machine laptop · profiles base
+Data repo ~/dotfiles · machine laptop · profile base
 
 To apply, with `dotlens apply`:
   ~/.zshrc  not on this machine yet
-  Or keep this machine's: dotlens capture --keep-live <path>
+  Or keep this machine's version, for every machine that uses base: dotlens capture --keep-live <path>

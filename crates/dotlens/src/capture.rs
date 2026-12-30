@@ -4,10 +4,11 @@ use std::io::Write;
 
 use dotlens_core::{
     Action, CaptureView, Context, FileStatus, HomePath, LeftOutEntry, LeftOutReason, Overview,
-    Pick, State, Warning,
+    Pick, Row, State, Warning,
 };
 
-use crate::render::{self, count};
+use crate::profile::some;
+use crate::render::{self, count, everywhere};
 use crate::{CliError, Terminal};
 
 /// What the command line named.
@@ -69,29 +70,33 @@ pub(crate) fn capture(
     }
 
     let mut ignores: Vec<HomePath> = Vec::new();
-    let mut skipped_new = 0;
-    // Without a terminal, or with --yes, nothing is asked: new files that came with a folder are
-    // left for later.
+    let mut skipped: Vec<&Row> = Vec::new();
+    // Without a terminal, or with --yes, nothing is asked: new files that came with a folder, or
+    // that another profile has too, are left for later.
     let ask = term.interactive && !yes;
-    for (folder, files) in new_files(&overview) {
-        let files: Vec<&FileStatus> = files
+    for (folder, new) in new_files(&overview) {
+        let new: Vec<&Row> = new
             .into_iter()
-            .filter(|file| in_scope(file) && !named(file))
+            .filter(|row| in_scope(&row.file) && !named(&row.file))
             .collect();
         if !ask {
-            skipped_new += files.len();
+            skipped.extend(new);
             continue;
         }
         // A folder with one new file left reads better as that file.
-        let files = match folder {
-            Some(folder) if files.len() > 1 => {
+        let new = match folder {
+            Some(folder) if new.len() > 1 => {
+                let shared = match new.iter().filter(|row| row.file.also_in.is_some()).count() {
+                    0 => String::new(),
+                    shared => format!(", {shared} in another profile too"),
+                };
                 let question = format!(
-                    "New folder {folder} ({}): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each?",
-                    count(files.len(), "file")
+                    "New folder {folder} ({}{shared}): [t]rack all, [i]gnore the folder, [s]kip, or [a]sk about each?",
+                    count(new.len(), "file")
                 );
                 match ask_until(term, &question, &["t", "i", "s", "a"])?.as_str() {
                     "t" => {
-                        picks.extend(files.iter().map(|f| (*f, Action::Track)));
+                        picks.extend(new.iter().map(|row| (&row.file, Action::Track)));
                         continue;
                     }
                     "i" => {
@@ -99,20 +104,30 @@ pub(crate) fn capture(
                         continue;
                     }
                     "s" => {
-                        skipped_new += files.len();
+                        skipped.extend(new);
                         continue;
                     }
-                    _ => files,
+                    _ => new,
                 }
             }
-            _ => files,
+            _ => new,
         };
-        for file in files {
-            let question = format!("New file {}: [t]rack, [i]gnore or [s]kip?", file.path);
-            match ask_until(term, &question, &["t", "i", "s"])?.as_str() {
-                "t" => picks.push((file, Action::Track)),
-                "i" => ignores.push(file.path.clone()),
-                _ => skipped_new += 1,
+        for row in new {
+            let path = &row.file.path;
+            let shared = match &row.file.also_in {
+                Some(profile) => format!(", which {profile} has too"),
+                None => String::new(),
+            };
+            // Only what's in a tracked folder can be ignored; a file tracked by itself can't.
+            let (offer, choices) = match ctx.entry_containing(path) {
+                Some(_) => ("[t]rack, [i]gnore or [s]kip", &["t", "i", "s"][..]),
+                None => ("[t]rack or [s]kip", &["t", "s"][..]),
+            };
+            let question = format!("New file {path}{shared}: {offer}?");
+            match ask_until(term, &question, choices)?.as_str() {
+                "t" => picks.push((&row.file, Action::Track)),
+                "i" => ignores.push(path.clone()),
+                _ => skipped.push(row),
             }
         }
     }
@@ -152,22 +167,38 @@ pub(crate) fn capture(
     }
 
     let mut not_now = Vec::new();
-    if skipped_new > 0 {
-        let hint = if ask {
-            "skipped"
-        } else if term.interactive {
-            "name them, or leave out --yes to choose"
-        } else {
-            "name them, or run on a terminal to choose"
-        };
+    let hint = if ask {
+        "skipped"
+    } else if term.interactive {
+        "name each file, or leave out --yes to choose"
+    } else {
+        "name each file, or run on a terminal to choose"
+    };
+    let (shared, came_along): (Vec<&Row>, Vec<&Row>) = skipped
+        .into_iter()
+        .partition(|row| row.file.also_in.is_some());
+    if !came_along.is_empty() {
         not_now.push(format!(
             "{} in tracked folders ({hint})",
-            count(skipped_new, "new file")
+            count(came_along.len(), "new file")
+        ));
+    }
+    if !shared.is_empty() {
+        let paths: Vec<HomePath> = shared.iter().map(|row| row.file.path.clone()).collect();
+        let who = shared[0].file.also_in.as_ref();
+        let who = match who.filter(|_| shared.iter().all(|row| row.file.also_in.as_ref() == who)) {
+            Some(profile) => profile.to_string(),
+            None => "another profile".into(),
+        };
+        not_now.push(format!(
+            "{} that {who} has too: {} ({hint})",
+            count(paths.len(), "new file"),
+            some(&paths)
         ));
     }
     if needs_choice > 0 {
         not_now.push(format!(
-            "{} changed on both sides or deleted elsewhere (see `dotlens status`)",
+            "{} waiting for your choice (see `dotlens status`)",
             count(needs_choice, "file")
         ));
     }
@@ -219,10 +250,10 @@ pub(crate) fn capture(
     Ok(())
 }
 
-/// New files that only came with a tracked folder, together by the first folder below it; one
-/// directly in it is by itself.
-fn new_files(overview: &Overview) -> Vec<(Option<&HomePath>, Vec<&FileStatus>)> {
-    let mut groups: Vec<(Option<&HomePath>, Vec<&FileStatus>)> = Vec::new();
+/// New files a capture of everything leaves out, together by the first folder below the tracked
+/// one; one directly in it, or tracked by itself, is by itself.
+fn new_files(overview: &Overview) -> Vec<(Option<&HomePath>, Vec<&Row>)> {
+    let mut groups: Vec<(Option<&HomePath>, Vec<&Row>)> = Vec::new();
     let new = overview
         .capture
         .iter()
@@ -233,8 +264,8 @@ fn new_files(overview: &Overview) -> Vec<(Option<&HomePath>, Vec<&FileStatus>)> 
             .iter_mut()
             .find(|(of, _)| folder.is_some() && *of == folder)
         {
-            Some((_, files)) => files.push(&row.file),
-            None => groups.push((folder, vec![&row.file])),
+            Some((_, new)) => new.push(row),
+            None => groups.push((folder, vec![row])),
         }
     }
     groups
@@ -290,9 +321,10 @@ fn check_named(ctx: &Context, files: &[FileStatus], choice: &Choice) -> Result<(
 
 pub(crate) fn needs_a_choice(file: &FileStatus) -> CliError {
     let path = &file.path;
+    let whose = everywhere([file]);
     let choices = match file.state {
         State::DeletedThere => format!(
-            "delete it here with `dotlens apply {path}`, or keep it with `dotlens capture --keep-live {path}`"
+            "delete it here with `dotlens apply {path}`, or keep it, for {whose}, with `dotlens capture --keep-live {path}`"
         ),
         State::DeletedHere => format!(
             "remove it from the data repo with `dotlens capture {path}`, or bring it back with `dotlens apply --take-snapshot {path}`"
@@ -300,10 +332,10 @@ pub(crate) fn needs_a_choice(file: &FileStatus) -> CliError {
         State::Conflict {
             mergeable: true, ..
         } => format!(
-            "choose with `dotlens capture --keep-live {path}`, `dotlens apply --take-snapshot {path}` or `dotlens apply --merge {path}`"
+            "choose with `dotlens capture --keep-live {path}` (this machine's version, for {whose}), `dotlens apply --take-snapshot {path}` or `dotlens apply --merge {path}`"
         ),
         _ => format!(
-            "choose with `dotlens capture --keep-live {path}` or `dotlens apply --take-snapshot {path}`"
+            "choose with `dotlens capture --keep-live {path}` (this machine's version, for {whose}) or `dotlens apply --take-snapshot {path}`"
         ),
     };
     CliError::Message(format!("{path}: {}; {choices}", render::state(file)))

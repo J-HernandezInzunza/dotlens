@@ -323,7 +323,14 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
             (note, format!("{}changed", mode(mode_only)), p.capture)
         }
         State::DeletedHere => ("deleted here".into(), "deleted".into(), p.gone),
-        State::Untracked => ("new".into(), "new".into(), p.fresh),
+        State::Untracked => match &row.file.also_in {
+            Some(profile) => (
+                format!("new here; {profile} has it too"),
+                "new".into(),
+                p.fresh,
+            ),
+            None => ("new".into(), "new".into(), p.fresh),
+        },
         State::ChangedThere { mode_only } => (
             format!("{}changed {}", mode(mode_only), there(row)),
             format!("{}changed", mode(mode_only)),
@@ -334,7 +341,7 @@ pub(crate) fn row_text(p: &Palette, row: &Row) -> RowText {
         State::Conflict {
             first_sync: true, ..
         } => (
-            "differs · first sync here".into(),
+            "differs · can't tell which is newer".into(),
             "differs".into(),
             p.conflict,
         ),

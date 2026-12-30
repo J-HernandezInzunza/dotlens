@@ -505,6 +505,17 @@ impl Context {
         });
         state
     }
+
+    /// [`Context::drop_outdated_records`] for a machine that's being set up. With nothing to drop,
+    /// it needs no lock and writes nothing.
+    pub(crate) fn forget_outdated_records(&mut self, name: &ProfileName) -> Result<()> {
+        if self.without_outdated(name) == self.state {
+            return Ok(());
+        }
+        let lock = StateLock::acquire(&self.env, &self.state.repo.root_commit)?;
+        self.refresh()?;
+        self.drop_outdated_records(Some(&lock), name)
+    }
 }
 
 /// `file`, a path in `from`'s folder, in `to`'s; `None` for another profile's.

@@ -14,19 +14,24 @@ use crate::{Env, Error, Result, git};
 /// to use it. Refuses, creating nothing, when this machine is already set up or `repo` holds
 /// anything; if the commit fails, the new folder is removed again.
 pub fn init(env: Env, repo: &Path, machine: MachineName, profile: ProfileName) -> Result<Context> {
-    refuse_if_set_up(&env)?;
-    // Often an old dotfiles repo, at the folder `init` picks by itself.
-    if repo.join(".git").exists() {
-        return Err(Error::RepoAlready(repo.to_path_buf()));
-    }
-    refuse_if_not_empty(repo)?;
+    check_new_repo(&env, repo)?;
     let created = create_repo(&env, repo, &machine, &profile);
     if let Err(err) = created {
         // Only remove what this created: the folder was missing or empty before.
         let _ = fs::remove_dir_all(repo);
         return Err(err);
     }
-    set_up_machine(env, repo, machine, vec![profile])
+    set_up_machine(env, repo, machine, profile)
+}
+
+/// What [`init`] refuses, for a frontend to check before it asks anything.
+pub fn check_new_repo(env: &Env, repo: &Path) -> Result<()> {
+    refuse_if_set_up(env)?;
+    // Often an old dotfiles repo, at the folder `init` picks by itself.
+    if repo.join(".git").exists() {
+        return Err(Error::RepoAlready(repo.to_path_buf()));
+    }
+    refuse_if_not_empty(repo)
 }
 
 fn create_repo(env: &Env, repo: &Path, machine: &MachineName, profile: &ProfileName) -> Result<()> {
@@ -58,7 +63,7 @@ fn create_repo(env: &Env, repo: &Path, machine: &MachineName, profile: &ProfileN
 }
 
 /// Clones the data repo at `url` into `repo` and returns its manifest, so the frontend can
-/// choose this machine's profiles. Refuses when this machine is already set up or `repo` holds
+/// choose this machine's profile. Refuses when this machine is already set up or `repo` holds
 /// anything; a clone without a manifest is removed again.
 pub fn clone_repo(env: &Env, url: &str, repo: &Path) -> Result<Manifest> {
     refuse_if_set_up(env)?;
@@ -95,13 +100,14 @@ fn check_out(env: &Env, url: &str, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes this machine's config for the data repo at `repo` and loads it. Refuses, writing
-/// nothing, when the profiles aren't in the manifest or overlap.
+/// Writes this machine's config for the data repo at `repo` and loads it, without the records an
+/// earlier set up left that no longer say what's here. Refuses, writing nothing, when the profile
+/// isn't in the manifest.
 pub fn set_up_machine(
     env: Env,
     repo: &Path,
     machine: MachineName,
-    profiles: Vec<ProfileName>,
+    profile: ProfileName,
 ) -> Result<Context> {
     refuse_if_set_up(&env)?;
     let repo_path = match repo.strip_prefix(&env.home) {
@@ -112,11 +118,15 @@ pub fn set_up_machine(
         path: MachineConfig::path(&env),
         message,
     })?;
-    let config = MachineConfig::new(stored, machine, profiles);
-    config.check_profiles(&Manifest::load(repo)?, &env)?;
-    config.save(&env)?;
+    Manifest::load(repo)?.check_has(&profile)?;
+    MachineConfig::new(stored, machine, vec![profile.clone()]).save(&env)?;
     let saved = MachineConfig::path(&env);
-    Context::load(env).inspect_err(|_| {
+    let load = || {
+        let mut ctx = Context::load(env)?;
+        ctx.forget_outdated_records(&profile)?;
+        Ok(ctx)
+    };
+    load().inspect_err(|_| {
         let _ = fs::remove_file(saved);
     })
 }
@@ -151,6 +161,7 @@ mod tests {
 
     use super::*;
     use crate::git::tests::{git, git_with_config, isolated_git, write_script};
+    use crate::state::StateLock;
 
     struct Home {
         dir: TempDir,
@@ -308,8 +319,7 @@ mod tests {
         let repo = h.env.home.join("dotfiles");
 
         let manifest = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
-        let ctx =
-            set_up_machine(h.env.clone(), &repo, name("laptop"), vec![profile("work")]).unwrap();
+        let ctx = set_up_machine(h.env.clone(), &repo, name("laptop"), profile("work")).unwrap();
 
         assert_eq!(manifest.profiles.len(), 2);
         assert_eq!(ctx.config().profiles, [profile("work")]);
@@ -335,7 +345,7 @@ mod tests {
         clone_repo(&h.env, there.to_str().unwrap(), &repo).unwrap();
 
         let mut ctx =
-            set_up_machine(h.env.clone(), &repo, name("laptop"), vec![profile("base")]).unwrap();
+            set_up_machine(h.env.clone(), &repo, name("laptop"), profile("base")).unwrap();
 
         ctx.record_matching().unwrap();
 
@@ -382,10 +392,13 @@ mod tests {
         let repo = h.env.home.join("dotfiles");
         clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
 
-        let err = set_up_machine(h.env.clone(), &repo, name("laptop"), vec![profile("work")])
-            .unwrap_err();
+        let err =
+            set_up_machine(h.env.clone(), &repo, name("laptop"), profile("work")).unwrap_err();
 
-        assert!(matches!(err, Error::InvalidMachineConfig { .. }), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "dotlens.toml has no profile `work`; it has base"
+        );
         assert!(!MachineConfig::path(&h.env).exists());
     }
 
@@ -440,12 +453,49 @@ mod tests {
         fs::create_dir_all(state.parent().unwrap()).unwrap();
         fs::write(&state, "{\"version\": 99}").unwrap();
 
-        let set_up = || set_up_machine(h.env.clone(), &repo, name("mini"), vec![profile("base")]);
+        let set_up = || set_up_machine(h.env.clone(), &repo, name("mini"), profile("base"));
 
         assert!(set_up().is_err());
         assert!(!MachineConfig::path(&h.env).exists());
         fs::remove_file(&state).unwrap();
         set_up().unwrap();
+    }
+
+    // Against a record from an earlier time here, what another profile wrote since would read as
+    // this machine's own change, for a plain capture to put in this one.
+    #[test]
+    fn set_up_again_drops_the_records_that_say_something_else_than_whats_here() {
+        let h = home();
+        let repo = h.env.home.join("dotfiles");
+        let mut ctx = init(h.env.clone(), &repo, name("mini"), profile("base")).unwrap();
+        for path in [".zshrc", ".bashrc"] {
+            fs::write(h.env.home.join(path), "x").unwrap();
+            let path = crate::HomePath::try_from(format!("~/{path}")).unwrap();
+            let plan = ctx.plan_track(&path, &profile("base")).unwrap();
+            ctx.apply_track(plan).unwrap();
+        }
+        let moved = h.dir.path().join("moved");
+        let again = || {
+            fs::rename(&repo, &moved).unwrap();
+            fs::remove_file(MachineConfig::path(&h.env)).unwrap();
+            clone_repo(&h.env, moved.to_str().unwrap(), &repo).unwrap();
+            set_up_machine(h.env.clone(), &repo, name("mini"), profile("base"))
+        };
+        fs::write(h.env.home.join(".zshrc"), "another profile's").unwrap();
+
+        let ctx = again().unwrap();
+
+        let kept: Vec<_> = ctx.state().entries.keys().collect();
+        assert_eq!(kept, ["base/.bashrc"]);
+        let saved = Context::load(h.env.clone()).unwrap();
+        assert_eq!(saved.state(), ctx.state());
+
+        // One it can't drop would do the harm, so it isn't set up.
+        fs::remove_dir_all(&moved).unwrap();
+        fs::write(h.env.home.join(".bashrc"), "another profile's").unwrap();
+        let _held = StateLock::acquire(&h.env, &saved.state().repo.root_commit).unwrap();
+        assert!(matches!(again().unwrap_err(), Error::Locked { .. }));
+        assert!(!MachineConfig::path(&h.env).exists());
     }
 
     /// Tracks `path` in `profile` as a commit of `ctx`'s, and returns the id in its trailer.
@@ -474,7 +524,7 @@ mod tests {
         let there = other.env.home.join("dotfiles");
         clone_repo(&other.env, repo.to_str().unwrap(), &there).unwrap();
         let mut cloned =
-            set_up_machine(other.env, &there, name("laptop"), vec![profile("base")]).unwrap();
+            set_up_machine(other.env, &there, name("laptop"), profile("base")).unwrap();
 
         let mut ids = Vec::new();
         for ctx in [&mut created, &mut cloned] {

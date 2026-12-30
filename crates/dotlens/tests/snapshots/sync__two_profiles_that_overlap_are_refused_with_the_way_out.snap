@@ -1,0 +1,20 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: "said(&mini, &[&[\"status\"], &[\"profile\", \"use\", \"personal\", \"--yes\"]])"
+---
+$ dotlens status
+error: `[tmp]/mini/.config/dotlens/config.toml` has problems:
+  - `personal` and `work` both hold `~/.gitconfig`
+Choose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.
+
+$ dotlens profile use personal --yes
+Switching from work to personal.
+
+Couldn't check for changes that aren't captured:
+  `personal` and `work` both hold `~/.gitconfig`
+
+This machine now uses personal.
+
+Data repo ~/dotfiles · machine mini · profile personal
+
+Everything is in sync (2 files).

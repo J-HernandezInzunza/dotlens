@@ -6,10 +6,10 @@ Pulled 1 commit:
   <commit>  Capture `~/.zshrc` from laptop
 This machine's commit now comes after them; share with `dotlens push`.
 
-Data repo ~/dotfiles · machine mini · profiles base
+Data repo ~/dotfiles · machine mini · profile base
 
 To apply, with `dotlens apply`:
   ~/.zshrc  changed on laptop
-  Or keep this machine's: dotlens capture --keep-live <path>
+  Or keep this machine's version, for every machine that uses base: dotlens capture --keep-live <path>
 
 1 file in sync.

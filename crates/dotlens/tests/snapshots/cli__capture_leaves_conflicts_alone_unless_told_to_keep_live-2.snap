@@ -2,4 +2,4 @@
 source: crates/dotlens/tests/cli.rs
 expression: named.err.unwrap()
 ---
-~/.config/app/both.toml: changed here and on laptop; choose with `dotlens capture --keep-live ~/.config/app/both.toml`, `dotlens apply --take-snapshot ~/.config/app/both.toml` or `dotlens apply --merge ~/.config/app/both.toml`
+~/.config/app/both.toml: changed here and on laptop; choose with `dotlens capture --keep-live ~/.config/app/both.toml` (this machine's version, for every machine that uses base), `dotlens apply --take-snapshot ~/.config/app/both.toml` or `dotlens apply --merge ~/.config/app/both.toml`

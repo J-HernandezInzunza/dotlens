@@ -198,7 +198,7 @@ fn capture_entry(p: &Palette, entry: &CaptureEntry, machine: &str) -> Vec<PaneLi
             on(file)
         ),
         (Action::KeepLive, State::MissingHere) => {
-            format!("new {}; removes it from the data repo", on(file))
+            "not here yet; removes it from the data repo".into()
         }
         (Action::KeepLive, _) => {
             format!("keeps {machine}'s version over the change {}", on(file))
@@ -509,7 +509,7 @@ pub(crate) fn apply(p: &Palette, view: &RestoreView) -> Plan {
         let note = match (entry.action, &file.state) {
             (Action::DeleteHere, _) => format!("deleted {}; deletes it here", on(file)),
             (Action::TakeSnapshot, _) => format!("takes {}", version(file)),
-            (_, State::MissingHere) => format!("new {}; nothing here to back up", on(file)),
+            (_, State::MissingHere) => "not here yet; nothing here to back up".into(),
             (_, State::DeletedHere) => "deleted here; brings it back".into(),
             (_, State::ChangedThere { mode_only: true }) => format!("mode changed {}", on(file)),
             _ => format!("changed {}", on(file)),

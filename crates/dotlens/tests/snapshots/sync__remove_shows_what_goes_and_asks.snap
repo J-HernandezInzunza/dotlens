@@ -1,0 +1,13 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: yes.out
+---
+Profile work tracks:
+  ~/.gitconfig
+
+Removing it takes its 1 file out of the data repo. The files in home stay, on every machine.
+
+Not tracked, so they stay in the data repo:
+  work/notes
+
+Remove profile work? [y/N] Removed profile work. A machine that still uses it needs another: `dotlens profile use <name>`
