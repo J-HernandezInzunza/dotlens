@@ -231,13 +231,17 @@ impl Context {
             })?;
         }
 
-        // The base is the snapshot this machine now agrees with.
-        let own: Vec<_> = plan
-            .items
-            .iter()
-            .map(|item| (item.repo_path.as_str(), item.snapshot.clone()))
-            .collect();
-        self.record_own(&mut txn.state, &own, &txn.head, Op::Restore);
+        let at = self.env.clock.now();
+        for item in &plan.items {
+            // The base is the snapshot this machine now agrees with.
+            txn.state.record(
+                &item.repo_path,
+                item.snapshot.clone(),
+                &txn.head,
+                Op::Restore,
+                at,
+            );
+        }
         self.finish_recording(txn, &plan.adopt)?;
         backup::prune(&self.env)?;
 

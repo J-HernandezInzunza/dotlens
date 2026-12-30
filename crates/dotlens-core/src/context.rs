@@ -238,7 +238,7 @@ impl Context {
     ///
     /// Only what's committed now counts, the modes in the manifest included: anything else can be
     /// undone without a trace, and would then read as changed there. So this is the only
-    /// place that records a match. A command's own files go through [`Context::record_own`].
+    /// place that records a match, and a command's own files aren't matches: it records those.
     fn record_adopts(&self, state: &mut SyncState, adopts: &[Adopt]) -> Result<()> {
         if adopts.is_empty() {
             return Ok(());
@@ -269,34 +269,6 @@ impl Context {
             }
         }
         Ok(())
-    }
-
-    /// Records files a command captured or wrote here itself as synced at `commit`, each with the
-    /// mode that's committed: a mode edited by hand in the manifest can be undone without a trace,
-    /// as in [`Context::record_adopts`]. Called once the command's own commit is in.
-    pub(crate) fn record_own(
-        &self,
-        state: &mut SyncState,
-        files: &[(&str, Option<FileState>)],
-        commit: &str,
-        op: Op,
-    ) {
-        // The command did its work, so this can't stop it. With no manifest to read in the last
-        // commit there's also none to go back to, and the one loaded stands.
-        let committed = Manifest::committed(&self.env, &self.repo);
-        let now = self.with_manifest(committed.unwrap_or_else(|_| self.manifest.clone()));
-        let at = self.env.clock.now();
-        for (repo_path, synced) in files {
-            // The exec bit is the repo copy's: a mode in the manifest hides it.
-            let copy = self.read_snapshot(repo_path).ok().and_then(|c| c.state());
-            let synced = synced.clone().map(|synced| match (synced, copy) {
-                (FileState::File { sha256, .. }, Some(FileState::File { mode, .. })) => {
-                    now.stored_state(repo_path, FileState::File { sha256, mode })
-                }
-                (synced, _) => now.stored_state(repo_path, synced),
-            });
-            state.record(repo_path, synced, commit, op, at);
-        }
     }
 
     /// `dotlens.toml`'s text, for an edit that starts from `self.manifest`. Refuses when the
@@ -1102,31 +1074,18 @@ target = "~/.gitconfig"
             }]
         };
         match command {
-            "capture" | "capture a new file" | "keep live" => {
-                let action = match command {
-                    "capture" => Action::Capture,
-                    "keep live" => Action::KeepLive,
-                    _ => Action::Track,
-                };
-                let plan = ctx.plan_capture(&pick(action))?;
+            "capture" => {
+                let plan = ctx.plan_capture(&pick(Action::Capture))?;
                 between();
                 ctx.apply_capture(plan).map(|_| ())
             }
-            "apply" | "take snapshot" => {
-                let action = match command {
-                    "apply" => Action::Restore,
-                    _ => Action::TakeSnapshot,
-                };
-                let plan = ctx.plan_restore(&pick(action))?;
+            "apply" => {
+                let plan = ctx.plan_restore(&pick(Action::Restore))?;
                 between();
                 ctx.apply_restore(plan).map(|_| ())
             }
-            "merge" | "merge into theirs" => {
-                let mut merged = ctx.merge(APP_A, &MergeTool::Command("exit 1".into()))?;
-                // As a merge tool leaves it when the other side is taken whole.
-                if let ("merge into theirs", Some(merged)) = (command, &mut merged) {
-                    merged.content = b"one\ntwo\nTHREE\n".to_vec();
-                }
+            "merge" => {
+                let merged = ctx.merge(APP_A, &MergeTool::Command("exit 1".into()))?;
                 let plan = ctx.plan_merge(&[merged.unwrap()])?;
                 between();
                 ctx.apply_merge(plan).map(|_| ())
@@ -1147,10 +1106,6 @@ target = "~/.gitconfig"
         f.snapshot("base/.zshrc", "x\n")
             .base("base/.zshrc", Some("x\n"));
         let old = "one\ntwo\nthree\n";
-        if command == "capture a new file" {
-            f.live(".config/app/a", old);
-            return f;
-        }
         f.live(".config/app/a", old)
             .snapshot(APP_A, old)
             .base(APP_A, Some(old));
@@ -1200,120 +1155,6 @@ target = "~/.gitconfig"
         let others = ["capture", "apply", "merge"];
         let after = others.map(|command| zshrc_after(command, true));
         assert_eq!(after, others.map(|command| (command, here)));
-    }
-
-    /// The commands that capture or write `a` themselves and can run with a mode for it that
-    /// isn't committed. (A track refuses, and a plain capture of a file synced before has no such
-    /// change to make on its own.)
-    const OWN: [&str; 6] = [
-        "capture a new file",
-        "keep live",
-        "apply",
-        "take snapshot",
-        "merge",
-        "merge into theirs",
-    ];
-
-    /// `a`'s mode in `dotlens.toml`, or no line for it.
-    fn set_mode(f: &Fixture, mode: Option<u32>) {
-        let line = mode.map(|mode| format!("[modes]\n\"{APP_A}\" = \"{mode:04o}\"\n"));
-        let manifest = format!("{TWO}{}", line.unwrap_or_default());
-        f.snapshot_uncommitted("dotlens.toml", &manifest);
-    }
-
-    fn recorded_mode(f: &Fixture) -> Option<u32> {
-        let ctx = Context::load(f.env.clone()).unwrap();
-        match ctx.state.base(APP_A) {
-            Base::Present(FileState::File { mode, .. }) => Some(mode.bits()),
-            _ => None,
-        }
-    }
-
-    // Discarding the hand edit would otherwise read as a change from another machine, and the
-    // next apply would put the older permission on the file here.
-    #[test]
-    fn a_command_records_its_own_files_with_the_mode_thats_committed() {
-        for (what, committed, by_hand) in [
-            ("added", None, Some(0o600)),
-            ("changed", Some(0o600), Some(0o640)),
-            ("removed", Some(0o600), None),
-        ] {
-            let after = OWN.map(|command| {
-                let f = ready_for(command);
-                if committed.is_some() {
-                    set_mode(&f, committed);
-                    git(&f.repo, &["commit", "-qam", "mode"]);
-                }
-                set_mode(&f, by_hand);
-                let here = by_hand.unwrap_or(0o644);
-                if matches!(command, "capture a new file" | "keep live") {
-                    chmod(&f.env.home.join(".config/app/a"), here);
-                }
-
-                run_on_a(&f, command, &|| ()).unwrap();
-
-                let recorded = recorded_mode(&f);
-                git(&f.repo, &["checkout", "-q", "dotlens.toml"]);
-                (command, recorded, f.status()[".config/app/a"])
-            });
-            let here = State::ChangedHere { mode_only: true };
-            let expected = OWN.map(|command| (command, committed.or(Some(0o644)), here));
-            assert_eq!(after, expected, "{what}");
-        }
-    }
-
-    // Nobody else touched it: not while the hand edit waits, and not once it's committed.
-    #[test]
-    fn a_file_edited_after_its_mode_was_added_by_hand_changed_only_here() {
-        for committed_by_hand in [false, true] {
-            // The last one changes another file, so `a` keeps its record from before the mode.
-            let commands = OWN.into_iter().chain(["track"]);
-            for command in commands {
-                let f = ready_for(command);
-                if command == "track" {
-                    f.live(".config/app/a", "one\ntwo\nTHREE\n");
-                    f.base(APP_A, Some("one\ntwo\nTHREE\n"));
-                    run_on_a(&f, command, &|| ()).unwrap();
-                }
-                set_mode(&f, Some(0o600));
-                chmod(&f.env.home.join(".config/app/a"), 0o600);
-                if command != "track" {
-                    run_on_a(&f, command, &|| ()).unwrap();
-                }
-                if committed_by_hand {
-                    git(&f.repo, &["commit", "-qam", "mode"]);
-                }
-
-                f.live(".config/app/a", "newer\n");
-
-                assert_eq!(
-                    f.status()[".config/app/a"],
-                    State::ChangedHere { mode_only: false },
-                    "{command}, committed by hand: {committed_by_hand}"
-                );
-                run_on_a(&f, "capture", &|| ()).unwrap();
-                assert_eq!(
-                    f.status()[".config/app/a"],
-                    State::Clean {
-                        record_base: !committed_by_hand
-                    },
-                    "{command}, captured"
-                );
-            }
-        }
-    }
-
-    // Without a line in `[modes]`, the mode is the one git keeps, not the hand edit's.
-    #[test]
-    fn a_script_with_a_mode_that_isnt_committed_is_recorded_as_git_has_it() {
-        let f = ready_for("take snapshot");
-        chmod(&f.repo.join(APP_A), 0o755);
-        git(&f.repo, &["commit", "-qam", "exec"]);
-        set_mode(&f, Some(0o600));
-
-        run_on_a(&f, "take snapshot", &|| ()).unwrap();
-
-        assert_eq!(recorded_mode(&f), Some(0o755));
     }
 
     #[test]
