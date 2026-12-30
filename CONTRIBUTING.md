@@ -33,6 +33,9 @@ cargo test --workspace
 
 - **Test first.** A test fails before the code that makes it pass. Tests run in temp folders, never in a
   real home.
+- **Changing how machines sync?** CI tries the same few random two-machine sequences every time. Try many new
+  ones: `TWO_MACHINES_SEQUENCES=1000 cargo test -p dotlens-core --test two_machines`,
+  about 15 minutes.
 - **Made-up config only.** No real config files, tokens or usernames in tests, screenshots or examples.
 - **One change per pull request**, on a branch from `main`. Say what you checked and what you didn't.
   It's merged with a merge commit once CI is green and it's been reviewed.
