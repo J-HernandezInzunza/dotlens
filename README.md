@@ -242,11 +242,9 @@ history together. A recipe is a short list of the config files worth sharing.
 Tracking `~/.claude` takes `CLAUDE.md`, `settings.json` and `keybindings.json`, and never
 `.credentials.json`, `projects/` or `history.jsonl`. To change that:
 
-```sh
-dotlens track ~/.claude/skills    # add a folder
-dotlens ignore ~/.claude/skills   # take it back
-dotlens track ~/.claude --all     # take the whole folder, without the recipe
-```
+- `dotlens track ~/.claude/skills` adds a folder.
+- `dotlens ignore ~/.claude/skills` takes it back.
+- `dotlens track ~/.claude --all` takes the whole folder, without the recipe.
 
 With `--all`, new files in the folder wait in Capture. `dotlens rules claude` shows a recipe in full, and
 `dotlens rules` what's left out of every folder: secrets, logs, caches, `node_modules/` and state files.
@@ -279,10 +277,7 @@ What dotlens does, and whether the others do too:
 <details>
 <summary><a id="updating"></a>Updating, or building from source</summary>
 
-```sh
-brew upgrade dotlens     # installed with Homebrew
-cargo install dotlens    # installed with cargo
-```
+With Homebrew: `brew upgrade dotlens`. With cargo: `cargo install dotlens`.
 
 To build it from source, with a recent stable Rust:
 
@@ -299,13 +294,13 @@ To update that build, from inside the clone: `git pull && cargo install --path c
 <summary><a id="uninstall"></a>Uninstall</summary>
 
 ```sh
-brew uninstall dotlens     # or: cargo uninstall dotlens
+brew uninstall dotlens
 rm -r ~/.config/dotlens ~/.local/state/dotlens
 ```
 
-The second line removes this machine's settings, sync state and backups, so `dotlens undo` can't put
-anything back after it. If you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`, they're in `dotlens` folders
-there.
+If you installed it with cargo, the first line is `cargo uninstall dotlens`. The second removes this
+machine's settings, sync state and backups, so `dotlens undo` can't put anything back after it. If you set
+`XDG_CONFIG_HOME` or `XDG_STATE_HOME`, they're in `dotlens` folders there.
 
 Your config files stay as they are. So does the data repo (`~/dotfiles`, unless you chose another
 folder): it's yours, to keep or delete.
