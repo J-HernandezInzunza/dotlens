@@ -37,18 +37,23 @@ Or with a recent stable Rust: `cargo install dotlens`. Either way, it needs `git
 On your first machine, with an empty **private** repo to share through:
 
 ```sh
-dotlens init                 # creates ~/dotfiles and offers the config files it finds
-dotlens capture              # copies them into that repo and commits
+dotlens init
+dotlens capture
 git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git
-dotlens push                 # scans what's outgoing, then pushes
+dotlens push
 ```
+
+`init` creates `~/dotfiles` and offers the config files it finds. `capture` copies them into that repo and
+commits, and `push` scans what's outgoing before it sends it.
 
 On every other machine:
 
 ```sh
 dotlens clone git@github.com:you/dotfiles.git
-dotlens apply                # shows what lands here, backs up, writes
+dotlens apply
 ```
+
+`apply` shows what lands here and asks, then makes a backup and writes.
 
 After that, run `dotlens` to open the full-screen view.
 
