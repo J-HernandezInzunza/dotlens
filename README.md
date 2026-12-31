@@ -22,7 +22,7 @@ dotlens keeps your config files in sync between your machines, through a git rep
 | **You fix an alias on one machine and miss it on the other.** | One screen shows what changed here, what's waiting from your other machines, and what you haven't pushed. |
 | **You copy the wrong way and lose the good version.** | It shows which machine changed each file. You see the diff first, and `dotlens undo` puts back what it replaced. |
 | **You changed the same file on both.** | It never picks for you. You see the merged file before it's written. |
-| **The work laptop commits with your personal email.** | Work and home each get a [profile](#profiles): a complete setup of its own. |
+| **The work laptop commits with your personal email.** | Work and home each get a [profile](#profiles): a complete setup that stays separate. |
 | **A token almost ends up in your repo.** | Capture leaves that file out, and push checks again. |
 | **You don't know which files are worth keeping.** | [Recipes](#recipes) pick the config and skip the caches, history and logins. |
 | **You come back a month later and forget how it all works.** | Run `dotlens`. The keys are on the screen, and your repo holds plain files: no templates, links or encoded names. |
@@ -42,7 +42,17 @@ Or with a recent stable Rust: `cargo install dotlens`. Either way, it needs `git
 
 ## Quick start
 
-On your first machine, with an empty **private** repo to share through:
+Your config files stay where they are. dotlens keeps a copy of them in a git repo on each machine, `~/dotfiles`.
+
+| Step | What it does |
+| --- | --- |
+| **Capture** | Copies what changed on this machine into the repo |
+| **Push** and **pull** | Share the repo between your machines. The files in your home don't change |
+| **Apply** | Writes what changed in the repo to your home, after a backup |
+
+### Your first machine
+
+Create an empty **private** repo on GitHub or anywhere else, then:
 
 ```sh
 dotlens init
@@ -51,22 +61,54 @@ git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git
 dotlens push
 ```
 
-- `dotlens init` asks for a [profile](#profiles) name, creates `~/dotfiles` and offers the config files it finds.
-- `dotlens capture` copies them into that repo and commits.
+- `dotlens init` creates `~/dotfiles` and asks which of the config files it finds to track. It also asks for a
+  [profile](#profiles) name, like `work` or `personal`.
+- `dotlens capture` shows each file, asks, then copies them into the repo and commits.
 - `git remote add` points it at your private repo.
-- `dotlens push` scans what's outgoing, then pushes.
+- `dotlens push` scans for secrets, then pushes.
 
-On every other machine:
+### A machine that should match it
 
 ```sh
 dotlens clone git@github.com:you/dotfiles.git
 dotlens apply
 ```
 
-- `dotlens clone` gets your data repo and sets this machine up.
-- `dotlens apply` shows what lands here, backs up, then writes.
+- `dotlens clone` gets your repo and sets this machine up. Your files don't change.
+- `dotlens apply` shows what's new here, asks, backs up, then writes.
 
-After that, run `dotlens` to open the TUI.
+**Already have a different `.zshrc` here?** It's left alone. dotlens lists it, and you choose: keep this machine's,
+take the other one, or merge the two.
+
+### A machine with its own setup
+
+Say the first machine is `work`, and this one is `personal`:
+
+```sh
+dotlens clone git@github.com:you/dotfiles.git
+dotlens profile add personal
+dotlens profile use personal
+dotlens track ~/.zshrc
+dotlens track ~/.gitconfig
+dotlens push
+```
+
+- `dotlens clone` gets your repo. Your files don't change, and you don't need to apply.
+- `dotlens profile add` asks whether to copy the other profile. Answer `n` to start empty.
+- `dotlens profile use` switches this machine to it.
+- `dotlens track` adds a file as it is on this machine. To browse for more, run `dotlens` and press `+`.
+- `dotlens push` shares the new profile. The first machine keeps using `work`.
+
+### Day to day
+
+Run `dotlens` to open the TUI. Everything is one key away, and each is a command too:
+
+| When | Key | Command |
+| --- | --- | --- |
+| You sit down at a machine | `p` | `dotlens pull` |
+| Another machine changed something | `a` | `dotlens apply` |
+| You changed something here | `c` | `dotlens capture` |
+| You're done | `P` | `dotlens push` |
 
 <a id="a-closer-look"></a>
 ## See what changed, and where
@@ -115,16 +157,24 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Profiles
 
-Keep work and home apart. Each profile is a complete setup, in a folder of its own.
+A profile is a complete setup, in a folder of its own. Each machine uses one.
 
-- **You always know what's in each.** `dotlens profile` lists them, and your repo has a folder for each one.
-- **A change in one never changes another.** If you want it in both, make it in both.
-- **One profile per machine.** Machines that use the same profile stay in sync.
+<a id="only-a-few-lines-differ"></a>
+### One profile or multiple?
+
+- **One,** if your machines should be the same. A change on one reaches the others.
+- **Multiple,** if they should be different, like work and home. A change in one never reaches another, so if you want
+  it in both, make it in both.
+
+Start with one if you're not sure. You can add another later.
+
+**You always know what's in each.** `dotlens profile` lists them, and your repo has a folder for each one.
 
 <a id="the-setups-differ"></a>
 ### Give a machine its own profile
 
-Start from the setup it has now, then change what should differ.
+Start from a copy of the profile it uses now, then change what should differ. If the machine already has its own
+files, follow [A machine with its own setup](#a-machine-with-its-own-setup) instead.
 
 <p>
 <picture>
@@ -147,8 +197,10 @@ Make your changes for `work` after the switch, then capture them.
 
 ### Switch a machine
 
-When a work laptop becomes your own, one command moves it to your personal setup. Your files don't change
-until you apply, which shows each change and makes a backup.
+When a work laptop becomes your own:
+
+1. `dotlens profile use personal` switches it. Your files don't change yet.
+2. `dotlens apply` shows each change, makes a backup, then writes your personal files.
 
 <p>
 <picture>
@@ -156,29 +208,6 @@ until you apply, which shows each change and makes a backup.
   <img alt="Recording on a machine named laptop. On the profile work, git config user.email answers sam@work.example.com. dotlens profile use personal asks, then switches. The TUI, now on the profile personal, lists .gitconfig and .zshrc to apply, with the email change as a colored diff. Both are applied, and git config user.email answers sam@example.com." src="assets/profile-switch-light.gif">
 </picture>
 </p>
-
-<details>
-<summary><a id="only-a-few-lines-differ"></a>When only a few lines differ</summary>
-
-Keep one profile. Have the shared file read a second one that you don't track, and put these lines at the
-end, since the last value counts.
-
-In `~/.gitconfig`:
-
-```ini
-[include]
-    path = ~/.gitconfig.local
-```
-
-In `~/.zshrc`:
-
-```sh
-if [ -f ~/.zshrc.local ]; then source ~/.zshrc.local; fi
-```
-
-A machine without the second file skips it.
-
-</details>
 
 <details>
 <summary><a id="more-about-profiles"></a>More about profiles</summary>
@@ -376,7 +405,7 @@ With Stow, your home has links and the real files are in the old repo:
 <summary><a id="how-it-works"></a>How it works</summary>
 
 **The data repo** is an ordinary git repo with `dotlens.toml` at the top and one folder per profile. Each
-machine uses one of them; [Profiles](#profiles) says when you need a second.
+machine uses one of them; [One profile or multiple?](#only-a-few-lines-differ) helps you choose.
 
 ```
 ~/dotfiles/
