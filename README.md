@@ -11,7 +11,7 @@
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/overview-dark.png">
-  <img alt="dotlens on a machine named mini that uses the profile personal. Four panels: two files to capture, two Claude Code files to apply because they changed on laptop, a .zshrc in conflict because it changed on both machines, and the six tracked files, with six more in the profile work that this machine doesn't use. Beside them, the selected .gitconfig's diff: added lines that turn on pull.rebase and define two aliases." src="assets/overview-light.png">
+  <img alt="dotlens on a machine named mini that uses the profile personal. Four panels: two files to capture, two Claude Code files to apply because they changed on laptop, a .zshrc in conflict because it changed on both machines, and the six tracked files, with six more in the profile work that this machine doesn't use. Beside them, the selected .gitconfig's diff: nvim replaces vim, delta replaces less, pull.rebase replaces pull.ff, and added lines turn on push.autoSetupRemote and fetch.prune and define four aliases." src="assets/overview-light.png">
 </picture>
 </p>
 
@@ -24,9 +24,10 @@ lets a machine have a setup of its own.
 - **Only what's worth sharing.** Setup suggests the shell, git, VS Code and Claude Code settings it finds, and leaves out their caches and history. You pick the rest from a view of your home folder.
 - **Plain files in your repo.** It holds `personal/.zshrc`, not an encoded name. There's no template language to learn and no symlinks to manage.
 
-It's early. It's used daily on macOS; on Linux it's only built and tested, and doesn't know yet where every
-app keeps its settings. There are no templates or encryption: if you need them,
-[chezmoi and yadm](#compared-with) do that well.
+Good to know first:
+
+- **It's early.** It's used daily on macOS. On Linux it's only built and tested, and doesn't know yet where every app keeps its settings.
+- **There are no templates or encryption.** If you need them, [chezmoi and yadm](#compared-with) do that well.
 
 **[Profiles](#profiles)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[A closer look](#a-closer-look)** · **[Safety](#safe-with-your-files)** · **[Commands](#day-to-day)**
 
@@ -175,7 +176,7 @@ It stays on your machine. dotlens leaves that file out, and says how to allow it
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/secret-dark.png">
-  <img alt="Capture leaves out a .gitconfig because line 7 looks like a GitHub token. The token is masked in the diff and in the dialog, which shows the lines to add to dotlens.toml if it isn't a secret." src="assets/secret-light.png">
+  <img alt="Capture leaves out a .gitconfig because line 12 looks like a GitHub token. The token is masked in the diff and in the dialog, which shows the lines to add to dotlens.toml if it isn't a secret." src="assets/secret-light.png">
 </picture>
 </p>
 
@@ -216,12 +217,12 @@ track, and the selected file's diff sits beside them.
 | `R` | Read everything again, and check the remote |
 | `?` | List every key |
 
-When both machines moved on, `P` and `p` offer to put this machine's commits after the remote's, and
-change nothing if they touch the same file.
-
-The view refreshes when a tracked file changes on disk, and checks the remote when it opens. The mouse
-works too. `dotlens --theme light` suits a light terminal; set `theme` in `~/.config/dotlens/config.toml`
-to keep it. `NO_COLOR` turns the colors off.
+- **When both machines moved on**, `P` and `p` offer to put this machine's commits after the remote's, and
+  change nothing if they touch the same file.
+- **It keeps up.** The view refreshes when a tracked file changes on disk, and checks the remote when it opens.
+- **The mouse** works too.
+- **On a light terminal**, run `dotlens --theme light`. To keep it, set `theme` in `~/.config/dotlens/config.toml`.
+- **Without colors:** set `NO_COLOR`.
 
 </details>
 
@@ -269,10 +270,12 @@ Changed on both sides; choose for each:
   Merge the two:        dotlens apply --merge <path>
 ```
 
-A merge is a real three-way merge, against the version both machines last agreed on. It opens your git
-`merge.tool` only if git can't merge on its own. The plan shows what changes here, what the other
-machines get, and the lines the merge drops. Then dotlens writes the result here, after a backup, and
-captures it in one commit.
+When you merge:
+
+1. dotlens does a three-way merge, against the version both machines last agreed on. It opens your git
+   `merge.tool` only if git can't merge on its own.
+2. The plan shows what changes here, what the other machines get, and the lines the merge drops.
+3. Once you agree, dotlens writes the result here, after a backup, and captures it in one commit.
 
 </details>
 
@@ -292,10 +295,14 @@ folder, and keeps its copies in a repo of its own.
    - **GNU Stow, or a script that makes links**: take the files out of their Stow package. Stow refuses a
      whole package when a file it would link is a real one.
 
-With Stow, your home has links and the real files are in the old repo. `dotlens track` replaces the link
-in your home with a real copy, after a backup, and saves its own copy in your dotlens repo. Nothing
-changes in the old repo, and `dotlens undo` puts the link back. If the old repo is at the same place on
-every machine and you want the link itself there, use `dotlens track --keep-link`.
+With Stow, your home has links and the real files are in the old repo:
+
+- `dotlens track` replaces the link in your home with a real copy, after a backup, and saves its own copy
+  in your dotlens repo.
+- Nothing changes in the old repo.
+- `dotlens undo` puts the link back.
+- `dotlens track --keep-link` tracks the link itself. Use it if the old repo is at the same place on every
+  machine.
 
 </details>
 
@@ -359,9 +366,13 @@ Tracking `~/.claude` takes `CLAUDE.md`, `settings.json` and `keybindings.json`, 
 - `dotlens track ~/.claude/skills` adds a folder.
 - `dotlens ignore ~/.claude/skills` takes it back.
 - `dotlens track ~/.claude --all` takes the whole folder, without the recipe.
+  New files in it then wait in Capture.
 
-With `--all`, new files in the folder wait in Capture. `dotlens rules claude` shows a recipe in full, and
-`dotlens rules` what's left out of every folder: secrets, logs, caches, `node_modules/` and state files.
+To see the lists:
+
+- `dotlens rules claude` shows a recipe in full.
+- `dotlens rules` shows what's left out of every folder: secrets, logs, caches, `node_modules/` and state files.
+
 To propose a recipe, see [its guide](crates/dotlens-core/recipes/README.md).
 
 </details>
