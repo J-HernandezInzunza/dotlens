@@ -1,6 +1,6 @@
 [package]
 name = "dotlens-tui"
-description = "The dotlens full-screen view, over the engine"
+description = "The dotlens TUI, over the engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
