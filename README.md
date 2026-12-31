@@ -208,8 +208,21 @@ dotlens apply
 
 ## Recipes
 
-New to managing dotfiles? The hard part is knowing which files to keep, since apps mix their settings with
-caches, history and logins. A recipe is a short list of the ones worth sharing.
+New to dotfiles? You don't start from a blank page: `dotlens init` looks for the config people keep most and offers it.
+
+- It only asks about what exists on your machine.
+- It tracks nothing without a yes.
+
+| | What it looks for |
+| --- | --- |
+| **Shell** | `.zshrc`, `.zshenv`, `.zprofile`, `.bashrc`, `.bash_profile`, fish, Starship |
+| **Git** | `.gitconfig`, your global ignore file, lazygit, GitHub CLI |
+| **Editors** | Neovim's whole folder, `.vimrc` |
+| **Terminal** | tmux, Ghostty, kitty, Alacritty |
+| **Packages** | `.npmrc` |
+
+Some apps keep their settings in the same folder as caches, history and logins. For those, `dotlens init` offers a
+recipe: a short list of the files worth keeping.
 
 <p>
 <picture>
@@ -218,22 +231,18 @@ caches, history and logins. A recipe is a short list of the ones worth sharing.
 </picture>
 </p>
 
-| App | What its recipe tracks |
-| --- | --- |
-| Claude Code | `CLAUDE.md`, `settings.json`, `keybindings.json` |
-| VS Code | `settings.json`, `keybindings.json`, `tasks.json` |
-| pi | `settings.json`, `keybindings.json`, `AGENTS.md` and the other config files at the top of its folder |
+| App | Its recipe tracks | Also recommended, tracked only if you add it |
+| --- | --- | --- |
+| Claude Code | `CLAUDE.md`, `settings.json`, `keybindings.json` | `commands/` |
+| VS Code | `settings.json`, `keybindings.json`, `tasks.json` | `snippets/`, `prompts/` |
+| pi, a terminal coding agent | `settings.json`, `keybindings.json`, `AGENTS.md` and the other config files at the top of its folder | `prompts/`, `themes/` |
 
-When you set up, `dotlens init` offers the recipes for the apps you have. It also looks for the config people
-keep most:
+To add a recommended folder, track it: `dotlens track ~/.claude/commands`.
 
-- **Shell:** zsh, bash, fish, Starship
-- **Git:** your git config and global ignore file, lazygit, GitHub CLI
-- **Editors:** Neovim, Vim
-- **Terminal:** tmux, Ghostty, kitty, Alacritty
-- **Packages:** npm
+To track anything else:
 
-For anything else, press `+` in the TUI to browse your home folder, or run `dotlens track <path>`.
+- In the TUI, press `+` to browse your home folder.
+- On the command line, run `dotlens track <path>`.
 
 ### Help the list grow
 
