@@ -224,9 +224,16 @@ caches, history and logins. A recipe is a short list of the ones worth sharing.
 | VS Code | `settings.json`, `keybindings.json`, `tasks.json` |
 | pi | `settings.json`, `keybindings.json`, `AGENTS.md` and the other config files at the top of its folder |
 
-- **When you set up,** `dotlens init` offers the recipes for the apps you have. It also offers `.zshrc`, `.zshenv`,
-  `.gitconfig`, `.npmrc` and GitHub CLI's `config.yml`.
-- **For anything else,** press `+` in the TUI to browse your home folder, or run `dotlens track <path>`.
+When you set up, `dotlens init` offers the recipes for the apps you have. It also looks for the config people
+keep most:
+
+- **Shell:** zsh, bash, fish, Starship
+- **Git:** your git config and global ignore file, lazygit, GitHub CLI
+- **Editors:** Neovim, Vim
+- **Terminal:** tmux, Ghostty, kitty, Alacritty
+- **Packages:** npm
+
+For anything else, press `+` in the TUI to browse your home folder, or run `dotlens track <path>`.
 
 ### Help the list grow
 

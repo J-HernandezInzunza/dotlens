@@ -56,7 +56,9 @@ pub use merge::{MergeItem, MergeOutcome, MergePlan};
 pub use outcomes::{Outcome, PathChoices};
 pub use paths::{HomePath, Mode, ProfileName};
 pub use profiles::RemoveProfilePlan;
-pub use recipes::{MixedFile, Recipe, SUGGESTED_FILES, mixed_files, recipe_for, recipes};
+pub use recipes::{
+    MixedFile, Recipe, SUGGESTED_FILES, SUGGESTED_FOLDERS, mixed_files, recipe_for, recipes,
+};
 pub use restore::{MergeTool, Merged, RestoreItem, RestoreOutcome, RestorePlan};
 pub use scan::{Issue, Item, ItemKind, Scan, scan};
 pub use setup::{check_new_repo, clone_repo, init, set_up_machine};

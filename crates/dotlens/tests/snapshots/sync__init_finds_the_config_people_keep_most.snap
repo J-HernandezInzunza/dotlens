@@ -1,0 +1,27 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: out
+---
+Created a data repo at ~/dotfiles for machine mini, with profile base.
+
+Found config dotlens can track; track any of it with:
+  dotlens track ~/.zshrc
+  dotlens track ~/.zprofile
+  dotlens track ~/.bashrc
+  dotlens track ~/.bash_profile
+  dotlens track ~/.config/fish/config.fish
+  dotlens track ~/.config/starship.toml
+  dotlens track ~/.config/git/config
+  dotlens track ~/.config/git/ignore
+  dotlens track ~/.gitignore_global
+  dotlens track ~/.config/lazygit/config.yml
+  dotlens track ~/.vimrc
+  dotlens track ~/.tmux.conf
+  dotlens track ~/.config/tmux/tmux.conf
+  dotlens track ~/.config/ghostty/config
+  dotlens track ~/.config/ghostty/config.ghostty
+  dotlens track ~/.config/kitty/kitty.conf
+  dotlens track ~/.config/alacritty/alacritty.toml
+  dotlens track ~/.config/nvim                      (the whole folder)
+
+To share it, add a private remote (`git -C ~/dotfiles remote add origin <url>`) and run `dotlens push`.

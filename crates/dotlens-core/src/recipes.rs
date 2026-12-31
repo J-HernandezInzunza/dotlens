@@ -62,15 +62,38 @@ pub struct MixedFile {
     pub safe_setup: String,
 }
 
-/// Shell, git, gh and npm config are single files, not a folder: setup offers to track the ones
-/// that exist. Mixed ones warn when tracked.
+/// Config that's a single file, not an app's folder: setup offers to track the ones that exist.
+/// Mixed ones warn when tracked. Each is kept by about one in seven public dotfiles repos or more,
+/// except gh's and npm's.
 pub const SUGGESTED_FILES: &[&str] = &[
     ".zshrc",
     ".zshenv",
+    ".zprofile",
+    ".bashrc",
+    ".bash_profile",
+    ".config/fish/config.fish",
+    ".config/starship.toml",
     ".gitconfig",
+    ".config/git/config",
+    ".config/git/ignore",
+    ".gitignore_global",
     ".config/gh/config.yml",
+    ".config/lazygit/config.yml",
+    "Library/Application Support/lazygit/config.yml",
+    ".vimrc",
+    ".tmux.conf",
+    ".config/tmux/tmux.conf",
+    ".config/ghostty/config",
+    // Its name since Ghostty 1.2.3.
+    ".config/ghostty/config.ghostty",
+    ".config/kitty/kitty.conf",
+    ".config/alacritty/alacritty.toml",
     ".npmrc",
 ];
+
+/// Folders that hold only config, so setup offers all of them. Neovim keeps its plugins and state
+/// elsewhere, and its `init.lua` loads the files beside it.
+pub const SUGGESTED_FOLDERS: &[&str] = &[".config/nvim"];
 
 /// Every recipe file, by name. A new recipe is added here.
 const SOURCES: &[(&str, &str)] = &[
@@ -121,6 +144,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::rules::Rules;
 
     #[test]
     fn recipes_are_found_by_their_exact_folder() {
@@ -156,6 +180,19 @@ mod tests {
         for mixed in mixed_files() {
             let path = mixed.path.trim_end_matches('/');
             HomePath::try_from(format!("~/{path}")).unwrap();
+        }
+    }
+
+    #[test]
+    fn nothing_suggested_is_left_out_by_the_built_in_lists() {
+        let home = Path::new("/home/sam");
+        let rules = Rules::for_home(home).unwrap();
+        let files = SUGGESTED_FILES.iter().map(|path| (path, false));
+        let folders = SUGGESTED_FOLDERS.iter().map(|path| (path, true));
+        for (path, is_dir) in files.chain(folders) {
+            let target = HomePath::try_from(format!("~/{path}")).unwrap();
+            let live = target.under(home);
+            assert_eq!(rules.built_in_reason(&live, is_dir), None, "{path}");
         }
     }
 

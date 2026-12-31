@@ -214,6 +214,64 @@ fn init_without_a_terminal_lists_what_it_found_and_tracks_nothing() {
 }
 
 #[test]
+fn init_finds_the_config_people_keep_most() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    for path in [
+        ".zshrc",
+        ".zprofile",
+        ".bashrc",
+        ".bash_profile",
+        ".config/fish/config.fish",
+        ".config/starship.toml",
+        ".config/git/config",
+        ".config/git/ignore",
+        ".gitignore_global",
+        ".vimrc",
+        ".config/nvim/init.lua",
+        ".tmux.conf",
+        ".config/tmux/tmux.conf",
+        ".config/ghostty/config",
+        ".config/ghostty/config.ghostty",
+        ".config/kitty/kitty.conf",
+        ".config/alacritty/alacritty.toml",
+        ".config/lazygit/config.yml",
+    ] {
+        mini.live(path, "x\n");
+    }
+
+    let out = mini.ok(&["init", "--machine", "mini"]);
+
+    insta::assert_snapshot!(out);
+}
+
+// Its init.lua loads the files in lua/, so one without the other is a broken editor.
+#[test]
+fn init_takes_neovims_folder_whole_and_says_so() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".config/nvim/init.lua", "require('options')\n")
+        .live(".config/nvim/lua/options.lua", "vim.o.number = true\n")
+        .live(".config/nvim/.git/HEAD", "ref: refs/heads/main\n");
+
+    let run = mini.answer(&["init", "--machine", "mini"], "\ny\n");
+    assert_eq!(run.err, None, "{}", run.out);
+    assert!(
+        run.out
+            .contains("Track ~/.config/nvim (the whole folder)? [y/N]"),
+        "{}",
+        run.out
+    );
+    // init.lua, then lua/options.lua, then the capture.
+    let run = mini.answer(&["capture"], "t\nt\ny\n");
+    assert_eq!(run.err, None, "{}", run.out);
+
+    let kept = mini.repo().join("personal/.config/nvim");
+    assert!(kept.join("init.lua").is_file() && kept.join("lua/options.lua").is_file());
+    assert!(!kept.join(".git").exists());
+}
+
+#[test]
 fn init_with_yes_tracks_everything_it_finds() {
     let world = World::new();
     let mini = world.machine("mini");
