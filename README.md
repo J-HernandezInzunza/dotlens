@@ -211,6 +211,13 @@ dotlens apply
 New to managing dotfiles? The hard part is knowing which files to keep, since apps mix their settings with
 caches, history and logins. A recipe is a short list of the ones worth sharing.
 
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/recipe-dark.png">
+  <img alt="Browsing ~/.claude before it's tracked. The claude recipe marks CLAUDE.md, settings.json, keybindings.json and the commands folder as recommended. The credentials file is left out as a secret; history, projects, shell snapshots and the stats cache are left out as app data." src="assets/recipe-light.png">
+</picture>
+</p>
+
 | App | What its recipe tracks |
 | --- | --- |
 | Claude Code | `CLAUDE.md`, `settings.json`, `keybindings.json` |
@@ -226,8 +233,9 @@ caches, history and logins. A recipe is a short list of the ones worth sharing.
 It's short, and you know your tools better than we do.
 
 - **An app is missing, or a recipe is wrong?** [Open an issue](https://github.com/J-HernandezInzunza/dotlens/issues/new)
-  with the files you'd keep, and any that should never be shared.
-- **Want to add it yourself?** The [recipe guide](crates/dotlens-core/recipes/README.md) shows how.
+  with the files you'd keep, and any that should never be shared. No code needed.
+- **Want to add it yourself?** The [recipe guide](crates/dotlens-core/recipes/README.md) shows what a suggestion
+  turns into, and how to write one.
 
 <details>
 <summary><a id="more-about-recipes"></a>Change what a recipe tracks</summary>
@@ -420,12 +428,12 @@ into the repo.
 | Keeps files under their real names in the repo | **Yes** | No | Yes | Yes |
 | Leaves real files in your home, not links | **Yes** | Yes | No | Yes |
 | Merges against the version both sides last synced | **Yes** | No | No | Yes |
-| Offers config to track when you set up | **Yes** | No | No | No |
 | Has a TUI built in | **Yes** | No | No | No |
 | Scans for secrets before they're shared | **On capture and push** | On add | No | No |
 | Can undo what it wrote to your home | **Yes** | No | Links | In git |
 | Handles work and home differing | **Profiles** | Templates | Packages | Alternate files, templates |
-| Has templates | No | Yes | No | Yes |
+| Has [recipes](#recipes): finds common config when you set up, and knows which files to keep | **Yes** | No | No | No |
+| Has templates: one file that's filled in per machine | No | Yes | No | Yes |
 | Encrypts files | No | Yes | No | Yes |
 
 - **chezmoi** names files `dot_zshrc` or `private_…`, merges against its source, warns about a secret when

@@ -22,15 +22,16 @@ Each is recorded twice, for dark and light pages: `intro-dark.gif` and `intro-li
 | `secret` | A token held back from the data repo, with how to allow it |
 | `profile-switch` | A laptop switched from `personal` to `work`, and its git email with it |
 | `profile-add` | A profile of its own for a laptop, started as a copy |
+| `recipe` | What a recipe takes from an app's folder, and what's left out. A picture, for the README and the recipe guide |
 | `tour` | The whole loop on one machine: capture, push past the other machine's commit, apply, merge |
 
 ## The README's pictures and videos
 
 `profile-switch` and `profile-add` are its videos. `pictures` takes its three stills (`overview`, `merge` and
-`secret`) instead of making a recording. When the view or a command's words change, make them again:
+`secret`) instead of making a recording, and `recipe` takes one more. When the view or a command's words change, make them again:
 
 ```sh
-sh demos/record.sh -o assets pictures profile-switch profile-add
+sh demos/record.sh -o assets pictures recipe profile-switch profile-add
 ```
 
 Then look at each one before you commit it.

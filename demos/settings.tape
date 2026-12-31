@@ -2,11 +2,9 @@
 Set Shell "bash"
 Set FontSize 16
 Set Width 1180
-Set Height 660
+Set Height 628
 Set Padding 14
 Set Margin 1
-Set WindowBar Colorful
-Set WindowBarSize 32
 Set BorderRadius 10
 Set TypingSpeed 45ms
 Set Framerate 24
