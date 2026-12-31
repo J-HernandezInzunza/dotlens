@@ -54,7 +54,7 @@ Start from the setup it has now, then change what should differ.
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/profile-add-dark.gif">
-  <img alt="Recording on a machine named laptop. dotlens profile lists one profile, personal, which this machine uses. dotlens profile add work --copy and dotlens profile use work run, with every file in sync. dotlens profile now lists work as the one this machine uses, and personal as the other." src="assets/profile-add-light.gif">
+  <img alt="Recording on a machine named laptop. dotlens profile lists one profile, personal, which this machine uses. dotlens profile add work --copy answers that work is a copy of personal. dotlens profile use work asks, then switches, with every file in sync. dotlens profile now lists work as the one this machine uses, and personal as the other." src="assets/profile-add-light.gif">
 </picture>
 </p>
 

@@ -9,12 +9,13 @@ Enter
 Sleep 500ms
 Show
 
-Sleep 2.2s
+Sleep 3s
 Type "dotlens profile use work"
+Sleep 500ms
 Enter
-Sleep 2.2s
+Sleep 4.5s
 Type "y"
-Sleep 700ms
+Sleep 1s
 # What it prints next is the list the full-screen view is about to show.
 Hide
 Enter
@@ -22,23 +23,27 @@ Sleep 1s
 Ctrl+L
 Show
 
+Note "# now put work's files here: A chooses all, a applies"
 Type "dotlens"
+Sleep 400ms
 Enter
-Sleep 4.5s
+Sleep 5.5s
 Type "A"
-Sleep 800ms
+Sleep 1.8s
 Type "a"
-Sleep 2s
+Sleep 4s
 Enter
-Sleep 1.5s
+Sleep 2.8s
 Hide
 Type "qq"
 Sleep 500ms
 Ctrl+L
 Show
 
-Type@15ms "# on the work profile"
+Sleep 300ms
+Type@15ms "# on the work profile (was sam@example.com)"
 Enter
 Type "git config user.email"
+Sleep 400ms
 Enter
-Sleep 4s
+Sleep 4.5s

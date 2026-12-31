@@ -9,23 +9,25 @@ Enter
 Sleep 800ms
 Show
 
-Sleep 2.8s
+Sleep 3.5s
 Type "dotlens profile add work --copy"
-Sleep 1s
-# Its answer names the next command, in a line too long for this window.
-Hide
+Sleep 800ms
 Enter
-Sleep 1s
+Sleep 4.8s
 Ctrl+L
-Show
 
+Sleep 300ms
 Type "dotlens profile use work"
+Sleep 400ms
 Enter
-Sleep 1.5s
+Sleep 2.8s
 Type "y"
+Sleep 500ms
 Enter
-Sleep 2.2s
+Sleep 2.8s
 Ctrl+L
+Sleep 300ms
 Type "dotlens profile"
+Sleep 400ms
 Enter
-Sleep 4s
+Sleep 4.8s
