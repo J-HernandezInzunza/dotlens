@@ -147,13 +147,13 @@ Make your changes for `work` after the switch, then capture them.
 
 ### Switch a machine
 
-When a laptop changes jobs, one command moves it to the other setup. Your files don't change until you
-apply, which shows each change and makes a backup.
+When a work laptop becomes your own, one command moves it to your personal setup. Your files don't change
+until you apply, which shows each change and makes a backup.
 
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/profile-switch-dark.gif">
-  <img alt="Recording on a machine named laptop. On the profile personal, git config user.email answers sam@example.com. dotlens profile use work asks, then switches. The full-screen view, now on the profile work, lists .gitconfig and .zshrc to apply, with the email change as a colored diff. Both are applied, and git config user.email answers sam@work.example.com." src="assets/profile-switch-light.gif">
+  <img alt="Recording on a machine named laptop. On the profile work, git config user.email answers sam@work.example.com. dotlens profile use personal asks, then switches. The TUI, now on the profile personal, lists .gitconfig and .zshrc to apply, with the email change as a colored diff. Both are applied, and git config user.email answers sam@example.com." src="assets/profile-switch-light.gif">
 </picture>
 </p>
 

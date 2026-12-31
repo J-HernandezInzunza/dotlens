@@ -20,7 +20,7 @@ Each is recorded twice, for dark and light pages: `intro-dark.gif` and `intro-li
 | `conflict` | A file changed on both machines, merged in one step |
 | `live` | The view refreshing while an app rewrites its config |
 | `secret` | A token held back from the data repo, with how to allow it |
-| `profile-switch` | A laptop switched from `personal` to `work`, and its git email with it |
+| `profile-switch` | A laptop switched from `work` to `personal`, and its git email with it |
 | `profile-add` | A profile of its own for a laptop, started as a copy |
 | `recipe` | What a recipe takes from an app's folder, and what's left out. A picture, for the README and the recipe guide |
 | `tour` | The whole loop on one machine: capture, push past the other machine's commit, apply, merge |
@@ -47,7 +47,8 @@ Make a folder with these files:
   `@SANDBOX@` stands for the world's folder, quoted for the shell. A caption is one
   line, `Note "# what happens next"`: it's typed quickly, then held so there's time to read it.
   `Screenshot name.png` takes a picture; a tape with one gives its pictures and no recording.
-- `settings.tape`, if it needs a window of its own: it goes over the shared `settings.tape`.
+- `settings.tape`, if it needs a size of its own: it goes over the shared `settings.tape`. Leave a demo that
+  opens the TUI at the shared width, so it looks the same everywhere.
 
 ## Tweaking
 

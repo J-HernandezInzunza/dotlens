@@ -1,5 +1,4 @@
-# Large letters, since a page shows it smaller, and as wide as `profile-switch`: the answer to
-# `profile add` wraps between words.
+# Only commands, no TUI, so larger letters. This wide, the answer to `profile add` wraps between words.
 Set FontSize 28
 Set Width 1436
 Set Height 430
