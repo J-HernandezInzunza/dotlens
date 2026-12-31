@@ -1,6 +1,6 @@
 # <img src="assets/icon.svg" alt="" width="36" height="36" align="top"> dotlens
 
-Your dotfiles, in plain sight. See what changed, on which machine, before anything is written.
+**Your dotfiles, in plain sight.** See what changed, on which machine, before anything is written.
 
 [![Release](https://img.shields.io/github/v/release/J-HernandezInzunza/dotlens)](https://github.com/J-HernandezInzunza/dotlens/releases/latest)
 [![CI](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml/badge.svg)](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml)
@@ -8,21 +8,116 @@ Your dotfiles, in plain sight. See what changed, on which machine, before anythi
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/sponsor-%E2%99%A5-ea4aaa)](https://github.com/sponsors/J-HernandezInzunza)
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/overview-dark.png">
-  <img alt="dotlens on a machine named mini. Four panels: two files to capture, Claude Code's settings.json to apply because it changed on laptop, a .zshrc in conflict because it changed on both machines, and all four tracked files. Beside them, the selected .gitconfig's diff: two added lines that turn on pull.rebase." src="assets/overview-light.png">
+  <img alt="dotlens on a machine named mini that uses the profile personal. Four panels: two files to capture, two Claude Code files to apply because they changed on laptop, a .zshrc in conflict because it changed on both machines, and the six tracked files, with six more in the profile work that this machine doesn't use. Beside them, the selected .gitconfig's diff: added lines that turn on pull.rebase and define two aliases." src="assets/overview-light.png">
 </picture>
+</p>
 
-dotlens keeps your config files in sync across your machines, through a git repo you own. Your files
-stay ordinary files, under their own names, with no template language to learn and no symlinks to manage.
+You fix an alias on one machine and miss it on the other. You copy everything across, and the work laptop
+commits with your personal email. dotlens keeps your config files in sync through a git repo you own, and
+lets a machine have a setup of its own.
 
 - **Which machine changed what.** Each machine remembers what it last synced, so a file is "changed here", "changed on laptop" or changed on both, not just "different".
+- **One profile for work, another for home.** Each is a complete setup. Switch a machine with one command, then look over the changes and apply them.
 - **Only what's worth sharing.** Setup suggests the shell, git, VS Code and Claude Code settings it finds, and leaves out their caches and history. You pick the rest from a view of your home folder.
-- **Plain files in your repo.** It holds `personal/.zshrc`, not an encoded name or a template. You can open it and read your config.
+- **Plain files in your repo.** It holds `personal/.zshrc`, not an encoded name. There's no template language to learn and no symlinks to manage.
 
 It's early. It's used daily on macOS; on Linux it's only built and tested, and doesn't know yet where every
 app keeps its settings. There are no templates or encryption: if you need them,
 [chezmoi and yadm](#compared-with) do that well.
+
+**[Profiles](#profiles)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[A closer look](#a-closer-look)** · **[Safety](#safe-with-your-files)** · **[Commands](#day-to-day)**
+
+## Profiles
+
+A work laptop and a personal one, each with its own complete setup. Switch a machine to `work`,
+apply the changes, and its commits use your work email.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/profile-switch-dark.gif">
+  <img alt="Recording on a machine named laptop. On the profile personal, git config user.email answers sam@example.com. dotlens profile use work asks, then switches. The full-screen view, now on the profile work, lists .gitconfig and .zshrc to apply, with the email change as a colored diff. Both are applied, and git config user.email answers sam@work.example.com." src="assets/profile-switch-light.gif">
+</picture>
+</p>
+
+- **One profile per machine.** Machines that use the same profile stay in sync.
+- **Nothing carries over between profiles.** A change you want in two of them is made in both.
+- **Switching doesn't touch your files.** `dotlens apply` writes them, after showing each change and making a backup.
+
+<a id="the-setups-differ"></a>
+### Give a machine its own profile
+
+Start from the setup it has now, then change what should differ.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/profile-add-dark.gif">
+  <img alt="Recording on a machine named laptop. dotlens profile lists one profile, personal, which this machine uses. dotlens profile add work --copy and dotlens profile use work run, with every file in sync. dotlens profile now lists work as the one this machine uses, and personal as the other." src="assets/profile-add-light.gif">
+</picture>
+</p>
+
+```sh
+dotlens profile add work --copy
+dotlens profile use work
+dotlens push
+```
+
+- `profile add work --copy` creates `work` as a copy.
+- `profile use work` shows what changes, asks, and switches this machine.
+- `push` shares the new profile with your other machines.
+
+Make your changes for `work` after the switch, then capture them.
+
+<details>
+<summary><a id="only-a-few-lines-differ"></a>When only a few lines differ</summary>
+
+Keep one profile. Have the shared file read a second one that you don't track, and put these lines at the
+end, since the last value counts.
+
+In `~/.gitconfig`:
+
+```ini
+[include]
+    path = ~/.gitconfig.local
+```
+
+In `~/.zshrc`:
+
+```sh
+if [ -f ~/.zshrc.local ]; then source ~/.zshrc.local; fi
+```
+
+A machine without the second file skips it.
+
+</details>
+
+<details>
+<summary><a id="more-about-profiles"></a>More about profiles</summary>
+
+### Switch another machine
+
+```sh
+dotlens pull
+dotlens profile use work
+dotlens apply
+```
+
+- `profile use` doesn't change any file in your home.
+- `apply` writes the files of `work`, after a backup.
+- A file you changed and didn't capture isn't replaced. `dotlens status` lists it for you to choose.
+
+### Good to know
+
+- **New files:** `capture --yes` leaves out a new file that another profile has too. To take it, name it:
+  `dotlens capture ~/.npmrc`
+- **New machines:** `dotlens clone` asks which profile to use.
+- **The first profile:** `dotlens init` asks what to call it. Name it for how you'll use it, like `personal` or `work`.
+- **Renaming:** run `dotlens profile add <new> --copy` and push. On each machine, pull and run
+  `dotlens profile use <new>`. Then run `dotlens profile remove <old>`.
+
+</details>
 
 ## Install
 
@@ -62,19 +157,27 @@ After that, run `dotlens` to open the full-screen view.
 
 ## A closer look
 
-Changed on both machines? See the merge before it's written: what lands here, and what the other machine gets.
+### Changed on both machines
 
+See the merge before it's written: what lands here, and what the other machine gets.
+
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/merge-dark.png">
   <img alt="The plan for merging a .zshrc that mini and laptop both changed, before anything is written: mini's file gets laptop's pager, laptop's version gets mini's editor, and the result is captured in one commit. Enter writes it, esc cancels." src="assets/merge-light.png">
 </picture>
+</p>
 
-A token in a config file stays on your machine. dotlens leaves that file out, and says how to allow it if it isn't a secret.
+### A token in a config file
 
+It stays on your machine. dotlens leaves that file out, and says how to allow it if it isn't a secret.
+
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/secret-dark.png">
-  <img alt="Capture leaves out a .gitconfig because line 4 looks like a GitHub token. The token is masked in the diff and in the dialog, which shows the lines to add to dotlens.toml if it isn't a secret." src="assets/secret-light.png">
+  <img alt="Capture leaves out a .gitconfig because line 7 looks like a GitHub token. The token is masked in the diff and in the dialog, which shows the lines to add to dotlens.toml if it isn't a secret." src="assets/secret-light.png">
 </picture>
+</p>
 
 ## Safe with your files
 
@@ -154,73 +257,6 @@ To track without capturing, set `capture_on_track = false` in `~/.config/dotlens
 </details>
 
 <details>
-<summary><a id="profiles"></a>Different config on each machine</summary>
-
-A **profile** is a complete set of config files.
-
-- Each machine uses one profile.
-- Machines that use the same profile stay in sync.
-- Nothing carries over between profiles. A change you want in two of them is made in both.
-
-`init` asks what to call the first one. Name it for how you'll use it, like `personal` or `work`.
-
-### Only a few lines differ
-
-Keep one profile. Have the shared file read a second one that you don't track, and put these lines at the
-end, since the last value counts.
-
-In `~/.gitconfig`:
-
-```ini
-[include]
-    path = ~/.gitconfig.local
-```
-
-In `~/.zshrc`:
-
-```sh
-if [ -f ~/.zshrc.local ]; then source ~/.zshrc.local; fi
-```
-
-A machine without the second file skips it.
-
-### The setups differ
-
-Give the work laptop a profile of its own, starting from the one it uses now:
-
-```sh
-dotlens profile add work --copy
-dotlens profile use work
-dotlens push
-```
-
-- `profile add work --copy` creates `work` as a copy.
-- `profile use work` shows what changes, asks, and switches this machine.
-- Make your changes for `work` after the switch, then capture them.
-
-### Switch another machine
-
-```sh
-dotlens pull
-dotlens profile use work
-dotlens apply
-```
-
-- `profile use` doesn't change any file in your home.
-- `apply` writes the files of `work`, after a backup.
-- A file you changed and didn't capture isn't replaced. `dotlens status` lists it for you to choose.
-
-### Good to know
-
-- **New files:** `capture --yes` leaves out a new file that another profile has too. To take it, name it:
-  `dotlens capture ~/.npmrc`
-- **New machines:** `dotlens clone` asks which profile to use.
-- **Renaming:** run `dotlens profile add <new> --copy` and push. On each machine, pull and run
-  `dotlens profile use <new>`. Then run `dotlens profile remove <old>`.
-
-</details>
-
-<details>
 <summary><a id="conflicts"></a>When a file changed on both machines</summary>
 
 dotlens never picks for you. `dotlens status` lists the file with your three choices:
@@ -267,7 +303,7 @@ every machine and you want the link itself there, use `dotlens track --keep-link
 <summary><a id="how-it-works"></a>How it works</summary>
 
 **The data repo** is an ordinary git repo with `dotlens.toml` at the top and one folder per profile. Each
-machine uses one of them; [Different config on each machine](#profiles) says when you need a second.
+machine uses one of them; [Profiles](#profiles) says when you need a second.
 
 ```
 ~/dotfiles/

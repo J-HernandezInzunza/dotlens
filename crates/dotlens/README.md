@@ -8,6 +8,9 @@ caches and known secret files, and backs up whatever it replaces on your machine
 ordinary files, under their own names, in a git repo you own. There's no template language to learn
 and no symlinks to manage.
 
+A work laptop and a personal one can each have a complete setup of their own, called a profile.
+`dotlens profile use work` switches a machine, and `dotlens apply` writes its files.
+
 ```sh
 cargo install dotlens
 dotlens init
