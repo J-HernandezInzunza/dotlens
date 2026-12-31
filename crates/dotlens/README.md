@@ -16,5 +16,5 @@ cargo install dotlens
 dotlens init
 ```
 
-It needs `git` 2.31 or newer. The guide, with the full-screen view and the comparison with other
+It needs `git` 2.31 or newer. The guide, with the TUI and the comparison with other
 tools, is in the [repository](https://github.com/J-HernandezInzunza/dotlens).

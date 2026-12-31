@@ -1,6 +1,6 @@
 # <img src="assets/icon.svg" alt="" width="36" height="36" align="top"> dotlens
 
-**Your dotfiles, in plain sight.** See what changed, on which machine, before anything is written.
+**Your dotfiles, in plain sight.** A terminal UI (TUI) that shows what changed, on which machine, and leaves your files alone until you say so.
 
 [![Release](https://img.shields.io/github/v/release/J-HernandezInzunza/dotlens)](https://github.com/J-HernandezInzunza/dotlens/releases/latest)
 [![CI](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml/badge.svg)](https://github.com/J-HernandezInzunza/dotlens/actions/workflows/ci.yml)
@@ -15,37 +15,111 @@
 </picture>
 </p>
 
-You fix an alias on one machine and miss it on the other. You copy everything across, and the work laptop
-commits with your personal email. dotlens keeps your config files in sync through a git repo you own, and
-lets a machine have a setup of its own.
+dotlens keeps your config files in sync between your machines, through a git repo you own.
 
-- **Which machine changed what.** Each machine remembers what it last synced, so a file is "changed here", "changed on laptop" or changed on both, not just "different".
-- **One profile for work, another for home.** Each is a complete setup. Switch a machine with one command, then look over the changes and apply them.
-- **Only what's worth sharing.** Setup suggests the shell, git, VS Code and Claude Code settings it finds, and leaves out their caches and history. You pick the rest from a view of your home folder.
-- **Plain files in your repo.** It holds `personal/.zshrc`, not an encoded name. There's no template language to learn and no symlinks to manage.
+| Sound familiar? | With dotlens |
+| --- | --- |
+| **You fix an alias on one machine and miss it on the other.** | One screen shows what changed here, what's waiting from your other machines, and what you haven't pushed. |
+| **You copy the wrong way and lose the good version.** | It shows which machine changed each file. You see the diff first, and `dotlens undo` puts back what it replaced. |
+| **You changed the same file on both.** | It never picks for you. You see the merged file before it's written. |
+| **The work laptop commits with your personal email.** | Work and home each get a [profile](#profiles): a complete setup of its own. |
+| **A token almost ends up in your repo.** | Capture leaves that file out, and push checks again. |
+| **You don't know which files are worth keeping.** | [Recipes](#recipes) pick the config and skip the caches, history and logins. |
+| **You come back a month later and forget how it all works.** | Run `dotlens`. The keys are on the screen, and your repo holds plain files: no templates, links or encoded names. |
 
-Good to know first:
+**[Install](#install)** · **[Quick start](#quick-start)** · **[What changed](#a-closer-look)** · **[Safety](#safe-with-your-files)** · **[Profiles](#profiles)** · **[Recipes](#recipes)** · **[Commands](#day-to-day)** · **[Compared with others](#compared-with)**
+
+## Install
+
+```sh
+brew install j-hernandezinzunza/tap/dotlens
+```
+
+Or with a recent stable Rust: `cargo install dotlens`. Either way, it needs `git` 2.31 or newer.
 
 - **It's early.** It's used daily on macOS. On Linux it's only built and tested, and doesn't know yet where every app keeps its settings.
-- **There are no templates or encryption.** If you need them, [chezmoi and yadm](#compared-with) do that well.
+- **It has no templates or encryption.** If you need them, [chezmoi and yadm](#compared-with) do that well.
 
-**[Profiles](#profiles)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[A closer look](#a-closer-look)** · **[Safety](#safe-with-your-files)** · **[Commands](#day-to-day)**
+## Quick start
 
-## Profiles
+On your first machine, with an empty **private** repo to share through:
 
-A work laptop and a personal one, each with its own complete setup. Switch a machine to `work`,
-apply the changes, and its commits use your work email.
+```sh
+dotlens init
+dotlens capture
+git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git
+dotlens push
+```
+
+- `dotlens init` asks for a [profile](#profiles) name, creates `~/dotfiles` and offers the config files it finds.
+- `dotlens capture` copies them into that repo and commits.
+- `git remote add` points it at your private repo.
+- `dotlens push` scans what's outgoing, then pushes.
+
+On every other machine:
+
+```sh
+dotlens clone git@github.com:you/dotfiles.git
+dotlens apply
+```
+
+- `dotlens clone` gets your data repo and sets this machine up.
+- `dotlens apply` shows what lands here, backs up, then writes.
+
+After that, run `dotlens` to open the TUI.
+
+<a id="a-closer-look"></a>
+## See what changed, and where
+
+The TUI sorts your files by what they need from you, with the diff beside them:
+
+- **Capture:** changed on this machine. Copy it into your repo.
+- **Apply:** changed on another machine. Write it here.
+- **Conflicts:** changed on both. Keep one, or merge the two.
+- **Tracked:** every file you sync, and whether it's in sync.
+
+See [every panel and key](#the-full-screen-view).
+
+### Changed on both machines
+
+See the merge before it's written: what lands here, and what the other machine gets.
 
 <p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/profile-switch-dark.gif">
-  <img alt="Recording on a machine named laptop. On the profile personal, git config user.email answers sam@example.com. dotlens profile use work asks, then switches. The full-screen view, now on the profile work, lists .gitconfig and .zshrc to apply, with the email change as a colored diff. Both are applied, and git config user.email answers sam@work.example.com." src="assets/profile-switch-light.gif">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/merge-dark.png">
+  <img alt="The plan for merging a .zshrc that mini and laptop both changed, before anything is written: mini's file gets laptop's pager, laptop's version gets mini's editor, and the result is captured in one commit. Enter writes it, esc cancels." src="assets/merge-light.png">
 </picture>
 </p>
 
+<a id="safe-with-your-files"></a>
+## Hard to break by accident
+
+- **You see it first.** dotlens shows what it's about to change in your config files, and asks.
+- **You can undo it.** What an apply or a merge replaces is backed up first, and `dotlens undo` puts it back.
+- **You choose.** When two machines changed a file, dotlens never decides which one wins.
+- **Your files stay yours.** They're ordinary files in your home, so they keep working if you uninstall dotlens.
+- **Secrets are held back.** Known secret files, such as `auth.json` and private keys, are always left out. Capture leaves out a file with a key or token in it, and push stops on one. No scan catches everything, so keep the repo private.
+
+### A token in a config file
+
+It stays on your machine. dotlens leaves that file out, and says how to allow it if it isn't a secret.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/secret-dark.png">
+  <img alt="Capture leaves out a .gitconfig because line 12 looks like a GitHub token. The token is masked in the diff and in the dialog, which shows the lines to add to dotlens.toml if it isn't a secret." src="assets/secret-light.png">
+</picture>
+</p>
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Profiles
+
+Keep work and home apart. Each profile is a complete setup, in a folder of its own.
+
+- **You always know what's in each.** `dotlens profile` lists them, and your repo has a folder for each one.
+- **A change in one never changes another.** If you want it in both, make it in both.
 - **One profile per machine.** Machines that use the same profile stay in sync.
-- **Nothing carries over between profiles.** A change you want in two of them is made in both.
-- **Switching doesn't touch your files.** `dotlens apply` writes them, after showing each change and making a backup.
 
 <a id="the-setups-differ"></a>
 ### Give a machine its own profile
@@ -70,6 +144,18 @@ dotlens push
 - `push` shares the new profile with your other machines.
 
 Make your changes for `work` after the switch, then capture them.
+
+### Switch a machine
+
+When a laptop changes jobs, one command moves it to the other setup. Your files don't change until you
+apply, which shows each change and makes a backup.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/profile-switch-dark.gif">
+  <img alt="Recording on a machine named laptop. On the profile personal, git config user.email answers sam@example.com. dotlens profile use work asks, then switches. The full-screen view, now on the profile work, lists .gitconfig and .zshrc to apply, with the email change as a colored diff. Both are applied, and git config user.email answers sam@work.example.com." src="assets/profile-switch-light.gif">
+</picture>
+</p>
 
 <details>
 <summary><a id="only-a-few-lines-differ"></a>When only a few lines differ</summary>
@@ -120,78 +206,50 @@ dotlens apply
 
 </details>
 
-## Install
+## Recipes
 
-```sh
-brew install j-hernandezinzunza/tap/dotlens
-```
+New to managing dotfiles? The hard part is knowing which files to keep, since apps mix their settings with
+caches, history and logins. A recipe is a short list of the ones worth sharing.
 
-Or with a recent stable Rust: `cargo install dotlens`. Either way, it needs `git` 2.31 or newer.
+| App | What its recipe tracks |
+| --- | --- |
+| Claude Code | `CLAUDE.md`, `settings.json`, `keybindings.json` |
+| VS Code | `settings.json`, `keybindings.json`, `tasks.json` |
+| pi | `settings.json`, `keybindings.json`, `AGENTS.md` and the other config files at the top of its folder |
 
-## Quick start
+- **When you set up,** `dotlens init` offers the recipes for the apps you have. It also offers `.zshrc`, `.zshenv`,
+  `.gitconfig`, `.npmrc` and GitHub CLI's `config.yml`.
+- **For anything else,** press `+` in the TUI to browse your home folder, or run `dotlens track <path>`.
 
-On your first machine, with an empty **private** repo to share through:
+### Help the list grow
 
-```sh
-dotlens init
-dotlens capture
-git -C ~/dotfiles remote add origin git@github.com:you/dotfiles.git
-dotlens push
-```
+It's short, and you know your tools better than we do.
 
-- `dotlens init` asks for a [profile](#profiles) name, creates `~/dotfiles` and offers the config files it finds.
-- `dotlens capture` copies them into that repo and commits.
-- `git remote add` points it at your private repo.
-- `dotlens push` scans what's outgoing, then pushes.
+- **An app is missing, or a recipe is wrong?** [Open an issue](https://github.com/J-HernandezInzunza/dotlens/issues/new)
+  with the files you'd keep, and any that should never be shared.
+- **Want to add it yourself?** The [recipe guide](crates/dotlens-core/recipes/README.md) shows how.
 
-On every other machine:
+<details>
+<summary><a id="more-about-recipes"></a>Change what a recipe tracks</summary>
 
-```sh
-dotlens clone git@github.com:you/dotfiles.git
-dotlens apply
-```
+Tracking `~/.claude` never takes `.credentials.json`, `projects/` or `history.jsonl`. To change the rest:
 
-- `dotlens clone` gets your data repo and sets this machine up.
-- `dotlens apply` shows what lands here, backs up, then writes.
+- `dotlens track ~/.claude/skills` adds a folder.
+- `dotlens ignore ~/.claude/skills` takes it back.
+- `dotlens track ~/.claude --all` takes the whole folder, without the recipe.
+  New files in it then wait in Capture.
 
-After that, run `dotlens` to open the full-screen view.
+To see the lists:
 
-## A closer look
+- `dotlens rules claude` shows a recipe in full.
+- `dotlens rules` shows what's left out of every folder: secrets, logs, caches, `node_modules/` and state files.
 
-### Changed on both machines
-
-See the merge before it's written: what lands here, and what the other machine gets.
-
-<p>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/merge-dark.png">
-  <img alt="The plan for merging a .zshrc that mini and laptop both changed, before anything is written: mini's file gets laptop's pager, laptop's version gets mini's editor, and the result is captured in one commit. Enter writes it, esc cancels." src="assets/merge-light.png">
-</picture>
-</p>
-
-### A token in a config file
-
-It stays on your machine. dotlens leaves that file out, and says how to allow it if it isn't a secret.
-
-<p>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/secret-dark.png">
-  <img alt="Capture leaves out a .gitconfig because line 12 looks like a GitHub token. The token is masked in the diff and in the dialog, which shows the lines to add to dotlens.toml if it isn't a secret." src="assets/secret-light.png">
-</picture>
-</p>
-
-## Safe with your files
-
-- **You see it first.** dotlens shows what it's about to change in your config files, and asks.
-- **You can undo it.** What an apply or a merge replaces is backed up first, and `dotlens undo` puts it back.
-- **Secrets are held back.** Known secret files, such as `auth.json` and private keys, are always left out. Capture leaves out a file with a key or token in it, and push stops on one. No scan catches everything, so keep the repo private.
-
-To report a vulnerability, see [SECURITY.md](SECURITY.md).
+</details>
 
 ## More
 
 <details>
-<summary><a id="the-full-screen-view"></a>The full-screen view</summary>
+<summary><a id="the-full-screen-view"></a>The TUI: every panel and key</summary>
 
 Run `dotlens` on a machine that's set up. Three panels hold what needs you, a fourth everything you
 track, and the selected file's diff sits beside them.
@@ -355,47 +413,25 @@ into the repo.
 </details>
 
 <details>
-<summary><a id="recipes"></a>Recipes for app folders</summary>
-
-Claude Code (`~/.claude`), pi (`~/.pi/agent`) and VS Code (its `User` folder) keep config, caches and
-history together. A recipe is a short list of the config files worth sharing.
-
-Tracking `~/.claude` takes `CLAUDE.md`, `settings.json` and `keybindings.json`, and never
-`.credentials.json`, `projects/` or `history.jsonl`. To change that:
-
-- `dotlens track ~/.claude/skills` adds a folder.
-- `dotlens ignore ~/.claude/skills` takes it back.
-- `dotlens track ~/.claude --all` takes the whole folder, without the recipe.
-  New files in it then wait in Capture.
-
-To see the lists:
-
-- `dotlens rules claude` shows a recipe in full.
-- `dotlens rules` shows what's left out of every folder: secrets, logs, caches, `node_modules/` and state files.
-
-To propose a recipe, see [its guide](crates/dotlens-core/recipes/README.md).
-
-</details>
-
-<details>
 <summary><a id="compared-with"></a>Compared with chezmoi, GNU Stow and yadm</summary>
 
-What dotlens does, and whether the others do too:
+| | dotlens | chezmoi | Stow | yadm |
+| --- | --- | --- | --- | --- |
+| Keeps files under their real names in the repo | **Yes** | No | Yes | Yes |
+| Leaves real files in your home, not links | **Yes** | Yes | No | Yes |
+| Merges against the version both sides last synced | **Yes** | No | No | Yes |
+| Offers config to track when you set up | **Yes** | No | No | No |
+| Has a TUI built in | **Yes** | No | No | No |
+| Scans for secrets before they're shared | **On capture and push** | On add | No | No |
+| Can undo what it wrote to your home | **Yes** | No | Links | In git |
+| Handles work and home differing | **Profiles** | Templates | Packages | Alternate files, templates |
+| Has templates | No | Yes | No | Yes |
+| Encrypts files | No | Yes | No | Yes |
 
-| What it does | chezmoi | Stow | yadm |
-| --- | --- | --- | --- |
-| Keeps files under their real names in the repo | No | Yes | Yes |
-| Leaves real files in your home, not links | Yes | No | Yes |
-| Merges against the version both sides last synced | No | No | Yes |
-| Offers config to track when you set up | No | No | No |
-| Has a full-screen view built in | No | No | No |
-| Scans for secrets before they're shared | On add | No | No |
-| Can undo what it wrote to your home | No | Links | In git |
-
-- **chezmoi** has templates and encryption, which dotlens doesn't. It names files `dot_zshrc` or
-  `private_…`, merges against its source, warns about a secret when you add a file, and has no undo command.
+- **chezmoi** names files `dot_zshrc` or `private_…`, merges against its source, warns about a secret when
+  you add a file, and has no undo command.
 - **GNU Stow** links files into your home, and `stow -D` removes the links.
-- **yadm** has templates and encryption too. Your home is its git work tree, so merging and undoing are git's.
+- **yadm** makes your home its git work tree, so merging and undoing are git's.
 
 </details>
 
