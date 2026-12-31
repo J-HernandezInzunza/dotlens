@@ -41,8 +41,8 @@ cargo test --workspace
   It's merged with a merge commit once CI is green and it's been reviewed.
 - **Start the title with the kind of change** (`feat:`, `fix:`, `docs:`, `chore:`), and word the rest for
   someone who uses dotlens: the release notes list the titles.
-- **If the full-screen view looks different**, say so in the pull request: the README's images need
-  retaking.
+- **If the full-screen view looks different**, say so in the pull request: the README's [pictures and videos](demos/README.md#the-readmes-pictures-and-videos)
+  need making again.
 
 ## Where things are
 
