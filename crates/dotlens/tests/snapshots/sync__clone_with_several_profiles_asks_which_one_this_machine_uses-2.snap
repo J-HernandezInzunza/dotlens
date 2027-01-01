@@ -2,10 +2,17 @@
 source: crates/dotlens/tests/sync.rs
 expression: chosen.out
 ---
-This data repo has several profiles:
+This machine has no profile yet.
+
+Profiles in this data repo, and the files they track:
   personal  ~/.zshrc, ~/.gitconfig
   work      ~/.gitconfig
-Which one does this machine use? Cloned [tmp]/hub.git into ~/dotfiles for machine phone.
+
+Choose one to keep this machine in sync with the others that use it.
+Or type a new name to give this machine its own setup.
+Either way, no file in your home changes yet.
+
+Profile for this machine: Cloned [tmp]/hub.git into ~/dotfiles for machine phone.
 
 Data repo ~/dotfiles · machine phone · profile work
 

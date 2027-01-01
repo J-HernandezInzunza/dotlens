@@ -41,8 +41,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use dotlens_core::{
     Action, CaptureView, Context, Env, Error, FileDiff, FileStatus, FixedClock, HomePath, LineKind,
-    MachineName, MergeTool, Overview, Pick, ProfileName, RestoreView, Row, Side, State, Status,
-    clone_repo, init, set_up_machine,
+    MachineName, MergeTool, Overview, Pick, ProfileName, RestoreView, Row, Side, StartProfile,
+    State, Status, clone_repo, init,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestError, TestRng, TestRunner};
@@ -254,9 +254,10 @@ impl Start {
 
         let laptop = start.env(&world, MACHINES[1]);
         let repo = laptop.home.join("dotfiles");
-        clone_repo(&laptop, hub.to_str().unwrap(), &repo).unwrap();
+        let cloned = clone_repo(&laptop, hub.to_str().unwrap(), &repo).unwrap();
+        let base = StartProfile::Existing(base);
+        let mut ctx = cloned.set_up(laptop, name(1), base).unwrap();
         start.git(&repo, &["remote", "set-url", "origin", remote]);
-        let mut ctx = set_up_machine(laptop, &repo, name(1), base).unwrap();
         ctx.record_matching().unwrap();
         start
     }

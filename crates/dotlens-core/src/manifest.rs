@@ -141,7 +141,8 @@ impl Manifest {
         Manifest::parse(&text, Manifest::path(repo))
     }
 
-    fn parse(text: &str, path: PathBuf) -> Result<Manifest> {
+    /// `path` is where the text belongs, for the errors.
+    pub(crate) fn parse(text: &str, path: PathBuf) -> Result<Manifest> {
         let parse_error = |source| Error::Parse {
             path: path.clone(),
             source,
@@ -180,6 +181,19 @@ impl Manifest {
     pub(crate) fn targets(&self, profile: &ProfileName) -> Vec<HomePath> {
         let entries = self.entries.iter().filter(|e| e.profile == *profile);
         entries.map(|entry| entry.target.clone()).collect()
+    }
+
+    /// Refuses a name another profile has, or one that differs from it only in case.
+    pub fn check_new_profile(&self, name: &ProfileName) -> Result<()> {
+        let mut names = self.profiles.keys();
+        match names.find(|p| p.as_str().eq_ignore_ascii_case(name.as_str())) {
+            None => Ok(()),
+            Some(existing) if existing == name => Err(Error::ProfileExists(name.clone())),
+            Some(existing) => Err(Error::ProfileNameTooClose {
+                name: name.clone(),
+                existing: existing.clone(),
+            }),
+        }
     }
 
     /// Refuses a profile that isn't here, naming the ones that are.

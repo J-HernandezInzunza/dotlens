@@ -119,7 +119,7 @@ fn folder_of(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new("."))
 }
 
-fn cant_write(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+pub(crate) fn cant_write(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
     let path = path.to_path_buf();
     move |source| Error::Write { path, source }
 }

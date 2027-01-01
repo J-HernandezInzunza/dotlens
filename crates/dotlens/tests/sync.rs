@@ -453,6 +453,123 @@ fn clone_sets_up_a_second_machine_and_shows_its_status() {
     assert!(laptop.repo().join("dotlens.toml").exists());
 }
 
+/// Everything in the machine's home but dotlens's own folders and the data repo: each path with
+/// what it holds.
+fn home_files(machine: &Machine) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut folders = vec![machine.env.home.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let own = [
+                &machine.env.config_dir,
+                &machine.env.state_dir,
+                &machine.repo(),
+            ];
+            if own.contains(&&path) {
+                continue;
+            }
+            match path.is_dir() {
+                true => folders.push(path),
+                false => files.push((path.clone(), fs::read_to_string(path).unwrap())),
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// `mini`, which published a `.zshrc` and a `.gitconfig` in the profile `work`.
+#[track_caller]
+fn mini_at_work(world: &World) -> Machine<'_> {
+    let mini = world.machine("mini");
+    mini.live(".zshrc", "z\n").live(".gitconfig", "work\n");
+    mini.publish_as("work");
+    mini
+}
+
+#[test]
+fn clone_asks_with_the_only_profile_as_the_default() {
+    let world = World::new();
+    mini_at_work(&world);
+    let laptop = world.machine("laptop");
+
+    let run = laptop.answer(&["clone", world.hub_url(), "--machine", "laptop"], "\n");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    let named = world.machine("named");
+    let run = named.answer(&["clone", world.hub_url()], "work\n");
+    assert_eq!(run.err, None, "{}", run.out);
+    assert!(run.out.contains("· profile work\n"), "{}", run.out);
+}
+
+#[test]
+fn clone_creates_a_new_profile_on_a_yes() {
+    let world = World::new();
+    let mini = mini_at_work(&world);
+    let laptop = world.machine("laptop");
+    laptop.live(".zshrc", "mine\n").live(".config/app/a", "a\n");
+    let before = home_files(&laptop);
+
+    let clone = ["clone", world.hub_url(), "--machine", "laptop"];
+    let run = laptop.answer(&clone, "personal\ny\n");
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    assert_eq!(home_files(&laptop), before);
+    let subject = git(&laptop.repo(), &["log", "-1", "--format=%s"]);
+    assert_eq!(subject, "Add profile personal\n");
+
+    laptop.ok(&["track", "~/.zshrc", "--yes"]);
+    laptop.ok(&["push", "--yes"]);
+    let pulled = mini.ok(&["pull"]);
+    assert!(pulled.contains("Add profile personal"), "{pulled}");
+    let status = mini.ok(&["status"]);
+    assert!(status.contains("· profile work\n"), "{status}");
+    assert!(
+        status.ends_with("Everything is in sync (2 files).\n"),
+        "{status}"
+    );
+    assert_eq!(mini.read_live(".zshrc").as_deref(), Some("z\n"));
+}
+
+#[test]
+fn clone_asks_again_after_a_no_or_a_name_it_cant_use() {
+    let world = World::new();
+    mini_at_work(&world);
+    let laptop = world.machine("laptop");
+
+    let run = laptop.answer(
+        &["clone", world.hub_url(), "--machine", "laptop"],
+        "wrok\n\nmy laptop\nWork\npersonal\nyes\n",
+    );
+
+    assert_eq!(run.err, None, "{}", run.out);
+    insta::assert_snapshot!(run.out);
+    assert!(!laptop.manifest().contains("wrok"));
+}
+
+#[test]
+fn clone_stops_at_the_end_of_input_and_leaves_nothing() {
+    let world = World::new();
+    mini_at_work(&world);
+    let laptop = world.machine("laptop");
+
+    for answers in ["", "personal\n", "personal\nn\n", "my laptop\n"] {
+        let run = laptop.answer(&["clone", world.hub_url()], answers);
+        assert_eq!(
+            run.err.as_deref(),
+            Some("no profile chosen; nothing set up"),
+            "{answers:?}: {}",
+            run.out
+        );
+        assert_eq!(fs::read_dir(&laptop.env.home).unwrap().count(), 0);
+    }
+    let run = laptop.answer(&["clone", world.hub_url()], "\n");
+    assert_eq!(run.err, None, "{}", run.out);
+}
+
 #[test]
 fn clone_with_several_profiles_asks_which_one_this_machine_uses() {
     let world = World::new();
@@ -462,7 +579,6 @@ fn clone_with_several_profiles_asks_which_one_this_machine_uses() {
 
     let refused = laptop.run(&["clone", world.hub_url(), "--machine", "laptop"]);
     let none = laptop.answer(&["clone", world.hub_url()], "\n");
-    let several = laptop.answer(&["clone", world.hub_url()], "personal, work\n");
     assert!(
         !laptop.repo().exists(),
         "a refused clone leaves nothing behind"
@@ -471,13 +587,11 @@ fn clone_with_several_profiles_asks_which_one_this_machine_uses() {
 
     insta::assert_snapshot!(refused.err.unwrap());
     assert_eq!(none.err.unwrap(), "no profile chosen; nothing set up");
-    let err = several.err.unwrap();
-    assert!(
-        err.starts_with("profile name `personal, work` must be"),
-        "{err}"
-    );
     assert_eq!(chosen.err, None, "{}", chosen.out);
     insta::assert_snapshot!(chosen.out);
+    let new = laptop.answer(&["clone", world.hub_url()], "studio\ny\n");
+    assert_eq!(new.err, None, "{}", new.out);
+    assert!(new.out.contains("· profile studio\n"), "{}", new.out);
 }
 
 #[test]
@@ -1414,6 +1528,11 @@ fn clone_with_a_profile_that_isnt_there_names_the_ones_that_are() {
         run.err.unwrap(),
         "dotlens.toml has no profile `wrok`; it has personal, work"
     );
+    assert!(!laptop.repo().exists());
+    // On a terminal too: naming it is a typo more often than a wish for a new one.
+    let asked = laptop.answer(&["clone", world.hub_url(), "--profile", "wrok"], "y\n");
+    assert_eq!(asked.out, "");
+    assert!(asked.err.unwrap().contains("no profile `wrok`"));
     assert!(!laptop.repo().exists());
 }
 

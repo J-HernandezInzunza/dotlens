@@ -1,10 +1,13 @@
 //! Setting a machine up: a new data repo (`init`), or a clone of an existing one, then this
 //! machine's config pointing at it.
 
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use tempfile::TempDir;
 
 use crate::context::Context;
+use crate::fs_util::{self, TEMP_PREFIX, cant_write};
 use crate::machine::{MachineConfig, MachineName, RepoPath};
 use crate::manifest::{MANIFEST_FILE, Manifest, Profile};
 use crate::paths::ProfileName;
@@ -21,7 +24,7 @@ pub fn init(env: Env, repo: &Path, machine: MachineName, profile: ProfileName) -
         let _ = fs::remove_dir_all(repo);
         return Err(err);
     }
-    set_up_machine(env, repo, machine, profile)
+    set_up_machine(env, repo, machine, StartProfile::Existing(profile))
 }
 
 /// What [`init`] refuses, for a frontend to check before it asks anything.
@@ -62,29 +65,88 @@ fn create_repo(env: &Env, repo: &Path, machine: &MachineName, profile: &ProfileN
     Ok(())
 }
 
-/// Clones the data repo at `url` into `repo` and returns its manifest, so the frontend can
-/// choose this machine's profile. Refuses when this machine is already set up or `repo` holds
-/// anything; a clone without a manifest is removed again.
-pub fn clone_repo(env: &Env, url: &str, repo: &Path) -> Result<Manifest> {
+/// The profile a machine starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartProfile {
+    Existing(ProfileName),
+    /// Created empty while the machine is set up.
+    New(ProfileName),
+}
+
+/// A clone this machine doesn't use yet. It waits in a temporary folder beside its destination, so
+/// stopping while the frontend asks for the profile leaves the destination as it was. Dropping it
+/// removes the clone.
+#[derive(Debug)]
+pub struct ClonedRepo {
+    waiting: TempDir,
+    /// The destination as it was given, for the config and messages.
+    repo: PathBuf,
+    /// The destination with links resolved: a folder can't be renamed over a link.
+    resolved: PathBuf,
+    manifest: Manifest,
+}
+
+impl ClonedRepo {
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// Puts the clone at its destination and sets this machine up to use it with `profile`. If
+    /// that fails, the clone is removed and the destination is as it was.
+    pub fn set_up(self, env: Env, machine: MachineName, profile: StartProfile) -> Result<Context> {
+        let clone = waiting_clone(&self.waiting);
+        let was_there = self.resolved.exists();
+        // Fails if something was put at the destination since.
+        fs::rename(&clone, &self.resolved).map_err(cant_write(&self.repo))?;
+        set_up_machine(env, &self.repo, machine, profile).inspect_err(|_| {
+            let _ = fs::rename(&self.resolved, &clone);
+            if was_there {
+                let _ = fs::create_dir(&self.resolved);
+            }
+        })
+    }
+}
+
+/// The clone's place in its temporary folder. Git makes this one, with the person's usual
+/// permissions; the temporary folder is private.
+fn waiting_clone(waiting: &TempDir) -> PathBuf {
+    waiting.path().join("repo")
+}
+
+/// Clones the data repo at `url`, to go to `repo` once the frontend has chosen this machine's
+/// profile. Refuses when this machine is already set up, `repo` holds anything, or the clone has
+/// no manifest.
+pub fn clone_repo(env: &Env, url: &str, repo: &Path) -> Result<ClonedRepo> {
     refuse_if_set_up(env)?;
     refuse_if_not_empty(repo)?;
     let parent = repo.parent().unwrap_or(Path::new("/"));
-    fs::create_dir_all(parent).map_err(|source| Error::Write {
-        path: parent.to_path_buf(),
-        source,
-    })?;
-    let destination = repo.to_str().ok_or_else(|| Error::Write {
-        path: repo.to_path_buf(),
-        source: std::io::Error::other("the path isn't UTF-8"),
-    })?;
+    fs::create_dir_all(parent).map_err(cant_write(parent))?;
+    let not_utf8 = || cant_write(repo)(io::Error::other("the path isn't UTF-8"));
+    let shown = repo.to_str().ok_or_else(not_utf8)?;
+    let resolved = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let waiting = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempdir_in(resolved.parent().unwrap_or(Path::new("/")))
+        .map_err(cant_write(repo))?;
+    let clone = waiting_clone(&waiting);
+    let destination = clone.to_str().ok_or_else(not_utf8)?;
     // Checked out only once the bytes are kept exact, whatever the person's line ending settings.
-    let clone = ["clone", "-q", "--no-checkout", "--", url, destination];
-    git::run(env, parent, &clone)?;
-    if let Err(err) = check_out(env, url, repo) {
-        let _ = fs::remove_dir_all(repo);
-        return Err(err);
-    }
-    Manifest::load(repo)
+    let args = ["clone", "-q", "--no-checkout", "--", url, destination];
+    git::run(env, parent, &args).map_err(|err| match err {
+        Error::Git { args, stderr } => Error::Git {
+            args: args.replace(destination, shown),
+            stderr,
+        },
+        err => err,
+    })?;
+    check_out(env, url, &clone)?;
+    let text = fs_util::read(&Manifest::path(&clone))?;
+    Ok(ClonedRepo {
+        manifest: Manifest::parse(&text, Manifest::path(repo))?,
+        waiting,
+        repo: repo.to_path_buf(),
+        resolved,
+    })
 }
 
 /// Fills a fresh clone's folder. Refuses one without a manifest.
@@ -100,14 +162,15 @@ fn check_out(env: &Env, url: &str, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes this machine's config for the data repo at `repo` and loads it. If this machine was set
-/// up before, the old records that don't say what's here now are dropped. Refuses, writing
-/// nothing, when the profile isn't in the manifest.
-pub fn set_up_machine(
+/// Writes this machine's config for the data repo at `repo` and loads it, with a new profile
+/// committed first. If this machine was set up before, the old records that don't say what's here
+/// now are dropped. Refuses, writing nothing, when an existing profile isn't in the manifest or a
+/// new one's name is taken.
+fn set_up_machine(
     env: Env,
     repo: &Path,
     machine: MachineName,
-    profile: ProfileName,
+    profile: StartProfile,
 ) -> Result<Context> {
     refuse_if_set_up(&env)?;
     let repo_path = match repo.strip_prefix(&env.home) {
@@ -118,12 +181,25 @@ pub fn set_up_machine(
         path: MachineConfig::path(&env),
         message,
     })?;
-    Manifest::load(repo)?.check_has(&profile)?;
-    MachineConfig::new(stored, machine, vec![profile.clone()]).save(&env)?;
+    let manifest = Manifest::load(repo)?;
+    let (name, new) = match profile {
+        StartProfile::Existing(name) => {
+            manifest.check_has(&name)?;
+            (name, false)
+        }
+        StartProfile::New(name) => {
+            manifest.check_new_profile(&name)?;
+            (name, true)
+        }
+    };
+    MachineConfig::new(stored, machine, vec![name.clone()]).save(&env)?;
     let saved = MachineConfig::path(&env);
     let load = || {
+        if new {
+            Context::load_unchecked(env.clone())?.commit_new_profile(&name, false)?;
+        }
         let mut ctx = Context::load(env)?;
-        ctx.forget_mismatched_records(&profile)?;
+        ctx.forget_mismatched_records(&name)?;
         Ok(ctx)
     };
     load().inspect_err(|_| {
@@ -155,9 +231,6 @@ fn refuse_if_not_empty(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::path::PathBuf;
-
-    use tempfile::TempDir;
 
     use super::*;
     use crate::git::tests::{git, git_with_config, isolated_git, write_script};
@@ -186,6 +259,21 @@ mod tests {
 
     fn profile(name: &str) -> ProfileName {
         ProfileName::try_from(name.to_string()).unwrap()
+    }
+
+    fn existing(name: &str) -> StartProfile {
+        StartProfile::Existing(profile(name))
+    }
+
+    /// What's in home, by name, without the folders dotlens keeps its own files in.
+    fn in_home(h: &Home) -> Vec<String> {
+        let entries = fs::read_dir(&h.env.home).unwrap();
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != ".config" && name != ".local")
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -318,12 +406,139 @@ mod tests {
         let hub = hub(&h, Some("version = 1\n[profiles.base]\n[profiles.work]\n"));
         let repo = h.env.home.join("dotfiles");
 
-        let manifest = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
-        let ctx = set_up_machine(h.env.clone(), &repo, name("laptop"), profile("work")).unwrap();
+        let cloned = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+        assert_eq!(cloned.manifest().profiles.len(), 2);
+        let ctx = cloned
+            .set_up(h.env.clone(), name("laptop"), existing("work"))
+            .unwrap();
 
-        assert_eq!(manifest.profiles.len(), 2);
         assert_eq!(ctx.config().profiles, [profile("work")]);
         assert_eq!(ctx.state().machine.name, "laptop");
+    }
+
+    #[test]
+    fn a_new_profile_is_committed_and_used() {
+        let h = home();
+        let hub = hub(&h, Some("version = 1\n# The office.\n[profiles.work]\n"));
+        let repo = h.env.home.join("dotfiles");
+        let cloned = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+
+        let ctx = cloned
+            .set_up(
+                h.env.clone(),
+                name("laptop"),
+                StartProfile::New(profile("personal")),
+            )
+            .unwrap();
+
+        assert_eq!(ctx.config().profiles, [profile("personal")]);
+        assert_eq!(ctx.manifest().profiles.len(), 2);
+        let log = git(
+            &repo,
+            &[
+                "log",
+                "-1",
+                "--format=%s|%(trailers:key=Machine,valueonly,separator=)",
+            ],
+        );
+        assert_eq!(log.trim(), "Add profile personal|laptop");
+        assert!(git(&repo, &["status", "--porcelain"]).is_empty());
+        let text = fs::read_to_string(repo.join(MANIFEST_FILE)).unwrap();
+        assert!(text.contains("# The office."), "{text}");
+    }
+
+    #[test]
+    fn a_new_profile_that_cant_be_committed_leaves_nothing() {
+        let h = home();
+        let hub = hub(&h, Some("version = 1\n[profiles.work]\n"));
+        let repo = h.env.home.join("dotfiles");
+        let set_up = |new: &str| {
+            let cloned = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+            let new = StartProfile::New(profile(new));
+            cloned.set_up(h.env.clone(), name("laptop"), new)
+        };
+        let root = git::root_commit(&h.env, &hub).unwrap();
+
+        let taken = set_up("Work").unwrap_err();
+        let held = StateLock::acquire(&h.env, &root).unwrap();
+        let locked = set_up("personal").unwrap_err();
+        drop(held);
+
+        assert!(
+            matches!(taken, Error::ProfileNameTooClose { .. }),
+            "{taken}"
+        );
+        assert!(matches!(locked, Error::Locked { .. }), "{locked}");
+        assert!(!MachineConfig::path(&h.env).exists());
+        assert_eq!(in_home(&h), [""; 0]);
+        set_up("personal").unwrap();
+    }
+
+    // What a clone stopped at the profile question leaves: its folder is still waiting.
+    #[test]
+    fn a_clone_that_was_stopped_doesnt_block_the_next() {
+        let h = home();
+        let hub = hub(&h, Some("version = 1\n[profiles.base]\n"));
+        let repo = h.env.home.join("dotfiles");
+        let stopped = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+        assert!(!repo.exists());
+
+        clone_repo(&h.env, hub.to_str().unwrap(), &repo)
+            .unwrap()
+            .set_up(h.env.clone(), name("laptop"), existing("base"))
+            .unwrap();
+
+        drop(stopped);
+        assert_eq!(in_home(&h), ["dotfiles"]);
+    }
+
+    #[test]
+    fn a_folder_made_at_the_destination_meanwhile_is_left_alone() {
+        let h = home();
+        let hub = hub(&h, Some("version = 1\n[profiles.base]\n"));
+        let repo = h.env.home.join("dotfiles");
+        let cloned = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("notes.txt"), "mine").unwrap();
+
+        let set_up = cloned.set_up(h.env.clone(), name("laptop"), existing("base"));
+
+        assert!(matches!(set_up.unwrap_err(), Error::Write { .. }));
+        assert_eq!(fs::read_to_string(repo.join("notes.txt")).unwrap(), "mine");
+        assert_eq!(in_home(&h), ["dotfiles"]);
+        assert!(!MachineConfig::path(&h.env).exists());
+    }
+
+    #[test]
+    fn a_clone_can_go_to_a_link_to_an_empty_folder() {
+        let h = home();
+        let hub = hub(&h, Some("version = 1\n[profiles.base]\n"));
+        let real = h.dir.path().join("disk/dotfiles");
+        fs::create_dir_all(&real).unwrap();
+        let repo = h.env.home.join("dotfiles");
+        std::os::unix::fs::symlink(&real, &repo).unwrap();
+
+        clone_repo(&h.env, hub.to_str().unwrap(), &repo)
+            .unwrap()
+            .set_up(h.env.clone(), name("laptop"), existing("base"))
+            .unwrap();
+
+        assert!(repo.is_symlink());
+        assert!(real.join(MANIFEST_FILE).exists());
+        let config = MachineConfig::load(&h.env).unwrap();
+        assert_eq!(String::from(config.repo), "~/dotfiles");
+    }
+
+    #[test]
+    fn a_clone_that_fails_names_the_folder_asked_for() {
+        let h = home();
+        let repo = h.env.home.join("dotfiles");
+
+        let err = clone_repo(&h.env, "/no/such/repo", &repo).unwrap_err();
+
+        let said = format!("/no/such/repo {}` failed", repo.display());
+        assert!(err.to_string().contains(&said), "{err}");
+        assert_eq!(in_home(&h), [""; 0]);
     }
 
     // With no record of the match, the first edit here would read as a conflict.
@@ -342,10 +557,11 @@ mod tests {
         let live = h.env.home.join(".zshrc");
         fs::write(&live, "same\n").unwrap();
         let repo = h.env.home.join("dotfiles");
-        clone_repo(&h.env, there.to_str().unwrap(), &repo).unwrap();
+        let cloned = clone_repo(&h.env, there.to_str().unwrap(), &repo).unwrap();
 
-        let mut ctx =
-            set_up_machine(h.env.clone(), &repo, name("laptop"), profile("base")).unwrap();
+        let mut ctx = cloned
+            .set_up(h.env.clone(), name("laptop"), existing("base"))
+            .unwrap();
 
         ctx.record_matching().unwrap();
 
@@ -365,7 +581,7 @@ mod tests {
         let err = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap_err();
 
         assert!(matches!(err, Error::NotADataRepo(_)), "{err}");
-        assert!(!repo.exists());
+        assert_eq!(in_home(&h), [""; 0]);
     }
 
     #[test]
@@ -390,16 +606,18 @@ mod tests {
         let h = home();
         let hub = hub(&h, Some("version = 1\n[profiles.base]\n"));
         let repo = h.env.home.join("dotfiles");
-        clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+        let cloned = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
 
-        let err =
-            set_up_machine(h.env.clone(), &repo, name("laptop"), profile("work")).unwrap_err();
+        let err = cloned
+            .set_up(h.env.clone(), name("laptop"), existing("work"))
+            .unwrap_err();
 
         assert_eq!(
             err.to_string(),
             "dotlens.toml has no profile `work`; it has base"
         );
         assert!(!MachineConfig::path(&h.env).exists());
+        assert_eq!(in_home(&h), [""; 0]);
     }
 
     // Checked out with other line endings, every file would read as changed in the data repo.
@@ -419,7 +637,10 @@ mod tests {
         };
         let here = h.env.home.join("dotfiles");
 
-        clone_repo(&env, there.to_str().unwrap(), &here).unwrap();
+        let cloned = clone_repo(&env, there.to_str().unwrap(), &here).unwrap();
+        cloned
+            .set_up(env, name("laptop"), existing("base"))
+            .unwrap();
 
         assert_eq!(fs::read_to_string(here.join("lf")).unwrap(), "a\nb\n");
         assert_eq!(git(&here, &["status", "--porcelain"]), "");
@@ -439,24 +660,30 @@ mod tests {
         assert!(!here.exists());
     }
 
-    // The frontend removes the clone then; with the config left, the next try would say this
-    // machine is already set up.
+    // With the clone or the config left, the next try would be refused.
     #[test]
-    fn a_set_up_that_cant_load_leaves_no_machine_config() {
+    fn a_set_up_that_cant_load_leaves_no_clone_and_no_machine_config() {
         let h = home();
         let hub = hub(&h, Some("version = 1\n[profiles.base]\n"));
         let repo = h.env.home.join("dotfiles");
-        clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
         // A sync state left by a newer dotlens.
-        let root = git::root_commit(&h.env, &repo).unwrap();
+        let root = git::root_commit(&h.env, &hub).unwrap();
         let state = crate::SyncState::path(&h.env, &root).unwrap();
         fs::create_dir_all(state.parent().unwrap()).unwrap();
         fs::write(&state, "{\"version\": 99}").unwrap();
 
-        let set_up = || set_up_machine(h.env.clone(), &repo, name("mini"), profile("base"));
+        let set_up = || {
+            let cloned = clone_repo(&h.env, hub.to_str().unwrap(), &repo).unwrap();
+            cloned.set_up(h.env.clone(), name("mini"), existing("base"))
+        };
 
         assert!(set_up().is_err());
         assert!(!MachineConfig::path(&h.env).exists());
+        assert!(!repo.exists());
+        // An empty folder that was there before the clone stays.
+        fs::create_dir(&repo).unwrap();
+        assert!(set_up().is_err());
+        assert_eq!(fs::read_dir(&repo).unwrap().count(), 0);
         fs::remove_file(&state).unwrap();
         set_up().unwrap();
     }
@@ -478,8 +705,8 @@ mod tests {
         let again = || {
             fs::rename(&repo, &moved).unwrap();
             fs::remove_file(MachineConfig::path(&h.env)).unwrap();
-            clone_repo(&h.env, moved.to_str().unwrap(), &repo).unwrap();
-            set_up_machine(h.env.clone(), &repo, name("mini"), profile("base"))
+            let cloned = clone_repo(&h.env, moved.to_str().unwrap(), &repo).unwrap();
+            cloned.set_up(h.env.clone(), name("mini"), existing("base"))
         };
         fs::write(h.env.home.join(".zshrc"), "another profile's").unwrap();
 
@@ -522,9 +749,10 @@ mod tests {
         let mut created = init(h.env.clone(), &repo, name("mini"), profile("base")).unwrap();
         let other = home();
         let there = other.env.home.join("dotfiles");
-        clone_repo(&other.env, repo.to_str().unwrap(), &there).unwrap();
-        let mut cloned =
-            set_up_machine(other.env, &there, name("laptop"), profile("base")).unwrap();
+        let mut cloned = clone_repo(&other.env, repo.to_str().unwrap(), &there)
+            .unwrap()
+            .set_up(other.env.clone(), name("laptop"), existing("base"))
+            .unwrap();
 
         let mut ids = Vec::new();
         for ctx in [&mut created, &mut cloned] {

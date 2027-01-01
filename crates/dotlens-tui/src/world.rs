@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use dotlens_core::{
-    Context, Env, FixedClock, HomePath, MachineName, Overview, Pick, ProfileName, clone_repo, init,
-    set_up_machine,
+    Context, Env, FixedClock, HomePath, MachineName, Overview, Pick, ProfileName, StartProfile,
+    clone_repo, init,
 };
 use tempfile::TempDir;
 
@@ -78,8 +78,9 @@ impl World {
 
         let laptop_env = world.env("laptop");
         let repo = laptop_env.home.join("dotfiles");
-        clone_repo(&laptop_env, world.hub.to_str().unwrap(), &repo).unwrap();
-        let mut laptop = set_up_machine(laptop_env, &repo, name("laptop"), profile()).unwrap();
+        let cloned = clone_repo(&laptop_env, world.hub.to_str().unwrap(), &repo).unwrap();
+        let base = StartProfile::Existing(profile());
+        let mut laptop = cloned.set_up(laptop_env, name("laptop"), base).unwrap();
         restore_all(&mut laptop);
         (world, mini, laptop)
     }
