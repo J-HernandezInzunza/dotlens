@@ -3,7 +3,7 @@ source: crates/dotlens/tests/sync.rs
 expression: "said(&mini,\n&[&[\"profile\"], &[\"profile\", \"use\", \"extra\", \"--yes\"], &[\"profile\"],])"
 ---
 $ dotlens profile
-This machine uses, and the files it tracks:
+This machine's profile, and the files it tracks:
   extra     ~/.npmrc
   personal  ~/.zshrc, ~/.gitconfig
 
@@ -23,7 +23,7 @@ Data repo ~/dotfiles · machine mini · profile extra
 Everything is in sync (1 file).
 
 $ dotlens profile
-This machine uses, and the files it tracks:
+This machine's profile, and the files it tracks:
   extra     ~/.npmrc
 
 Other profiles, and the files they track:

@@ -3,7 +3,7 @@ source: crates/dotlens/tests/sync.rs
 expression: "said(&mini,\n&[&[\"profile\"], &[\"profile\", \"use\", \"work\", \"--yes\"], &[\"capture\", \"--yes\"],\n&[\"apply\", \"--yes\"], &[\"status\"], &[\"profile\", \"use\", \"personal\", \"--yes\"],\n&[\"capture\", \"--yes\"],])"
 ---
 $ dotlens profile
-This machine uses, and the files it tracks:
+This machine's profile, and the files it tracks:
   personal  ~/.zshrc, ~/.gitconfig
 
 Other profiles, and the files they track:
