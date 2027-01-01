@@ -197,26 +197,14 @@ Tracking one of these warns first.
   ~/.gitconfig
     tokens in `insteadOf` URLs, or `credential.helper store`
 
-  ~/.config/git/config
-    tokens in `insteadOf` URLs, or `credential.helper store`
-
   ~/.zshrc
     `export *_TOKEN=` lines
 
   ~/.zshenv
     `export *_TOKEN=` lines
 
-  ~/.zprofile
-    `export *_TOKEN=` lines
-
   ~/.bashrc
     `export *_TOKEN=` lines
-
-  ~/.bash_profile
-    `export *_TOKEN=` lines
-
-  ~/.config/fish/config.fish
-    `set -x *_TOKEN` lines
 
   ~/.docker/config.json
     registry `auths`

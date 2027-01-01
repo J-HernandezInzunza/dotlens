@@ -42,11 +42,6 @@ holds = "tokens in `insteadOf` URLs, or `credential.helper store`"
 safe_setup = "use the Keychain credential helper"
 
 [[file]]
-path = ".config/git/config"
-holds = "tokens in `insteadOf` URLs, or `credential.helper store`"
-safe_setup = "use the Keychain credential helper"
-
-[[file]]
 path = ".zshrc"
 holds = "`export *_TOKEN=` lines"
 safe_setup = "move secrets to an untracked `~/.zshrc.local` and source it"
@@ -57,24 +52,9 @@ holds = "`export *_TOKEN=` lines"
 safe_setup = "move secrets to an untracked `~/.zshenv.local` and source it"
 
 [[file]]
-path = ".zprofile"
-holds = "`export *_TOKEN=` lines"
-safe_setup = "move secrets to an untracked `~/.zprofile.local` and source it"
-
-[[file]]
 path = ".bashrc"
 holds = "`export *_TOKEN=` lines"
 safe_setup = "move secrets to an untracked `~/.bashrc.local` and source it"
-
-[[file]]
-path = ".bash_profile"
-holds = "`export *_TOKEN=` lines"
-safe_setup = "move secrets to an untracked `~/.bash_profile.local` and source it"
-
-[[file]]
-path = ".config/fish/config.fish"
-holds = "`set -x *_TOKEN` lines"
-safe_setup = "move secrets to an untracked `~/.config/fish/local.fish` and source it"
 
 [[file]]
 path = ".docker/config.json"

@@ -4,8 +4,8 @@ use std::path::Path;
 use std::process::Command;
 
 use dotlens_core::{
-    Env, HomePath, MachineName, Manifest, ProfileName, RepoLink, SUGGESTED_FILES,
-    SUGGESTED_FOLDERS, Track, check_new_repo, clone_repo, recipes, set_up_machine, view,
+    Env, HomePath, MachineName, Manifest, ProfileName, RepoLink, SUGGESTED_FILES, Track,
+    check_new_repo, clone_repo, recipes, set_up_machine, view,
 };
 
 use crate::profile::{parse, tracked};
@@ -182,8 +182,7 @@ fn choose_profile(
     }
 }
 
-/// The recipe folders, suggested files and suggested folders that exist here, with a label for
-/// the folders.
+/// The recipe folders and suggested files that exist here, with a label for recipes.
 fn suggestions(home: &Path) -> Vec<(HomePath, String)> {
     let folders = recipes()
         .iter()
@@ -193,13 +192,8 @@ fn suggestions(home: &Path) -> Vec<(HomePath, String)> {
         .iter()
         .filter(|file| home.join(file).is_file())
         .map(|file| (*file, String::new()));
-    let whole = SUGGESTED_FOLDERS
-        .iter()
-        .filter(|folder| home.join(folder).is_dir())
-        .map(|folder| (*folder, "the whole folder".to_string()));
     folders
         .chain(files)
-        .chain(whole)
         .filter_map(|(relative, label)| {
             HomePath::try_from(format!("~/{relative}"))
                 .ok()

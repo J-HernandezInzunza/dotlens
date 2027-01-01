@@ -244,10 +244,9 @@ New to dotfiles? You don't start from a blank page: `dotlens init` looks for the
 
 | | What it looks for |
 | --- | --- |
-| **Shell** | `.zshrc`, `.zshenv`, `.zprofile`, `.bashrc`, `.bash_profile`, fish, Starship |
-| **Git** | `.gitconfig`, your global ignore file, lazygit, GitHub CLI |
-| **Editors** | Neovim's whole folder, `.vimrc` |
-| **Terminal** | tmux, Ghostty, kitty, Alacritty |
+| **Shell** | `.zshrc`, `.zshenv`, `.bashrc`, Starship's `starship.toml` |
+| **Git** | `.gitconfig`, GitHub CLI's `config.yml` |
+| **Editor and terminal** | `.vimrc`, `.tmux.conf` |
 | **Packages** | `.npmrc` |
 
 Some apps keep their settings in the same folder as caches, history and logins. For those, `dotlens init` offers a
