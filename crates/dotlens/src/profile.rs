@@ -45,10 +45,10 @@ fn list(ctx: &Context, term: &mut Terminal) -> Result<(), CliError> {
     for (name, _) in used.iter_mut().chain(&mut others) {
         *name = format!("{name:<0$}", width.unwrap_or(0));
     }
-    writeln!(term.out, "This machine uses:")?;
+    writeln!(term.out, "This machine uses, and the files it tracks:")?;
     rows(term.out, &used)?;
     if !others.is_empty() {
-        writeln!(term.out, "\nOther profiles:")?;
+        writeln!(term.out, "\nOther profiles, and the files they track:")?;
         rows(term.out, &others)?;
     }
     Ok(())

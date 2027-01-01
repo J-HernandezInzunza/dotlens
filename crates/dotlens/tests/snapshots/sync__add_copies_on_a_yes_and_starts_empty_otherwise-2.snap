@@ -11,10 +11,10 @@ Added profile mini, a copy of personal (~/.zshrc, ~/.gitconfig).
 This machine still uses personal. Switch first, then make the changes for mini: `dotlens profile use mini`
 
 $ dotlens profile
-This machine uses:
+This machine uses, and the files it tracks:
   personal  ~/.zshrc, ~/.gitconfig
 
-Other profiles:
+Other profiles, and the files they track:
   laptop    ~/.zshrc, ~/.gitconfig
   mini      ~/.zshrc, ~/.gitconfig
   other     nothing tracked yet
@@ -34,10 +34,10 @@ Data repo ~/dotfiles · machine mini · profile studio
 Nothing tracked yet. Start with `dotlens track <path>`.
 
 $ dotlens profile
-This machine uses:
+This machine uses, and the files it tracks:
   studio    nothing tracked yet
 
-Other profiles:
+Other profiles, and the files they track:
   laptop    ~/.zshrc, ~/.gitconfig
   mini      ~/.zshrc, ~/.gitconfig
   other     nothing tracked yet
