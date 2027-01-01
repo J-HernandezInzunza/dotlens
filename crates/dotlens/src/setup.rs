@@ -171,23 +171,21 @@ fn ask_profile(
     manifest: &Manifest,
     profiles: &[ProfileRow],
 ) -> Result<StartProfile, CliError> {
-    let (heading, question, default) = match profiles {
+    let (question, default) = match profiles {
         [only] => (
-            "one profile",
-            format!("This machine's profile [{}]:", only.name),
+            format!("Profile for this machine [{}]:", only.name),
             Some(&only.name),
         ),
-        _ => (
-            "several profiles",
-            "This machine's profile:".to_string(),
-            None,
-        ),
+        _ => ("Profile for this machine:".to_string(), None),
     };
-    writeln!(term.out, "This data repo has {heading}:")?;
+    writeln!(
+        term.out,
+        "This machine has no profile yet.\n\nProfiles in this data repo, and the files they track:"
+    )?;
     rows(term.out, &tracked(profiles))?;
     writeln!(
         term.out,
-        "\nMachines that use the same profile stay in sync. To give this machine its own setup, type a new name."
+        "\nChoose one to keep this machine in sync with the others that use it.\nOr type a new name to give this machine its own setup.\nEither way, no file in your home changes yet.\n"
     )?;
     loop {
         let answer = match (term.ask_line(&question)?, default) {
