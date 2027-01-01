@@ -1,0 +1,13 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.out
+---
+This data repo has one profile:
+  work  ~/.zshrc, ~/.gitconfig
+
+Machines that use the same profile stay in sync. To give this machine its own setup, type a new name.
+This machine's profile [work]: personal is new. Create it, empty? Your files stay as they are, and you choose what to track. [y/N] Cloned [tmp]/hub.git into ~/dotfiles for machine laptop.
+
+Data repo ~/dotfiles · machine laptop · profile personal
+
+Nothing tracked yet. Start with `dotlens track <path>`.

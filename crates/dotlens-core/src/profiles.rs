@@ -32,17 +32,9 @@ impl RemoveProfilePlan {
 }
 
 impl Context {
-    /// Refuses a name another profile has, or one that differs from it only in case.
+    /// [`Manifest::check_new_profile`] for this data repo.
     pub fn check_new_profile(&self, name: &ProfileName) -> Result<()> {
-        let mut names = self.manifest.profiles.keys();
-        match names.find(|p| p.as_str().eq_ignore_ascii_case(name.as_str())) {
-            None => Ok(()),
-            Some(existing) if existing == name => Err(Error::ProfileExists(name.clone())),
-            Some(existing) => Err(Error::ProfileNameTooClose {
-                name: name.clone(),
-                existing: existing.clone(),
-            }),
-        }
+        self.manifest.check_new_profile(name)
     }
 
     /// Commits a new profile and returns the commit. This machine doesn't use it yet. With
@@ -50,6 +42,12 @@ impl Context {
     /// with an older config that lists several): entries, files, `[modes]` and allowed secrets.
     pub fn add_profile(&mut self, name: &ProfileName, copy: bool) -> Result<String> {
         self.refresh()?;
+        self.commit_new_profile(name, copy)
+    }
+
+    /// [`Context::add_profile`] on what's loaded, for a machine being set up: its config may name
+    /// the profile already.
+    pub(crate) fn commit_new_profile(&mut self, name: &ProfileName, copy: bool) -> Result<String> {
         self.check_new_profile(name)?;
         let basis = self.basis()?;
         let mut text = edited(&self.repo, |doc| push_profile(doc, name))?;

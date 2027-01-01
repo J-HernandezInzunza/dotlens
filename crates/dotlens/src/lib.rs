@@ -61,7 +61,7 @@ pub enum Command {
         /// This machine's name in commits (default: its host name)
         #[arg(long)]
         machine: Option<String>,
-        /// The profile this machine uses (default: ask, or the only one)
+        /// The profile this machine uses (default: ask, or the only one without a terminal)
         #[arg(long)]
         profile: Option<String>,
     },
@@ -255,11 +255,16 @@ pub struct Terminal<'a> {
 impl Terminal<'_> {
     /// Asks and returns the trimmed answer; empty at end of input.
     fn ask(&mut self, question: &str) -> Result<String, CliError> {
+        Ok(self.ask_line(question)?.unwrap_or_default())
+    }
+
+    /// [`Terminal::ask`], with `None` at end of input.
+    fn ask_line(&mut self, question: &str) -> Result<Option<String>, CliError> {
         write!(self.out, "{question} ")?;
         self.out.flush()?;
         let mut answer = String::new();
-        self.input.read_line(&mut answer)?;
-        Ok(answer.trim().to_string())
+        let read = self.input.read_line(&mut answer)?;
+        Ok((read > 0).then(|| answer.trim().to_string()))
     }
 
     /// A yes-or-no question; anything but yes is no.

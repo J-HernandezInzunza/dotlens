@@ -1,0 +1,16 @@
+---
+source: crates/dotlens/tests/sync.rs
+expression: run.out
+---
+This data repo has one profile:
+  work  ~/.zshrc, ~/.gitconfig
+
+Machines that use the same profile stay in sync. To give this machine its own setup, type a new name.
+This machine's profile [work]: Cloned [tmp]/hub.git into ~/dotfiles for machine laptop.
+
+Data repo ~/dotfiles · machine laptop · profile work
+
+To apply, with `dotlens apply`:
+  ~/.gitconfig  not on this machine yet
+  ~/.zshrc      not on this machine yet
+  Or keep this machine's version, for every machine that uses work: dotlens capture --keep-live <path>

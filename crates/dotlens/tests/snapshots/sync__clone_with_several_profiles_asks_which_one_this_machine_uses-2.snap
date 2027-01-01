@@ -5,7 +5,9 @@ expression: chosen.out
 This data repo has several profiles:
   personal  ~/.zshrc, ~/.gitconfig
   work      ~/.gitconfig
-Which one does this machine use? Cloned [tmp]/hub.git into ~/dotfiles for machine phone.
+
+Machines that use the same profile stay in sync. To give this machine its own setup, type a new name.
+This machine's profile: Cloned [tmp]/hub.git into ~/dotfiles for machine phone.
 
 Data repo ~/dotfiles · machine phone · profile work
 

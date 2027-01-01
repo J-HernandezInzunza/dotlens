@@ -3,9 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+use dotlens_core::view::{self, ProfileRow};
 use dotlens_core::{
-    Env, HomePath, MachineName, Manifest, ProfileName, RepoLink, SUGGESTED_FILES, Track,
-    check_new_repo, clone_repo, recipes, set_up_machine, view,
+    Env, HomePath, MachineName, Manifest, RepoLink, SUGGESTED_FILES, StartProfile, Track,
+    check_new_repo, clone_repo, recipes,
 };
 
 use crate::profile::{parse, tracked};
@@ -125,17 +126,9 @@ pub(crate) fn clone(
 ) -> Result<(), CliError> {
     let machine = machine_name(machine)?;
     let home = env.home.clone();
-    let manifest = clone_repo(&env, url, repo)?;
-    let set_up = choose_profile(term, &manifest, profile)
-        .and_then(|profile| Ok(set_up_machine(env, repo, machine.clone(), profile)?));
-    let mut ctx = match set_up {
-        Ok(ctx) => ctx,
-        Err(err) => {
-            // The clone is this run's own; leave nothing behind so the next try starts clean.
-            let _ = std::fs::remove_dir_all(repo);
-            return Err(err);
-        }
-    };
+    let cloned = clone_repo(&env, url, repo)?;
+    let profile = choose_profile(term, cloned.manifest(), profile)?;
+    let mut ctx = cloned.set_up(env, machine.clone(), profile)?;
     writeln!(
         term.out,
         "Cloned {url} into {} for machine {}.",
@@ -151,33 +144,81 @@ fn choose_profile(
     term: &mut Terminal,
     manifest: &Manifest,
     given: Option<String>,
-) -> Result<ProfileName, CliError> {
+) -> Result<StartProfile, CliError> {
     if let Some(name) = given {
-        return parse(name);
+        return Ok(StartProfile::Existing(parse(name)?));
     }
     let profiles = view::profile_rows(manifest, &[]);
     match profiles.as_slice() {
         [] => Err(CliError::Message(
             "the data repo has no profiles in dotlens.toml".into(),
         )),
-        [only] => Ok(only.name.clone()),
-        several if term.interactive => {
-            writeln!(term.out, "This data repo has several profiles:")?;
-            rows(term.out, &tracked(several))?;
-            let answer = term.ask("Which one does this machine use?")?;
-            if answer.is_empty() {
-                return Err(CliError::Message(
-                    "no profile chosen; nothing set up".into(),
-                ));
-            }
-            parse(answer)
-        }
+        some if term.interactive => ask_profile(term, manifest, some),
+        [only] => Ok(StartProfile::Existing(only.name.clone())),
         several => {
             let names: Vec<&str> = several.iter().map(|row| row.name.as_str()).collect();
             Err(CliError::Message(format!(
                 "the data repo has profiles {}; choose this machine's with --profile",
                 names.join(", ")
             )))
+        }
+    }
+}
+
+/// Asks until the answer is a profile in the data repo, or a new one the person wants created.
+fn ask_profile(
+    term: &mut Terminal,
+    manifest: &Manifest,
+    profiles: &[ProfileRow],
+) -> Result<StartProfile, CliError> {
+    let (heading, question, default) = match profiles {
+        [only] => (
+            "one profile",
+            format!("This machine's profile [{}]:", only.name),
+            Some(&only.name),
+        ),
+        _ => (
+            "several profiles",
+            "This machine's profile:".to_string(),
+            None,
+        ),
+    };
+    writeln!(term.out, "This data repo has {heading}:")?;
+    rows(term.out, &tracked(profiles))?;
+    writeln!(
+        term.out,
+        "\nMachines that use the same profile stay in sync. To give this machine its own setup, type a new name."
+    )?;
+    loop {
+        let answer = match (term.ask_line(&question)?, default) {
+            (Some(answer), _) if !answer.is_empty() => answer,
+            (Some(_), Some(only)) => only.to_string(),
+            // The end of input isn't a yes to the default.
+            _ => {
+                return Err(CliError::Message(
+                    "no profile chosen; nothing set up".into(),
+                ));
+            }
+        };
+        let name = match parse(answer) {
+            Ok(name) => name,
+            Err(err) => {
+                writeln!(term.out, "{err}")?;
+                continue;
+            }
+        };
+        if manifest.profiles.contains_key(&name) {
+            return Ok(StartProfile::Existing(name));
+        }
+        if let Err(err) = manifest.check_new_profile(&name) {
+            writeln!(term.out, "{err}")?;
+            continue;
+        }
+        let create = format!(
+            "{name} is new. Create it, empty? Your files stay as they are, and you choose what to track. [y/N]"
+        );
+        if term.ask_yes(&create)? {
+            return Ok(StartProfile::New(name));
         }
     }
 }

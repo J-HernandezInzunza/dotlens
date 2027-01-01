@@ -116,7 +116,8 @@ impl Context {
     }
 
     /// [`Context::load`] without checking the chosen profiles, so what's wrong with them can be
-    /// listed and repaired: for [`crate::view::profiles`] and [`Context::plan_use_profile`] only.
+    /// listed and repaired: for [`crate::view::profiles`], [`Context::plan_use_profile`] and a machine
+    /// being set up with a new profile only.
     pub fn load_unchecked(env: Env) -> Result<Context> {
         let config = MachineConfig::load(&env)?;
         let repo = config.repo.resolve(&env.home);

@@ -74,7 +74,8 @@ dotlens clone git@github.com:you/dotfiles.git
 dotlens apply
 ```
 
-- `dotlens clone` gets your repo and sets this machine up. Your files don't change.
+- `dotlens clone` gets your repo and asks for this machine's profile. Choose the one your first machine uses.
+  Your files don't change.
 - `dotlens apply` shows what's new here, asks, backs up, then writes.
 
 **Already have a different `.zshrc` here?** It's left alone. dotlens lists it, and you choose: keep this machine's,
@@ -86,16 +87,13 @@ Say the first machine is `work`, and this one is `personal`:
 
 ```sh
 dotlens clone git@github.com:you/dotfiles.git
-dotlens profile add personal
-dotlens profile use personal
 dotlens track ~/.zshrc
 dotlens track ~/.gitconfig
 dotlens push
 ```
 
-- `dotlens clone` gets your repo. Your files don't change, and you don't need to apply.
-- `dotlens profile add` asks whether to copy the other profile. Answer `n` to start empty.
-- `dotlens profile use` switches this machine to it.
+- `dotlens clone` gets your repo and asks for this machine's profile. Type a new name, `personal`, and answer `y`.
+  The profile starts empty, and your files don't change.
 - `dotlens track` adds a file as it is on this machine. To browse for more, run `dotlens` and press `+`.
 - `dotlens push` shares the new profile. The first machine keeps using `work`.
 
@@ -228,7 +226,7 @@ dotlens apply
 
 - **New files:** `capture --yes` leaves out a new file that another profile has too. To take it, name it:
   `dotlens capture ~/.npmrc`
-- **New machines:** `dotlens clone` asks which profile to use.
+- **New machines:** `dotlens clone` asks which profile to use. Type a new name to create one.
 - **The first profile:** `dotlens init` asks what to call it. Name it for how you'll use it, like `personal` or `work`.
 - **Renaming:** run `dotlens profile add <new> --copy` and push. On each machine, pull and run
   `dotlens profile use <new>`. Then run `dotlens profile remove <old>`.
