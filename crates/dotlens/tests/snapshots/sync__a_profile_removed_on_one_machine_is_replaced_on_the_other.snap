@@ -18,10 +18,10 @@ error: `[tmp]/laptop/.config/dotlens/config.toml` has problems:
 Choose this machine's profile with `dotlens profile use <name>`; `dotlens profile` lists them.
 
 $ dotlens profile
-This machine uses:
+This machine's profile, and the files it tracks:
   work      isn't in dotlens.toml; choose another with `dotlens profile use <name>`
 
-Other profiles:
+Other profiles, and the files they track:
   personal  ~/.zshrc, ~/.gitconfig
 
 $ dotlens profile use personal --yes
