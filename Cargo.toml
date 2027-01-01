@@ -3,15 +3,15 @@ resolver = "3"
 members = ["crates/dotlens-core", "crates/dotlens-tui", "crates/dotlens"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/J-HernandezInzunza/dotlens"
 
 # The three crates are released together, so each takes exactly this version of the others.
 [workspace.dependencies]
-dotlens-core = { path = "crates/dotlens-core", version = "=0.2.0" }
-dotlens-tui = { path = "crates/dotlens-tui", version = "=0.2.0" }
+dotlens-core = { path = "crates/dotlens-core", version = "=0.3.0" }
+dotlens-tui = { path = "crates/dotlens-tui", version = "=0.3.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
