@@ -27,10 +27,10 @@ use dotlens_core::{Context, Env, MachineConfig};
     args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
-    /// The full-screen view's colors, over the machine config's `theme`
+    /// The TUI's colors, over the machine config's `theme`
     #[arg(long, value_enum)]
     pub theme: Option<ThemeArg>,
-    /// None opens the full-screen view on a terminal; see `launch`.
+    /// None opens the TUI on a terminal; see `launch`.
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -162,7 +162,7 @@ pub enum Command {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Open the full-screen view (what `dotlens` alone opens on a terminal)
+    /// Open the TUI (what `dotlens` alone opens on a terminal)
     Tui {
         /// Its colors, over the machine config's `theme`
         #[arg(long, value_enum)]
@@ -222,7 +222,7 @@ pub enum Launch {
     Command(Command),
 }
 
-/// `dotlens` alone opens the full-screen view when a person is at a terminal (stdin and stdout)
+/// `dotlens` alone opens the TUI when a person is at a terminal (stdin and stdout)
 /// and the machine is set up; otherwise it prints help, so scripts and first-time users see the
 /// commands. A named command always runs, `tui` included.
 pub fn launch(command: Option<Command>, terminal: bool, set_up: bool) -> Launch {
