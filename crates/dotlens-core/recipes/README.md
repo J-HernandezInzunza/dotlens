@@ -1,37 +1,108 @@
 # Recipes
 
-A recipe describes one app's config folder: the config files at its top that are worth syncing
-by default (`include`), the folders worth offering that someone can opt in to (`optional`), and
-what to leave out even when included (`ignore`). Recipes start small: `include` holds only
-top-level files, and a whole folder is always the user's choice. When someone tracks exactly that folder, dotlens
-copies the recipe's lists and version into their `dotlens.toml`. From then on their manifest
-decides; a newer version of the recipe is only ever offered to them, never taken in silently.
+A recipe tells dotlens which files in an app's folder are worth keeping, so nobody has to work it out alone.
 
-Patterns follow `.gitignore` syntax, anchored at the folder's top: `settings.json` is the one at
-the top, `skills/` takes the whole folder. Someone opts in with `dotlens track <folder>/skills`,
-which dotlens records in the entry's own `added` list, apart from the recipe's.
-dotlens's built-in deny lists (secrets, caches, state databases) come on top of every recipe.
-A recipe's `ignore` patterns never start with `/` or `!/`: those mark the user's own ignores and
-exceptions (`dotlens ignore`, or `dotlens track` inside an ignored folder), which a newer recipe
-leaves alone.
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../../assets/recipe-dark.png">
+  <img alt="dotlens browsing ~/.claude before it's tracked. The claude recipe marks CLAUDE.md, settings.json, keybindings.json and the commands folder as recommended. The credentials file is left out as a secret. History, projects, shell snapshots and the stats cache are left out as app data." src="../../../assets/recipe-light.png">
+</picture>
+</p>
 
-## Proposing a change
+- **Recommended** files come from the recipe.
+- **Left out** files are never tracked: logins, history, caches.
 
-1. Edit `<name>.toml` and bump its `version` by one. Every change to `include` or `ignore` needs
-   a new version, so people who tracked the folder with the old lists get offered the difference.
-   `optional` only changes what's suggested, so it needs none.
-2. Run `cargo test -p dotlens-core recipes`. It fails and prints the line to add to
-   `recipes.lock` for the new version. Add it; never edit existing lines.
-3. In the pull request, say what the files are and why they belong (or don't).
+## Suggest one
 
-`optional` offers only folders of plain config: prompts, themes, snippets. A folder that can hold
-scripts, binaries or downloaded code (skills, hooks, extensions) stays off the list; people opt in
-to it themselves with `dotlens track`, knowing what's in it.
+**You don't need to write any code.** [Open an issue](https://github.com/J-HernandezInzunza/dotlens/issues/new)
+and tell us what you know about the app. If Claude Code had no recipe, this would be enough:
 
-## Adding a recipe
+> - **App:** Claude Code
+> - **Folder:** `~/.claude`
+> - **Keep:** `CLAUDE.md`, `settings.json`, `keybindings.json`
+> - **Some people would want:** `commands/`, which holds prompts
+> - **Never share:** `.credentials.json` (login), `history.jsonl` and `projects/` (conversations)
 
-Add `<name>.toml` (version 1), register it in `src/recipes.rs` next to the others, and run the
-tests: they print the `recipes.lock` line to add, and fail if a file here isn't registered.
+Please list names only. Don't paste what's in the files.
 
-`mixed-files.toml` lists files that hold config and secrets together; tracking one warns and says
-how to keep the secret out. Additions there need no version.
+### What it turns into
+
+**Before**, `~/.claude` is a folder like any other. Tracking it takes everything except known secrets, logs and
+caches, so your conversations would come along too.
+
+**After**, the suggestion is a short file, [`claude.toml`](claude.toml):
+
+```toml
+name = "claude"
+version = 1
+target = ".claude"
+include = [
+    "CLAUDE.md",
+    "settings.json",
+    "keybindings.json",
+]
+ignore = ["skills/synced/"]
+optional = ["commands/"]
+```
+
+And this is all that reaches the repo:
+
+```
+personal/.claude/CLAUDE.md
+personal/.claude/keybindings.json
+personal/.claude/settings.json
+```
+
+## What makes a good recipe
+
+- **Start small.** Keep the few files someone clearly wants on every machine. They can add more.
+- **Only what a person wrote.** Leave out what the app writes for itself.
+- **No code by default.** Folders of scripts, extensions or downloads are for each person to add.
+- **Nothing secret.** If a file mixes settings with keys, say so. dotlens warns about it when it's tracked.
+
+## Write one yourself
+
+1. **Add `<name>.toml`** in this folder, with `version = 1`:
+
+   | Field | What goes in it |
+   | --- | --- |
+   | `name` | The same as the file's name |
+   | `target` | The app's folder, from home |
+   | `target_linux` | Where it is on Linux, if that's different |
+   | `include` | Files at the top of the folder to track. No subfolders |
+   | `optional` | Folders to recommend. Only plain config: prompts, themes, snippets |
+   | `ignore` | What to leave out, even inside a folder someone adds |
+
+2. **Register it** in `SOURCES`, in [`recipes.rs`](../src/recipes.rs).
+3. **List what's never tracked** (logins, history, caches) in `TOOL_DENY`, in [`rules.rs`](../src/rules.rs).
+4. **Run the tests:** `cargo test -p dotlens-core recipes`. They print a line to add to `recipes.lock`.
+5. **Open a pull request.** Say what each file is, and why it belongs.
+
+Patterns work as they do in `.gitignore`, from the top of the app's folder: `skills/` takes the whole folder.
+Don't start one in `ignore` with `/` or `!/`: those mark a person's own choices.
+
+## Change one
+
+Say the claude recipe should also take a file called `example.json`:
+
+```diff
+-version = 1
++version = 2
+ include = [
+     "CLAUDE.md",
+     "settings.json",
+     "keybindings.json",
++    "example.json",
+ ]
+```
+
+1. **Raise `version` by one** when `include`, `ignore` or the folder changes. `optional` doesn't need it.
+2. **Run the tests**, and add the line they print to `recipes.lock`. Never edit the lines already there.
+
+**What people see:** the recipe's lists are copied into their `dotlens.toml` when they track the folder. A newer
+version is offered, and nothing changes until they take it.
+
+## Files that mix settings and secrets
+
+[`mixed-files.toml`](mixed-files.toml) lists files like `~/.npmrc`, which can hold both. Tracking one shows a warning
+and how to keep the secret out. To add one, give its path, what it can hold, and the safer setup. It has no version.

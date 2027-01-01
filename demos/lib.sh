@@ -47,7 +47,7 @@ world() {
   put mini .gitconfig '[core]\n    pager = less\n'
   put mini .claude/settings.json '{\n  "model": "sonnet",\n  "theme": "dark"\n}\n'
   put mini .config/ghostty/config 'theme = catppuccin-mocha\nfont-size = 14\n'
-  mini init dotfiles --machine mini --yes
+  mini init dotfiles --machine mini --profile personal --yes
   mini track .config/ghostty --yes
   mini capture --yes
   git -C "$(at mini dotfiles)" remote add origin "$SANDBOX/hub.git"
@@ -56,9 +56,15 @@ world() {
   laptop clone "$SANDBOX/hub.git" --machine laptop
   laptop apply --yes
 
-  # The recordings' shell: `on mini` / `on laptop` switches machine and prompt.
+  # The recordings' shell: `on mini` / `on laptop` switches machine, home and prompt.
   cat > "$SANDBOX/demo.bashrc" <<SH
-on() { export PATH="$SANDBOX/on/\$1:\$BASE_PATH"; PS1="\$1 \\\$ "; clear; }
+on() {
+  export PATH="$SANDBOX/on/\$1:\$BASE_PATH" HOME="$SANDBOX/\$1" GIT_CONFIG_NOSYSTEM=1
+  unset XDG_CONFIG_HOME GIT_CONFIG_GLOBAL
+  cd
+  PS1="\\[\\e[1;34m\\]\$1\\[\\e[0m\\] \\\$ "
+  clear
+}
 BASE_PATH=\$PATH
 set +m
 SH

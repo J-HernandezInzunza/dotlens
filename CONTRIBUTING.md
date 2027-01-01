@@ -41,15 +41,15 @@ cargo test --workspace
   It's merged with a merge commit once CI is green and it's been reviewed.
 - **Start the title with the kind of change** (`feat:`, `fix:`, `docs:`, `chore:`), and word the rest for
   someone who uses dotlens: the release notes list the titles.
-- **If the full-screen view looks different**, say so in the pull request: the README's images need
-  retaking.
+- **If the TUI looks different**, say so in the pull request: the README's [pictures and videos](demos/README.md#the-readmes-pictures-and-videos)
+  need making again.
 
 ## Where things are
 
 | Folder | What it holds |
 | --- | --- |
 | `crates/dotlens-core` | The engine: it scans, compares, captures and applies |
-| `crates/dotlens-tui` | The full-screen view |
+| `crates/dotlens-tui` | The TUI |
 | `crates/dotlens` | The command line |
 | [`crates/dotlens-core/recipes`](crates/dotlens-core/recipes/README.md) | The recipes, and how to add or change one |
 | [`demos`](demos/README.md) | Recordings of the view, and how to make one |
