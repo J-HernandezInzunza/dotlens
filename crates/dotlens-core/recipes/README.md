@@ -81,6 +81,9 @@ personal/.claude/settings.json
 Patterns work as they do in `.gitignore`, from the top of the app's folder: `skills/` takes the whole folder.
 Don't start one in `ignore` with `/` or `!/`: those mark a person's own choices.
 
+**Is its config a single file?** Then it needs no recipe. Add its path to `SUGGESTED_FILES` in
+[`recipes.rs`](../src/recipes.rs), and setup offers it to people who have it.
+
 ## Change one
 
 Say the claude recipe should also take a file called `example.json`:
