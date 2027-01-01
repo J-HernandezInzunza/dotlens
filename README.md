@@ -235,8 +235,20 @@ dotlens apply
 
 ## Recipes
 
-New to managing dotfiles? The hard part is knowing which files to keep, since apps mix their settings with
-caches, history and logins. A recipe is a short list of the ones worth sharing.
+New to dotfiles? You don't start from a blank page: `dotlens init` looks for the config people keep most and offers it.
+
+- It only asks about what exists on your machine.
+- It tracks nothing without a yes.
+
+| | What it looks for |
+| --- | --- |
+| **Shell** | `.zshrc`, `.zshenv`, `.bashrc`, Starship's `starship.toml` |
+| **Git** | `.gitconfig`, GitHub CLI's `config.yml` |
+| **Editor and terminal** | `.vimrc`, `.tmux.conf` |
+| **Packages** | `.npmrc` |
+
+Some apps keep their settings in the same folder as caches, history and logins. For those, `dotlens init` offers a
+recipe: a short list of the files worth keeping.
 
 <p>
 <picture>
@@ -245,15 +257,18 @@ caches, history and logins. A recipe is a short list of the ones worth sharing.
 </picture>
 </p>
 
-| App | What its recipe tracks |
-| --- | --- |
-| Claude Code | `CLAUDE.md`, `settings.json`, `keybindings.json` |
-| VS Code | `settings.json`, `keybindings.json`, `tasks.json` |
-| pi | `settings.json`, `keybindings.json`, `AGENTS.md` and the other config files at the top of its folder |
+| App | Its recipe tracks | Also recommended, tracked only if you add it |
+| --- | --- | --- |
+| Claude Code | `CLAUDE.md`, `settings.json`, `keybindings.json` | `commands/` |
+| VS Code | `settings.json`, `keybindings.json`, `tasks.json` | `snippets/`, `prompts/` |
+| pi, a terminal coding agent | `settings.json`, `keybindings.json`, `AGENTS.md` and the other config files at the top of its folder | `prompts/`, `themes/` |
 
-- **When you set up,** `dotlens init` offers the recipes for the apps you have. It also offers `.zshrc`, `.zshenv`,
-  `.gitconfig`, `.npmrc` and GitHub CLI's `config.yml`.
-- **For anything else,** press `+` in the TUI to browse your home folder, or run `dotlens track <path>`.
+To add a recommended folder, track it: `dotlens track ~/.claude/commands`.
+
+To track anything else:
+
+- In the TUI, press `+` to browse your home folder.
+- On the command line, run `dotlens track <path>`.
 
 ### Help the list grow
 

@@ -52,6 +52,11 @@ holds = "`export *_TOKEN=` lines"
 safe_setup = "move secrets to an untracked `~/.zshenv.local` and source it"
 
 [[file]]
+path = ".bashrc"
+holds = "`export *_TOKEN=` lines"
+safe_setup = "move secrets to an untracked `~/.bashrc.local` and source it"
+
+[[file]]
 path = ".docker/config.json"
 holds = "registry `auths`"
 safe_setup = "use a credential helper (`credsStore`)"

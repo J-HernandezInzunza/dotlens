@@ -203,6 +203,9 @@ Tracking one of these warns first.
   ~/.zshenv
     `export *_TOKEN=` lines
 
+  ~/.bashrc
+    `export *_TOKEN=` lines
+
   ~/.docker/config.json
     registry `auths`
 

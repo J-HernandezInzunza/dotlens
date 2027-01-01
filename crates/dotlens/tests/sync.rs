@@ -214,6 +214,23 @@ fn init_without_a_terminal_lists_what_it_found_and_tracks_nothing() {
 }
 
 #[test]
+fn init_offers_the_single_files_people_keep_most() {
+    let world = World::new();
+    let mini = world.machine("mini");
+    mini.live(".bashrc", "export A=1\n")
+        .live(".config/starship.toml", "add_newline = false\n")
+        .live(".vimrc", "set number\n")
+        .live(".tmux.conf", "set -g mouse on\n");
+
+    mini.ok(&["init", "--machine", "mini", "--yes"]);
+    mini.ok(&["capture", "--yes"]);
+
+    for path in [".bashrc", ".config/starship.toml", ".vimrc", ".tmux.conf"] {
+        assert!(mini.repo().join("base").join(path).is_file(), "{path}");
+    }
+}
+
+#[test]
 fn init_with_yes_tracks_everything_it_finds() {
     let world = World::new();
     let mini = world.machine("mini");

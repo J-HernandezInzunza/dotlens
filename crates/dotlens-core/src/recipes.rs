@@ -62,13 +62,18 @@ pub struct MixedFile {
     pub safe_setup: String,
 }
 
-/// Shell, git, gh and npm config are single files, not a folder: setup offers to track the ones
-/// that exist. Mixed ones warn when tracked.
+/// Config that's a single file, not an app's folder: setup offers to track the ones that exist.
+/// Mixed ones warn when tracked. To add one, it should be a file many people keep, in one
+/// well-known place.
 pub const SUGGESTED_FILES: &[&str] = &[
     ".zshrc",
     ".zshenv",
+    ".bashrc",
+    ".config/starship.toml",
     ".gitconfig",
     ".config/gh/config.yml",
+    ".vimrc",
+    ".tmux.conf",
     ".npmrc",
 ];
 
@@ -121,6 +126,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::rules::Rules;
 
     #[test]
     fn recipes_are_found_by_their_exact_folder() {
@@ -156,6 +162,17 @@ mod tests {
         for mixed in mixed_files() {
             let path = mixed.path.trim_end_matches('/');
             HomePath::try_from(format!("~/{path}")).unwrap();
+        }
+    }
+
+    #[test]
+    fn nothing_suggested_is_left_out_by_the_built_in_lists() {
+        let home = Path::new("/home/sam");
+        let rules = Rules::for_home(home).unwrap();
+        for path in SUGGESTED_FILES {
+            let target = HomePath::try_from(format!("~/{path}")).unwrap();
+            let live = target.under(home);
+            assert_eq!(rules.built_in_reason(&live, false), None, "{path}");
         }
     }
 
